@@ -6,3 +6,10 @@ edition = "2024"
 [dependencies]
 eframe = "0.29"
 egui_extras = { version = "0.29", features = ["svg"] }
+rfd = "0.15"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
