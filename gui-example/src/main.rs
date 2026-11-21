@@ -8,11 +8,11 @@ const IMG_SIZE: f32 = 160.0_f32;
 /// The square is **not** an egui widget and **not** drawn with the egui
 /// painter: it only exists in the SVG string (see [`build_svg`]), and its
 /// pixels come from that string being rasterized (resvg) into the shared
-/// texture. The app merely registers an invisible interaction claim over
-/// the square's screen rect (no pixels, no layout space) so it can be
-/// moved with the left mouse button.
+/// texture. The app only hit-tests the square's screen rect (plain rect
+/// containment — no egui interaction claim, no pixels, no layout space) so
+/// it can be moved with the left mouse button.
 struct Square {
-    /// Stable id for the interaction claim.
+    /// Stable id (identifies the square while it is being dragged).
     id: u32,
     /// Center in SVG units (image space `0..160`).
     center: egui::Pos2,
@@ -28,24 +28,27 @@ impl Square {
     }
 }
 
-/// The texture is rasterized for a region around the currently visible view:
-/// `region = view × MARGIN_FACTOR`, centered on the view. Panning then only
-/// moves a UV window over that texture (no re-rasterization per frame); the
-/// texture is rebuilt (one resvg pass, ~13 ms) only when the view leaves the
-/// rendered region, the zoom changes, the squares change, or the window is
-/// resized. M=3 keeps the re-render hitch under a 60 Hz frame while giving
-/// ~one window width of pan margin per side.
-const MARGIN_FACTOR: f32 = 3.0_f32;
+// Texture raster strategy (measured with this SVG on this machine, resvg):
+// 340×340 ≈ 7.5 ms, 680×680 ≈ 24 ms, 2040×2040 ≈ 200 ms per pass.
+//
+// The texture always covers exactly the current view (no pan margin): at
+// rest it is rasterized at 2× the image side (680 px — a 2× supersample,
+// one 24 ms pass); while a square is being dragged or the image is being
+// panned, at 1× the image side (340 px — one 7.5 ms pass, which keeps the
+// drag at 60 fps). The old 3×-margin 2040 px texture cost 200 ms per
+// re-raster: the square drag ran at ~5 fps and kept dropping.
 
 struct App {
     /// Current visible viewBox of the SVG: (x, y, width, height) in SVG
     /// units. Right-dragging over the image pans it, the scroll wheel zooms
     /// it, and a double-click resets it to the original `0 0 160 160`.
     view: [f32; 4],
-    /// Region of the SVG (x, y, w, h) that the current texture covers.
+    /// Region of the SVG (x, y, w, h) that the current texture covers —
+    /// always exactly the view at the moment of the last rasterization.
     rendered: [f32; 4],
-    /// Raster pixel size of the current texture (constant while the window
-    /// size is constant); 0 until the first successful render.
+    /// Raster pixel size of the current texture: 2× the image side at rest,
+    /// 1× while a square is being dragged or the image is panned; 0 until
+    /// the first successful render.
     tex_size: f32,
     /// Rasterized SVG (a window into the artwork around `rendered`). Owned so
     /// the GPU texture outlives the frame; rebuilt when the view leaves
@@ -69,6 +72,10 @@ struct App {
     /// button is held (even if the pointer leaves the image), like egui's
     /// drag capture; cleared when the button is released.
     panning: bool,
+    /// Left-drag movement of a square in progress: the id of the grabbed
+    /// square. Driven from raw primary-pointer state (like `panning` for
+    /// the right button); held while the button is held, cleared on release.
+    dragged_sq: Option<u32>,
     /// Last save attempt: (time, success, detail message). Shown on the Save
     /// button for a couple of seconds, then the label reverts to "Save".
     save_feedback: Option<(f64, bool, String)>,
@@ -94,6 +101,7 @@ impl App {
             next_id: 1,
             rng: seed,
             panning: false,
+            dragged_sq: None,
             save_feedback: None,
         }
     }
@@ -314,12 +322,14 @@ impl App {
     ///   height clamped to 20..=640 SVG units)
     /// - **double-click** resets the view to the original `0 0 160 160`
     ///
-    /// Rendering: the texture is rasterized once for a region
-    /// (`MARGIN_FACTOR` × the current view, centered on it). Panning then only
-    /// moves a UV window over that texture — no per-frame re-rasterization —
-    /// and the texture is rebuilt (one resvg pass) only when the view leaves
-    /// the rendered region, the zoom changes, the squares change
-    /// (`content_dirty`), or the window is resized.
+    /// Rendering: the texture always covers exactly the current view.
+    /// At rest it is rasterized at 2× the image side (a 2× supersample,
+    /// one ~24 ms resvg pass); while a square is being dragged or the
+    /// image is panned, at 1× the image side (one ~7.5 ms pass — cheap
+    /// enough to keep the drag at 60 fps). The texture is rebuilt when the
+    /// view changes (pan/zoom/reset), a square is added or moved
+    /// (`content_dirty`), the drag/pan state changes, or the window size
+    /// changes.
     fn show_svg(&mut self, ui: &mut egui::Ui) {
         // The top button row (Save / Add / Close) spans y 10–38, so the
         // image starts 10 px below it (y 48) and never overlaps the buttons.
@@ -330,25 +340,17 @@ impl App {
         // The SVG should reach the window border with a 10 px gap on each
         // side, so its on-screen side is the panel width minus 20 px.
         let side = (ui.max_rect().width() - 20.0_f32).max(10.0_f32);
-        // Rasterize at 2× the display size (keeps the image crisp at any zoom),
-        // over the whole rendered region — a constant raster size regardless
-        // of zoom.
-        let raster = side * 2.0_f32 * MARGIN_FACTOR;
+        // The texture covers exactly the current view; raster at 2× the image
+        // side at rest (2× supersample, ~24 ms pass) or 1× (~7.5 ms pass)
+        // while a square is being dragged or the image is panned.
+        let in_motion = self.panning || self.dragged_sq.is_some();
+        let raster = side * if in_motion { 1.0_f32 } else { 2.0_f32 };
+        let region = self.view;
 
-        // The texture covers a region around the current view center.
-        let center_x = self.view[0] + self.view[2] / 2.0_f32;
-        let center_y = self.view[1] + self.view[3] / 2.0_f32;
-        let region_side = self.view[2] * MARGIN_FACTOR;
-        let region = [
-            center_x - region_side / 2.0_f32,
-            center_y - region_side / 2.0_f32,
-            region_side,
-            region_side,
-        ];
-
-        // Re-rasterize only when the view is no longer inside the rendered
-        // region, the SVG content changed (a square was added/moved), or on
-        // the first frame / after an error / if the window size changed.
+        // Re-rasterize only when the view changed (pan/zoom/reset) since the
+        // last raster, the SVG content changed (a square was added/moved),
+        // the raster size changed (drag/pan started or ended, window
+        // resized), or on the first frame / after an error.
         let needs_render = self.svg_texture.is_none()
             || !view_inside(self.view, self.rendered)
             || (self.tex_size - raster).abs() > 0.5_f32
@@ -399,9 +401,10 @@ impl App {
 
                     // Claim the image area with a click-and-drag interaction
                     // *after* the window-drag claim (so it wins there) and
-                    // *before* the squares and the buttons (so they win over
-                    // it). Left-drag on the plain background is a no-op:
-                    // squares capture left-drag, the right button pans.
+                    // *before* the buttons (so they win over it). This blocks
+                    // window-drag over the image and provides hover, zoom,
+                    // and double-click; moving squares (left-drag) and panning
+                    // (right-drag) are driven from raw pointer state below.
                     let canvas = ui.interact(
                         img_rect,
                         egui::Id::new("svg_image_area"),
@@ -442,8 +445,8 @@ impl App {
                         self.view = [0.0, 0.0, IMG_SIZE, IMG_SIZE];
                     }
 
-                    // Squares: left-drag moves them (see `update_squares`).
-                    self.update_squares(ui, img_rect);
+                    // Squares: left-drag moves them (see `update_square_drag`).
+                    self.update_square_drag(ui, img_rect);
                 }
                 None => {
                     ui.colored_label(
@@ -458,12 +461,12 @@ impl App {
     /// Pan the whole image with the **right** mouse button.
     ///
     /// egui's core interaction system does not distinguish which button
-    /// started a drag (`PointerEvent::Pressed` ignores the button), and a
-    /// right-drag starting over a square would be captured by the square's
-    /// claim. So the pan is driven directly from the pointer state: it starts
-    /// when the secondary button is pressed over the image area and keeps
-    /// going while it is held (even if the pointer leaves the image, like
-    /// egui's drag capture), stopping when the button is released.
+    /// started a drag (`PointerEvent::Pressed` ignores the button), so the
+    /// canvas claim above cannot tell a right-drag from a left one. The pan
+    /// is therefore driven directly from the pointer state: it starts when
+    /// the secondary button is pressed over the image area and keeps going
+    /// while it is held (even if the pointer leaves the image, like egui's
+    /// drag capture), stopping when the button is released.
     /// Left-drag is reserved for moving the squares.
     fn update_pan(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
         let (pressed, released, pos, delta) = ui.input(|i| {
@@ -493,34 +496,68 @@ impl App {
     /// Move the squares with a **left** mouse drag.
     ///
     /// The squares themselves are `<rect>`s inside the SVG (see
-    /// [`build_svg`]) — nothing is drawn with egui. Here we only register
-    /// invisible interaction claims over their screen rects (no pixels, no
-    /// layout space) and apply the drag delta in SVG units. Registered after
-    /// the canvas claim, so a square wins the drag where it sits; the buttons
-    /// (registered even later) win the click where they sit.
-    fn update_squares(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
-        let scale = img_rect.width() / self.view[2]; // points per SVG unit
+    /// [`build_svg`]) — nothing is drawn with egui. The drag is driven
+    /// directly from the primary pointer state, exactly like the right-drag
+    /// pan in [`update_pan`] (egui's per-frame interaction claims proved
+    /// unreliable here — the drag kept dropping between frames):
+    ///
+    /// - on left press, a plain rect-containment hit test decides which
+    ///   square is grabbed (frontmost first — later squares paint over
+    ///   earlier ones in the SVG);
+    /// - while the button is held, the grabbed square follows the pointer
+    ///   delta (even if the pointer leaves the square or the image, like
+    ///   egui's drag capture);
+    /// - on release the grab is dropped (after applying this frame's final
+    ///   delta).
+    fn update_square_drag(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
+        let (pressed, released, pos, delta) = ui.input(|i| {
+            let p = &i.pointer;
+            (
+                p.primary_pressed(),
+                p.primary_released(),
+                p.interact_pos(),
+                p.delta(),
+            )
+        });
 
-        for sq in self.squares.iter_mut() {
-            let sq_rect = egui::Rect::from_center_size(
-                img_rect.left_top()
-                    + egui::vec2(
-                        (sq.center.x - sq.side / 2.0_f32 - self.view[0]) * scale,
-                        (sq.center.y - sq.side / 2.0_f32 - self.view[1]) * scale,
-                    ),
-                egui::vec2(sq.side * scale, sq.side * scale),
-            );
-            let response =
-                ui.interact(sq_rect, egui::Id::new(sq.id), egui::Sense::click_and_drag());
-            if response.dragged_by(egui::PointerButton::Primary) {
-                let delta = ui.input(|i| i.pointer.delta());
-                sq.center += delta / scale;
-                // Keep the square fully inside the 160×160 canvas.
-                let half = sq.side / 2.0_f32;
-                sq.center.x = sq.center.x.clamp(half, IMG_SIZE - half);
-                sq.center.y = sq.center.y.clamp(half, IMG_SIZE - half);
-                // The SVG content changed → re-rasterize on the next frame.
-                self.content_dirty = true;
+        // A grabbed square follows the pointer delta (points per SVG unit at
+        // the current zoom).
+        if let Some(id) = self.dragged_sq
+            && (delta.x != 0.0_f32 || delta.y != 0.0_f32)
+            && let Some(sq) = self.squares.iter_mut().find(|s| s.id == id)
+        {
+            let scale = img_rect.width() / self.view[2]; // points per SVG unit
+            sq.center += delta / scale;
+            // Keep the square fully inside the 160×160 canvas.
+            let half = sq.side / 2.0_f32;
+            sq.center.x = sq.center.x.clamp(half, IMG_SIZE - half);
+            sq.center.y = sq.center.y.clamp(half, IMG_SIZE - half);
+            // The SVG content changed → re-rasterize on the next frame.
+            self.content_dirty = true;
+        }
+
+        // Release drops the grab (after the final delta above was applied).
+        if released {
+            self.dragged_sq = None;
+            return;
+        }
+
+        // A left press grabs the frontmost square under the pointer.
+        if pressed && let Some(pos) = pos {
+            let scale = img_rect.width() / self.view[2]; // points per SVG unit
+            for sq in self.squares.iter().rev() {
+                let sq_rect = egui::Rect::from_center_size(
+                    img_rect.left_top()
+                        + egui::vec2(
+                            (sq.center.x - sq.side / 2.0_f32 - self.view[0]) * scale,
+                            (sq.center.y - sq.side / 2.0_f32 - self.view[1]) * scale,
+                        ),
+                    egui::vec2(sq.side * scale, sq.side * scale),
+                );
+                if sq_rect.contains(pos) {
+                    self.dragged_sq = Some(sq.id);
+                    break;
+                }
             }
         }
     }

@@ -33,17 +33,21 @@ intentional for binary size — keep it.
   (`build_svg` → resvg texture via
   `egui_extras::image::load_svg_bytes_with_size`) — *no egui widgets and
   no painter shapes may be added to draw the rectangles*. Interaction
-  with squares is via invisible `ui.interact` claims over their screen
-  rects only.
-- **Left-drag moves a square** (clamped to the 160×160 canvas; sets
-  `content_dirty` → one re-raster per move frame); **right-drag pans the
-  whole image** (raw secondary-pointer state, so it works starting over a
-  square/button and continues while held); wheel = zoom (cursor-anchored,
-  clamped 20–640 units); double-click = reset to `0 0 160 160`.
+  with squares is a raw primary-pointer hit-test (rect containment against
+  `interact_pos()`) with grab-and-hold semantics — no egui claims either.
+- **Left-drag moves a square** (press hit-tests the frontmost square and
+  grabs it; the grab follows the pointer for as long as the button is
+  held; clamped to the 160×160 canvas; sets `content_dirty` → one re-raster
+  per move frame); **right-drag pans the whole image** (raw
+  secondary-pointer state, so it works starting over a square/button and
+  continues while held); wheel = zoom (cursor-anchored, clamped 20–640
+  units); double-click = reset to `0 0 160 160`.
 - Registration order per frame: window-drag → canvas
-  (`Sense::click_and_drag()`) → squares → Add → Save → Close. The buttons
-  use `Sense::click_and_drag()` (a click-only widget over a drag-only one
-  reports both → would start a window drag on click).
+  (`Sense::click_and_drag()`) → Add → Save → Close. Squares register no
+  claims at all — they are driven from raw primary-pointer state (like the
+  right-drag pan). The buttons use `Sense::click_and_drag()` (a click-only
+  widget over a drag-only one reports both → would start a window drag on
+  click).
 
 ## Gotchas (egui 0.29, learned the hard way)
 
@@ -60,6 +64,14 @@ intentional for binary size — keep it.
 - `Response::dragged()` is button-agnostic — use
   `dragged_by(PointerButton::Primary)` or raw `PointerState` secondary
   events to separate left-drag from right-drag.
+- Claim-based drags are unreliable on dynamic content (learned the hard
+  way): `Response::dragged()`/`dragged_by` only hold while the pointer
+  stays inside the widget rect, and during a long re-raster the pointer
+  flies past the rect between frames → the drag silently drops (square
+  dragging at ~5 fps on a 2040 px resvg pass). Drive drags over dynamic
+  content from raw `PointerState` (`pressed`/`released`/`interact_pos`/
+  `delta`) with grab-and-hold state, as `update_square_drag` and
+  `update_pan` do.
 - `Sense::drag()` does not include click — use `Sense::click_and_drag()`
   where click *and* drag must be claimable.
 - Widget priority = registration order (last = topmost) — see the order

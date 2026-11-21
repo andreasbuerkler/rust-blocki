@@ -26,8 +26,11 @@ shared texture.
   appears as a new `<rect>` inside the re-rasterized image (one resvg
   pass), never as an egui widget or painter shape.
 - **Move squares:** left-drag a square to move it; it stays fully inside
-  the 160×160 canvas (clamped). Moving re-rasterizes the image on the
-  following frame (the `<rect>` position in the SVG changes).
+  the 160×160 canvas (clamped). A press grabs the frontmost square under
+  the pointer and the grab follows the pointer for as long as the button
+  is held (even if the pointer leaves the square or the image); release
+  drops it. Moving re-rasterizes the image on the following frame (the
+  `<rect>` position in the SVG changes).
 - **Pan the image:** right-drag anywhere over the image moves the whole
   view (viewBox). Left-drag on the plain background does nothing.
 - **Save button** top-left (mirrors the close button): opens a native
@@ -51,18 +54,32 @@ registration order (last registered = topmost). The per-frame registration
 order is therefore:
 
 1. window-drag claim (whole panel, `Sense::drag()`),
-2. canvas claim (image rect, `Sense::click_and_drag()` — zoom +
-   double-click reset; left-drag on the background is a no-op),
-3. one invisible claim per square (`Sense::click_and_drag()`;
-   `dragged_by(PointerButton::Primary)` moves it),
-4. Add, Save, Close buttons (`Sense::click_and_drag()`, `clicked()`).
+2. canvas claim (image rect, `Sense::click_and_drag()` — blocks window-drag
+   over the image; hover, zoom, double-click reset; left-drag on the
+   background is a no-op),
+3. Add, Save, Close buttons (`Sense::click_and_drag()`, `clicked()`).
 
-Consequences: a square wins the left-drag where it sits; the buttons win
-the click where they sit (they are registered *after* the window-drag
-claim, so a click cannot fall through to it); right-drag is handled directly from the raw pointer
-state (`secondary_pressed/down/released` + `delta`), so panning starts even
-over a square or button and continues while the button is held, even if
-the pointer leaves the image (drag-capture-like).
+The squares register **no** claims at all: they are hit-tested against the
+raw primary-pointer state (`update_square_drag`), exactly like the
+right-drag pan (`update_pan`) uses the raw secondary-pointer state. Both
+drags read `pressed`/`released` + `interact_pos()` + `delta()` from
+`InputState::pointer`, so:
+
+- a left press over a square grabs it (frontmost wins — later squares paint
+  over earlier ones in the SVG); the grab follows the pointer delta for as
+  long as the button is held (even if the pointer leaves the square or the
+  image), and is dropped on release;
+- a right press over the image starts the pan; it continues while the
+  button is held, even if the pointer leaves the image (drag-capture-like).
+
+The buttons win the click where they sit (they are registered *after* the
+window-drag claim, so a click cannot fall through to it).
+
+The earlier design gave each square its own invisible `ui.interact` claim
+and read `dragged_by(PointerButton::Primary)`; the per-frame claim
+resolution kept dropping the drag (during a long re-raster the pointer
+flies past the square's rect between frames), so square movement now uses
+raw pointer state too.
 
 Buttons use `Sense::click_and_drag()` (not `click()`): a click-only widget
 on top of a drag-only widget reports **both** (click to the button *and*
@@ -97,7 +114,8 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   background rect (later squares paint over earlier ones — SVG document
   order). The square's *screen* rect is computed as
   `img_rect.min + (sq.rect().min − view.min) × (img_width / view.w)` and
-  used only for the invisible interaction claim.
+  used only for the left-drag hit-test (plain rect containment against
+  `interact_pos()` — no egui claim, no pixels, no layout space).
 - **Randomness:** a tiny xorshift64* RNG seeded from `SystemTime` (no
   dependency); `App::add_square` picks side 16–42 and keeps the center
   clamped so the square stays inside the canvas.
@@ -108,37 +126,45 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   window border, so 340×340 px at the default window). The image starts
   10 px below the top button row (top edge y 48) and ends at y 388 —
   8 px above the bottom border — so it never overlaps the buttons. The
-  SVG region is rasterized at `2 × side × MARGIN_FACTOR` px
-  (`MARGIN_FACTOR = 3`, so 2040 px at the default window width — resvg
-  renders at the SVG `width`/`height`), so the image stays crisp at any
-  zoom. The raster size is constant for a given window size.
-- **Dynamic viewBox (sliding-window texture):** state is
+  SVG region rasterized is exactly the current view (no pan margin — resvg
+  renders at the SVG `width`/`height`): at rest at `2 × side` px (680 px at
+  the default window — a 2× supersample, one ~24 ms pass), and at
+  `1 × side` px (340 px, one ~7.5 ms pass) while a square is being dragged
+  or the image is panned, so the drags stay at ~60 fps. (The old
+  `MARGIN_FACTOR = 3` — 2040 px, ~200 ms per pass — made square dragging
+  stutter and drop.)
+- **Dynamic viewBox (view-exact texture):** state is
   `App::view: [f32; 4]` (x, y, w, h) plus `App::rendered: [f32; 4]`
-  (region the texture covers), `svg_texture: Option<TextureHandle>`, and
+  (region the texture covers — always exactly the view at the moment of
+  the last rasterization), `svg_texture: Option<TextureHandle>`, and
   `tex_size: f32`. `build_svg` sets the `viewBox` attribute and the raster
-  `width`/`height`; the region rendered is `view × MARGIN_FACTOR` centered
-  on the view center. The texture is re-rasterized (one resvg pass, ~13 ms,
-  via `egui_extras::image::load_svg_bytes_with_size` +
+  `width`/`height`; the region rendered is the view itself. The texture is
+  re-rasterized (one resvg pass — ~24 ms at rest, ~7.5 ms while dragging or
+  panning — via `egui_extras::image::load_svg_bytes_with_size` +
   `ctx.load_texture`) **only** when the view leaves the rendered region
-  (≈ 340 px of pan headroom per direction at the default size), on zoom
-  (size change), when the squares change (`content_dirty` — set by Add and
-  by moving a square), after an error, or on window resize — never
+  (any pan or zoom), when the squares change (`content_dirty` — set by Add
+  and by moving a square), when the raster size changes (drag/pan started
+  or ended, window resize), after an error, or on the first frame — never
   otherwise per frame.
 - **Pan (right-drag):** raw `PointerState` —
   `secondary_pressed()` + `interact_pos()` inside the image rect starts
   it, `secondary_released()` stops it, and while `panning` the delta is
   applied as `view.xy −= pointer.delta() / (img_width / view.w)`.
-  (Chosen over `canvas.dragged_by(Secondary)` so a right-drag starting
-  over a square/button also pans.)
-- **Square move (left-drag):** `ui.interact(sq_screen_rect,
-  Id::new(sq.id), Sense::click_and_drag())` per square; when
-  `dragged_by(PointerButton::Primary)`, `sq.center += pointer.delta() /
-  scale` (clamped to the canvas) and `content_dirty = true`.
+  (The canvas claim cannot distinguish which button dragged —
+  `Response::dragged()` is button-agnostic — so the pan reads the pointer
+  state directly.)
+- **Square move (left-drag):** raw `PointerState` in
+  `update_square_drag` — on `primary_pressed()`, a rect-containment hit
+  test against `interact_pos()` (frontmost square first — reverse document
+  order) sets `App::dragged_sq: Option<u32>`; while the grab is held and
+  the pointer moved, `sq.center += pointer.delta() / scale` (clamped to
+  the canvas) and `content_dirty = true`; `primary_released()` drops the
+  grab (after applying that frame's final delta). No egui claims are
+  involved — the squares only exist as `<rect>`s in the SVG string.
 - **Zoom:** `raw_scroll_delta.y` (wheel up → y > 0 → zoom in), the point
-  under the cursor stays fixed, size clamped to 20–640 (triggers a
-  re-raster since the raster size is view-dependent… only when the view
-  leaves the rendered region — zooming within the margin is a cheap UV
-  change; crossing the margin re-rasters).
+  under the cursor stays fixed, size clamped to 20–640. Every zoom
+  re-rasterizes (the texture always covers exactly the view) — one ~24 ms
+  pass at rest.
 - **Save:** `App::save_svg` builds the same SVG (background + squares,
   current `view` as `viewBox`, raster = 2 × on-screen side) and writes it
   with `std::fs::write`; the destination comes from
@@ -175,5 +201,10 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
     state) to tell left-drag from right-drag;
   - widget priority = registration order (last = topmost), and a
     click-only widget over a drag-only widget reports *both* → register
-    window-drag first, then canvas, squares, buttons, and give the buttons
-    `click_and_drag` (see *Interaction model* above).
+    window-drag first, then canvas, then buttons, and give the buttons
+    `click_and_drag` (see *Interaction model* above);
+  - per-frame `Response::dragged()`/claims are unreliable for drags over
+    dynamic content: the claim only holds while the pointer stays inside
+    the rect, and during a long re-raster the pointer flies past it → the
+    drag silently drops. Drive both the square drag and the pan from raw
+    `PointerState` (`pressed`/`released`/`interact_pos`/`delta`) instead.
