@@ -229,7 +229,7 @@ impl eframe::App for App {
             add.on_hover_text("Add a square to the image");
 
             // "Save" button (top left, mirrors the close button): saves the
-            // current image (background + all squares, current viewBox) via a
+            // current image (all squares, no grid, current viewBox) via a
             // native save dialog (rfd).
             let save_rect = egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(74.0, 38.0));
             let save = round_button(ui, "save_button", save_rect, |p, c, fg| {
@@ -358,7 +358,7 @@ impl App {
         if needs_render {
             // Free the old GPU texture before uploading the new one.
             self.svg_texture = None;
-            let svg = build_svg(&self.squares, region, raster);
+            let svg = build_svg(&self.squares, region, raster, true); // grid on-screen
             let size_hint = egui::SizeHint::Size(raster as u32, raster as u32);
             match egui_extras::image::load_svg_bytes_with_size(svg.as_bytes(), Some(size_hint)) {
                 Ok(image) => {
@@ -546,13 +546,21 @@ impl App {
         if pressed && let Some(pos) = pos {
             let scale = img_rect.width() / self.view[2]; // points per SVG unit
             for sq in self.squares.iter().rev() {
-                let sq_rect = egui::Rect::from_center_size(
-                    img_rect.left_top()
-                        + egui::vec2(
-                            (sq.center.x - sq.side / 2.0_f32 - self.view[0]) * scale,
-                            (sq.center.y - sq.side / 2.0_f32 - self.view[1]) * scale,
-                        ),
-                    egui::vec2(sq.side * scale, sq.side * scale),
+                // The square's screen-space rect: its SVG top-left mapped
+                // into the image rect at the current zoom. (Build it from
+                // min/max — `from_center_size` with a top-left point as the
+                // "center" would shift the hit rect up-left by half the
+                // square.)
+                let svg_rect = sq.rect();
+                let min = img_rect.left_top()
+                    + egui::vec2(
+                        (svg_rect.min.x - self.view[0]) * scale,
+                        (svg_rect.min.y - self.view[1]) * scale,
+                    );
+                let sq_rect = egui::Rect::from_min_max(
+                    min,
+                    min
+                        + egui::vec2(svg_rect.width() * scale, svg_rect.height() * scale),
                 );
                 if sq_rect.contains(pos) {
                     self.dragged_sq = Some(sq.id);
@@ -562,11 +570,12 @@ impl App {
         }
     }
 
-    /// Save the current image (background + all squares, current `viewBox`)
-    /// as an SVG file.
+    /// Save the current image (all squares on a transparent background,
+    /// current `viewBox`) as an SVG file.
     ///
     /// The destination is picked in a native save dialog (rfd); the file is
-    /// the same dynamically generated SVG the app renders, with the `viewBox`
+    /// the same dynamically generated SVG the app renders, minus the
+    /// on-screen grid (the grid is a screen aid only), with the `viewBox`
     /// and raster size swapped to the current view, so it shows exactly what
     /// is on screen (zoom/pan included).
     /// The outcome is reported briefly on the Save button (`save_feedback`).
@@ -577,7 +586,7 @@ impl App {
         // at 2× — the same convention as the displayed image.
         let side = (ctx.screen_rect().width() - 20.0_f32).max(10.0_f32);
         let pixel_size = (side * 2.0_f32) as u32;
-        let svg = build_svg(&self.squares, self.view, pixel_size as f32);
+        let svg = build_svg(&self.squares, self.view, pixel_size as f32, false); // no grid in the file
 
         // Native "Save as" dialog (blocks until the user picks a path or
         // cancels; `None` = cancelled → nothing to do).
@@ -598,24 +607,62 @@ impl App {
     }
 }
 
-/// Build the current SVG: the gradient background plus one `<rect>` per
-/// square, with a custom `viewBox` (the region to rasterize) and raster size.
+/// Grid lines (graph paper) covering `view`: one line at every multiple of
+/// `step`, spanning the full visible view.
+///
+/// Lines are aligned to the canvas grid (multiples of `step` in SVG space),
+/// so the pattern is fixed in the artwork: it stays put and stays visible
+/// no matter where the view pans.
+fn grid_line_d(view: [f32; 4], step: f32) -> String {
+    let (x0, y0) = (view[0], view[1]);
+    let x1 = x0 + view[2];
+    let y1 = y0 + view[3];
+    let mut d = String::new();
+    for k in (x0 / step).floor() as i64..=(x1 / step).floor() as i64 {
+        let x = k as f32 * step;
+        d.push_str(&format!("M{:.2} {:.2}L{:.2} {:.2}", x, y0, x, y1));
+    }
+    for k in (y0 / step).floor() as i64..=(y1 / step).floor() as i64 {
+        let y = k as f32 * step;
+        d.push_str(&format!("M{:.2} {:.2}L{:.2} {:.2}", x0, y, x1, y));
+    }
+    d
+}
+
+/// Build the current SVG: the optional grid background plus one `<rect>`
+/// per square, with a custom `viewBox` (the region to rasterize) and raster
+/// size.
+///
+/// The grid (when `with_grid`) spans the full `view` (see [`grid_line_d`]),
+/// so it stays visible while the view pans; it has no base fill, so the
+/// panel shows through. The saved file is built with `with_grid = false`
+/// — just the squares on a transparent background.
 ///
 /// The squares are plain SVG elements — the app draws nothing itself; the
 /// only pixels come from this string being rasterized by resvg.
-fn build_svg(squares: &[Square], view: [f32; 4], pixel_size: f32) -> String {
-    let mut svg = String::with_capacity(512 + 112 * squares.len());
+fn build_svg(squares: &[Square], view: [f32; 4], pixel_size: f32, with_grid: bool) -> String {
+    let mut svg = String::with_capacity(1024 + 112 * squares.len());
     svg.push_str(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.0}" height="{:.0}" viewBox="{:.2} {:.2} {:.2} {:.2}">"#,
         pixel_size, pixel_size, view[0], view[1], view[2], view[3]
     ));
-    // The gradient stops contain a `"#` sequence, so this literal must stay
-    // a raw string (a plain `"..."` or `r#"..."#` would terminate early).
-    svg.push_str(
-        r##"<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f9cff"/><stop offset="1" stop-color="#8f5cff"/></linearGradient></defs>"##,
-    );
-    // Rounded gradient background — the "empty" canvas at startup:
-    svg.push_str(r#"<rect x="8" y="8" width="144" height="144" rx="24" fill="url(#bg)"/>"#);
+    if with_grid {
+        // Grid background (graph paper) — the "empty" canvas at startup:
+        // minor lines every 10 units, major every 50. No base fill rect:
+        // the transparent background lets the panel show through.
+        //
+        // The color literals contain a `"#` sequence, so they must stay
+        // `r##"..."##` raw strings (a plain `"..."` or `r#"..."#` would
+        // terminate early at the first `"#`).
+        svg.push_str(&format!(
+            r##"<path d="{}" fill="none" stroke="#334155" stroke-width="0.35"/>"##,
+            grid_line_d(view, 10.0_f32)
+        ));
+        svg.push_str(&format!(
+            r##"<path d="{}" fill="none" stroke="#475569" stroke-width="0.75"/>"##,
+            grid_line_d(view, 50.0_f32)
+        ));
+    }
     // One <rect> per square (later squares paint over earlier ones — SVG
     // document order):
     for sq in squares {
@@ -672,21 +719,34 @@ mod tests {
     }
 
     #[test]
-    fn empty_svg_has_background_only() {
-        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0);
+    fn empty_svg_render_has_grid_only() {
+        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, true);
         assert!(svg.starts_with(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"1280\" viewBox=\"0.00 0.00 160.00 160.00\">"
         ));
-        assert!(svg.contains(r#"<rect x="8" y="8" width="144" height="144" rx="24" fill="url(#bg)"/>"#));
-        assert!(svg.contains("stop-color=\"#4f9cff\""));
+        // grid lines: minor every 10 units, major every 50 units:
+        assert!(svg.contains("M10.00 0.00L10.00 160.00"));
+        assert!(svg.contains("M50.00 0.00L50.00 160.00"));
         assert!(!svg.contains("ff7a59")); // no square colors yet
+        assert!(svg.ends_with("</svg>"));
+        // the grid extends beyond the 160×160 canvas, following the view:
+        let svg = build_svg(&[], [200.0, 200.0, 100.0, 100.0], 640.0, true);
+        assert!(svg.contains("M210.00 200.00L210.00 300.00"));
+    }
+
+    #[test]
+    fn empty_svg_save_has_no_grid() {
+        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, false);
+        // no grid paths, no base fill — the saved file stays transparent:
+        assert!(!svg.contains("<path"));
+        assert!(!svg.contains("f8fafc"));
         assert!(svg.ends_with("</svg>"));
     }
 
     #[test]
     fn svg_contains_one_rect_per_square() {
         let squares = [sample_square(1), sample_square(2)];
-        let svg = build_svg(&squares, [10.0, 10.0, 100.0, 100.0], 640.0);
+        let svg = build_svg(&squares, [10.0, 10.0, 100.0, 100.0], 640.0, false);
         // 80-20/2 = 70, side 20, color #ff7a59:
         assert!(svg.contains(r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59"/>"##));
         // Custom viewBox + raster size:

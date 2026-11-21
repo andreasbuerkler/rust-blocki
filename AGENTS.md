@@ -22,12 +22,14 @@ intentional for binary size — keep it.
   `ViewportCommand::StartDrag`; registered **first** each frame.
 - Round close button inset ~10 px; × drawn as two line segments (never a
   glyph). Save button top-left (rfd dialog, default `squares.svg`,
-  `Saved`/`Failed` feedback ~2.5 s).
+  `Saved`/`Failed` feedback ~2.5 s; saves all squares only — no grid,
+  transparent background).
 - **Image below the button row (user-confirmed):** the 340 px image starts
   10 px below the buttons (top edge y 48, bottom y 388) and must **not**
   overlap the top-row buttons (Save / Add / Close at y 10–38).
 - **Dynamic SVG image, SVG-only squares (user-requested, stated twice):**
-  the image starts empty (gradient background only); the **Add** button
+  the image starts empty (grid lines on a transparent background — the grid
+  is a screen aid only and is **not** saved); the **Add** button
   (top row, between Save and Close) appends squares; squares are drawn **only** as `<rect>`
   elements inside the dynamically built SVG string
   (`build_svg` → resvg texture via
@@ -40,8 +42,9 @@ intentional for binary size — keep it.
   held; clamped to the 160×160 canvas; sets `content_dirty` → one re-raster
   per move frame); **right-drag pans the whole image** (raw
   secondary-pointer state, so it works starting over a square/button and
-  continues while held); wheel = zoom (cursor-anchored, clamped 20–640
-  units); double-click = reset to `0 0 160 160`.
+  continues while held; the on-screen grid spans the whole visible view, so
+  it stays visible wherever the view is); wheel = zoom (cursor-anchored,
+  clamped 20–640 units); double-click = reset to `0 0 160 160`.
 - Registration order per frame: window-drag → canvas
   (`Sense::click_and_drag()`) → Add → Save → Close. Squares register no
   claims at all — they are driven from raw primary-pointer state (like the
