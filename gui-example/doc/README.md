@@ -5,6 +5,13 @@ The whole app is one file: [src/main.rs](../src/main.rs)
 (deps: `eframe` 0.29, `egui_extras` 0.29 with the `svg` feature, `rfd` 0.15
 for the native save dialog).
 
+Instead of a static artwork, the app renders a **dynamically generated SVG
+image**: it starts empty (just the gradient background) and the user can
+add squares with an **Add** button. Each square is a plain `<rect>` inside
+the SVG string — the app draws **no** GUI elements or painter shapes for
+them; the only pixels come from the SVG being rasterized (resvg) into the
+shared texture.
+
 ## Features
 
 - **Borderless window** (360×396 px) with client-side rounded corners and
@@ -13,20 +20,54 @@ for the native save dialog).
   `ViewportCommand::StartDrag`; works on X11 and KDE Wayland).
 - **Round close button** top-right (inset ~10 px): gray → light blue on
   hover, click closes; the × is drawn as two line segments (not a glyph).
+- **Add button** in the top row, between Save and Close (same style as
+  them): each click appends one square to the SVG image with a random position, side
+  (16–42 SVG units), and color from a fixed 6-color palette. The square
+  appears as a new `<rect>` inside the re-rasterized image (one resvg
+  pass), never as an egui widget or painter shape.
+- **Move squares:** left-drag a square to move it; it stays fully inside
+  the 160×160 canvas (clamped). Moving re-rasterizes the image on the
+  following frame (the `<rect>` position in the SVG changes).
+- **Pan the image:** right-drag anywhere over the image moves the whole
+  view (viewBox). Left-drag on the plain background does nothing.
 - **Save button** top-left (mirrors the close button): opens a native
-  “Save as” dialog (`rfd`, default name `smiley.svg`) and writes the
-  *currently shown view* — i.e. `SVG_SOURCE` with the `viewBox` and raster
-  size swapped to the current view, zoom/pan included — as an `.svg` file.
-  The button briefly shows `Saved`/`Failed` (hover for the full message,
-  e.g. the saved path), then reverts to `Save`.
-- **SVG image** from the `SVG_SOURCE` string constant, displayed at full
-  window width minus a 10 px gap on each side (rasterized at 2× for
-  crispness over a region around the view), with a **dynamic viewBox**:
-  - drag = pan (GPU-side UV crop over the textured region — no per-frame
-    re-rasterization), wheel = zoom (cursor-anchored, clamped 20–640 SVG
-    units), double-click = reset to `0 0 160 160`
-  - the image area claims `Sense::click_and_drag()` *after* the window-drag
-    claim, so it wins there; the rest of the window is still draggable
+  “Save as” dialog (`rfd`, default name `squares.svg`) and writes the
+  *currently shown image* — background + all squares, with the `viewBox`
+  and raster size swapped to the current view, zoom/pan included — as an
+  `.svg` file. The button briefly shows `Saved`/`Failed` (hover for the
+  full message, e.g. the saved path), then reverts to `Save`.
+- **Zoom:** scroll wheel over the image, cursor-anchored, view size
+  clamped to 20–640 SVG units. **Double-click** resets the view to
+  `0 0 160 160`.
+- **Unit tests** (`cargo test`) cover the SVG builder (empty canvas, one
+  `<rect>` per square, custom viewBox/raster size) and the view-inside
+  check.
+
+## Interaction model
+
+egui's core interaction is **button-agnostic** (`PointerEvent::Pressed`
+does not record which button started a drag), and widget priority is
+registration order (last registered = topmost). The per-frame registration
+order is therefore:
+
+1. window-drag claim (whole panel, `Sense::drag()`),
+2. canvas claim (image rect, `Sense::click_and_drag()` — zoom +
+   double-click reset; left-drag on the background is a no-op),
+3. one invisible claim per square (`Sense::click_and_drag()`;
+   `dragged_by(PointerButton::Primary)` moves it),
+4. Add, Save, Close buttons (`Sense::click_and_drag()`, `clicked()`).
+
+Consequences: a square wins the left-drag where it sits; the buttons win
+the click where they sit (they are registered *after* the window-drag
+claim, so a click cannot fall through to it); right-drag is handled directly from the raw pointer
+state (`secondary_pressed/down/released` + `delta`), so panning starts even
+over a square or button and continues while the button is held, even if
+the pointer leaves the image (drag-capture-like).
+
+Buttons use `Sense::click_and_drag()` (not `click()`): a click-only widget
+on top of a drag-only widget reports **both** (click to the button *and*
+drag to the window), which would start a native window drag while clicking
+a button.
 
 ## Build & run
 
@@ -34,6 +75,7 @@ for the native save dialog).
 cd gui-example
 env -u RUSTUP_TOOLCHAIN cargo run               # RUSTUP_TOOLCHAIN is broken on this machine — always unset it
 env -u RUSTUP_TOOLCHAIN cargo build --release   # size-optimized profile (~9 MB vs ~220 MB debug)
+env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
 ```
 
 ## Implementation notes
@@ -42,59 +84,96 @@ env -u RUSTUP_TOOLCHAIN cargo build --release   # size-optimized profile (~9 MB 
   `with_transparent(true)`, `eframe::App::clear_color` → `[0,0,0,0]`; the
   dark rounded background is painted client-side with
   `rect_filled(..., Rounding::same(24.0), ...)`.
-- **Close button:** rect pinned to the panel's full `max_rect`
-  (`[max.x−38, min.y+10]`–`[max.x−10, min.y+38]`, i.e. 28×28 with a 10 px
-  top/right inset); hover/click via `ui.interact` on that rect. Deliberately
-  *not* a `with_layout` child: a child ui starts at the parent's *current*
-  layout cursor (egui 0.29 `new_child` defaults the child's `max_rect` to
-  the parent's remaining space), so the Save button added before it would
-  have pushed the close button down. Pinning it to the panel rect keeps it
-  in the corner no matter what is added above, and `ui.interact` takes no
-  layout space, so the SVG below is unaffected.
-- **Save button:** top-left, allocated in a `with_layout(Align::LEFT)`
-  child (10 px space + 10 px shift); safe because it is the first widget in
-  the layout, so the child starts at the panel's top-left. `App::save_svg`
-  builds the SVG string with the existing
-  `svg_with_viewbox(self.view, 2 × side)` helper (same convention as the
-  on-screen image: window width − 20 px, rasterized at 2×) and writes it
-  with `std::fs::write`; the destination comes from
-  `rfd::FileDialog::new().set_title(…).set_file_name("smiley.svg").save_file()`
-  (`None` = user cancelled → nothing happens). Transient feedback lives in
-  `App::save_feedback: Option<(f64, bool, String)>` (time, success, detail)
-  and is compared against `InputState::time` — a plain `f64` in egui 0.29
-  (the `Option<f64>` at `data/input.rs:49` is `RawInput::time`). The dialog
-  blocks the UI thread while open — standard for egui apps.
-- **Sizing:** `side = panel width − 20 px` (10 px gap to the window
-  border). The SVG region is rasterized at `2 × side × MARGIN_FACTOR` px
+- **Buttons:** Add / Save / Close are all `ui.interact` claims over fixed
+  rects pinned to the panel `max_rect` (no layout space), drawn with the
+  shared `round_button` helper (gray → light blue on hover; Add/Save with
+  a centered label, Close with two `line_segment` diagonals for the ×).
+  They sit in the top row *above* the image (the image starts 10 px below
+  them), and are registered after the window-drag claim, so a click on a
+  button cannot fall through to a window drag.
+- **Squares (SVG-only):** `struct Square { id, center, side, color }` in
+  SVG units (image space `0..160`). `build_svg` emits one
+  `<rect x y width height rx="3" fill="#rrggbb"/>` per square after the
+  background rect (later squares paint over earlier ones — SVG document
+  order). The square's *screen* rect is computed as
+  `img_rect.min + (sq.rect().min − view.min) × (img_width / view.w)` and
+  used only for the invisible interaction claim.
+- **Randomness:** a tiny xorshift64* RNG seeded from `SystemTime` (no
+  dependency); `App::add_square` picks side 16–42 and keeps the center
+  clamped so the square stays inside the canvas.
+- **Add button:** top row between Save (x 10–74) and Close (x 322–350),
+  rect 64×28 at x 166–230, y 10–38 — the same band as Save/Close, in the
+  strip above the image (the image starts at y 48).
+- **Sizing & position:** `side = panel width − 20 px` (10 px gap to the
+  window border, so 340×340 px at the default window). The image starts
+  10 px below the top button row (top edge y 48) and ends at y 388 —
+  8 px above the bottom border — so it never overlaps the buttons. The
+  SVG region is rasterized at `2 × side × MARGIN_FACTOR` px
   (`MARGIN_FACTOR = 3`, so 2040 px at the default window width — resvg
   renders at the SVG `width`/`height`), so the image stays crisp at any
   zoom. The raster size is constant for a given window size.
-- **Dynamic viewBox (sliding-window texture):** state is `App::view: [f32; 4]`
-  (x, y, w, h) plus `App::rendered: [f32; 4]` (region the texture covers),
-  `svg_texture: Option<TextureHandle>`, and `tex_size: f32`.
-  `svg_with_viewbox` swaps the `viewBox` attribute and the raster
+- **Dynamic viewBox (sliding-window texture):** state is
+  `App::view: [f32; 4]` (x, y, w, h) plus `App::rendered: [f32; 4]`
+  (region the texture covers), `svg_texture: Option<TextureHandle>`, and
+  `tex_size: f32`. `build_svg` sets the `viewBox` attribute and the raster
   `width`/`height`; the region rendered is `view × MARGIN_FACTOR` centered
   on the view center. The texture is re-rasterized (one resvg pass, ~13 ms,
   via `egui_extras::image::load_svg_bytes_with_size` +
   `ctx.load_texture`) **only** when the view leaves the rendered region
   (≈ 340 px of pan headroom per direction at the default size), on zoom
-  (size change), after an error, or on window resize — never per frame.
-  Pan: `Response::dragged()` + `PointerState::delta()`
-  (points per SVG unit = `rect.width() / view.w`) changes only the
-  `egui::Image::uv(...)` window over the texture. Zoom: `raw_scroll_delta.y`
-  (wheel up → y > 0 → zoom in), the point under the cursor stays fixed,
-  size clamped to 20–640. Drawing: `egui::Image::new(&TextureHandle)` +
-  `.fit_to_exact_size(side × side)` + `.uv(view sub-rect)` — egui UV and SVG
-  both grow downward, so the mapping is direct (no flip).
+  (size change), when the squares change (`content_dirty` — set by Add and
+  by moving a square), after an error, or on window resize — never
+  otherwise per frame.
+- **Pan (right-drag):** raw `PointerState` —
+  `secondary_pressed()` + `interact_pos()` inside the image rect starts
+  it, `secondary_released()` stops it, and while `panning` the delta is
+  applied as `view.xy −= pointer.delta() / (img_width / view.w)`.
+  (Chosen over `canvas.dragged_by(Secondary)` so a right-drag starting
+  over a square/button also pans.)
+- **Square move (left-drag):** `ui.interact(sq_screen_rect,
+  Id::new(sq.id), Sense::click_and_drag())` per square; when
+  `dragged_by(PointerButton::Primary)`, `sq.center += pointer.delta() /
+  scale` (clamped to the canvas) and `content_dirty = true`.
+- **Zoom:** `raw_scroll_delta.y` (wheel up → y > 0 → zoom in), the point
+  under the cursor stays fixed, size clamped to 20–640 (triggers a
+  re-raster since the raster size is view-dependent… only when the view
+  leaves the rendered region — zooming within the margin is a cheap UV
+  change; crossing the margin re-rasters).
+- **Save:** `App::save_svg` builds the same SVG (background + squares,
+  current `view` as `viewBox`, raster = 2 × on-screen side) and writes it
+  with `std::fs::write`; the destination comes from
+  `rfd::FileDialog::new().set_title("Save SVG image").set_file_name("squares.svg").save_file()`
+  (`None` = user cancelled → nothing happens). Transient feedback lives in
+  `App::save_feedback: Option<(f64, bool, String)>` (time, success,
+  detail) and is compared against `InputState::time` — a plain `f64` in
+  egui 0.29 (the `Option<f64>` at `data/input.rs:49` is
+  `RawInput::time`). The dialog blocks the UI thread while open — standard
+  for egui apps.
+- **Drawing:** `egui::Image::new(&TextureHandle)` +
+  `.fit_to_exact_size(side × side)` + `.uv(view sub-rect)` — egui UV and
+  SVG both grow downward, so the mapping is direct (no flip).
 - **egui 0.29 quirks:**
-  - default font has no ✕ glyph → draw the × with two `line_segment` calls;
+  - default font has no ✕ glyph → draw the × with two `line_segment`
+    calls;
   - Y grows **downward** (`c + vec2(-h, -h)` is the top-left);
   - `Image::new(source)` takes the source only (size comes from
     `SizedTexture`); set the display size with `.fit_to_exact_size(…)` and
     crop with `.uv(…)`;
-  - `TextureHandle` (owned) is not `Into<SizedTexture>` — pass the reference
-    (`&handle`); `ctx.load_texture` takes `TextureOptions` (e.g.
+  - `TextureHandle` (owned) is not `Into<SizedTexture>` — pass the
+    reference (`&handle`); `ctx.load_texture` takes `TextureOptions` (e.g.
     `TextureOptions::LINEAR`), not a bare `TextureFilter`;
-  - `SVG_SOURCE` must stay `r##"..."##` (contains `"#4f9cff"`);
-  - `Sense::drag()` does not include clicks → use `Sense::click_and_drag()`
-    for pan + double-click.
+  - SVG string literals containing hex colors must stay raw strings —
+    `r##"..."##` if they include a `"#` sequence (e.g. `fill="#ff0000"`),
+    since `r#"..."#` terminates at the first `"#`;
+  - `Color32::r/g/b` are *methods* in 0.29 (not fields), and
+    `Color32::to_hex()` returns an 8-digit RGBA hex string — format
+    `r()/g()/b()` yourself when a 6-digit `#rrggbb` is needed;
+  - `Sense::drag()` does not include clicks → use
+    `Sense::click_and_drag()` where click *and* drag must be claimable;
+  - `Response::dragged()` is button-agnostic → test
+    `dragged_by(PointerButton::Primary)` (or the raw secondary pointer
+    state) to tell left-drag from right-drag;
+  - widget priority = registration order (last = topmost), and a
+    click-only widget over a drag-only widget reports *both* → register
+    window-drag first, then canvas, squares, buttons, and give the buttons
+    `click_and_drag` (see *Interaction model* above).
