@@ -141,24 +141,26 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   10 px below the top button row (top edge y 48) and ends at y 388 —
   8 px above the bottom border — so it never overlaps the buttons. The
   SVG region rasterized is exactly the current view (no pan margin — resvg
-  renders at the SVG `width`/`height`): at rest at `2 × side` px (680 px at
-  the default window — a 2× supersample, one ~24 ms pass), and at
-  `1 × side` px (340 px, one ~7.5 ms pass) while a square is being dragged
-  or the image is panned, so the drags stay at ~60 fps. (The old
-  `MARGIN_FACTOR = 3` — 2040 px, ~200 ms per pass — made square dragging
-  stutter and drop.)
+  renders at the SVG `width`/`height`): always at `2 × side` px (680 px at
+  the default window — a 2× supersample, one ~1.5 ms resvg pass in a
+  release build; ~46 ms in the unoptimized dev profile, so **run
+  `cargo run --release`** for smooth drags), in every state — at rest and
+  while a square is being dragged or the image is panned — so the image
+  (grid and squares) looks exactly the same while dragging as at rest.
+  (The old `MARGIN_FACTOR = 3` — 2040 px, ~200 ms per pass in the dev
+  profile — made square dragging stutter and drop.)
 - **Dynamic viewBox (view-exact texture):** state is
   `App::view: [f32; 4]` (x, y, w, h) plus `App::rendered: [f32; 4]`
   (region the texture covers — always exactly the view at the moment of
   the last rasterization), `svg_texture: Option<TextureHandle>`, and
   `tex_size: f32`. `build_svg` sets the `viewBox` attribute and the raster
   `width`/`height`; the region rendered is the view itself. The texture is
-  re-rasterized (one resvg pass — ~24 ms at rest, ~7.5 ms while dragging or
-  panning — via `egui_extras::image::load_svg_bytes_with_size` +
+  re-rasterized (one resvg pass — ~1.5 ms in release / ~46 ms in dev, at
+  the constant 2× raster — via `egui_extras::image::load_svg_bytes_with_size` +
   `ctx.load_texture`) **only** when the view leaves the rendered region
   (any pan or zoom), when the squares change (`content_dirty` — set by Add
-  and by moving a square), when the raster size changes (drag/pan started
-  or ended, window resize), after an error, or on the first frame — never
+  and by moving a square), when the raster size changes (window resize),
+  after an error, or on the first frame — never
   otherwise per frame.
 - **Pan (right-drag):** raw `PointerState` —
   `secondary_pressed()` + `interact_pos()` inside the image rect starts
@@ -177,8 +179,8 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   involved — the squares only exist as `<rect>`s in the SVG string.
 - **Zoom:** `raw_scroll_delta.y` (wheel up → y > 0 → zoom in), the point
   under the cursor stays fixed, size clamped to 20–640. Every zoom
-  re-rasterizes (the texture always covers exactly the view) — one ~24 ms
-  pass at rest.
+  re-rasterizes (the texture always covers exactly the view) — one ~1.5 ms
+  pass in release (constant 2× raster).
 - **Save:** `App::save_svg` builds the same SVG without the grid (squares
   only, transparent background — the grid is a screen aid, so
   `with_grid = false`), current `view` as `viewBox`, raster = 2 ×

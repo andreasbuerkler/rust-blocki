@@ -8,8 +8,15 @@ Full docs: [gui-example/doc/README.md](gui-example/doc/README.md).
 `RUSTUP_TOOLCHAIN` is broken on this machine — always run cargo as:
 
 ```sh
-cd gui-example && env -u RUSTUP_TOOLCHAIN cargo build    # or: run, test, build --release
+cd gui-example && env -u RUSTUP_TOOLCHAIN cargo build    # or: test, run
 ```
+
+**Run the app with `--release`** — `env -u RUSTUP_TOOLCHAIN cargo run --release`.
+The dev profile compiles resvg unoptimized, so every re-raster during a
+drag/pan costs ≈46 ms (≈20 fps cap); the same pass takes ≈1.5 ms in release
+(60+ fps). Measured 2026-11-21, this machine, 0–25 squares: dev 340² ≈ 21 ms,
+680² ≈ 46 ms; release 340² ≈ 0.4 ms, 680² ≈ 1.5 ms. (This is why the old
+2040 px texture "catastrophe" was 200 ms/pass and ~5 fps — dev-profile resvg.)
 
 The `[profile.release]` in `Cargo.toml` (lto, strip, panic=abort) is
 intentional for binary size — keep it.

@@ -28,15 +28,22 @@ impl Square {
     }
 }
 
-// Texture raster strategy (measured with this SVG on this machine, resvg):
-// 340×340 ≈ 7.5 ms, 680×680 ≈ 24 ms, 2040×2040 ≈ 200 ms per pass.
+// Texture raster strategy. Raster pass cost (resvg, measured 2026-11-21
+// on this machine, 0–25 squares): dev profile 340² ≈ 21 ms, 680² ≈ 46 ms;
+// release profile 340² ≈ 0.4 ms, 680² ≈ 1.5 ms. Run the app with
+// `cargo run --release` — the unoptimized dev-profile resvg caps drags at
+// ~20 fps, while release stays at 60+ fps even with a re-raster per frame.
 //
-// The texture always covers exactly the current view (no pan margin): at
-// rest it is rasterized at 2× the image side (680 px — a 2× supersample,
-// one 24 ms pass); while a square is being dragged or the image is being
-// panned, at 1× the image side (340 px — one 7.5 ms pass, which keeps the
-// drag at 60 fps). The old 3×-margin 2040 px texture cost 200 ms per
-// re-raster: the square drag ran at ~5 fps and kept dropping.
+// The texture always covers exactly the current view (no pan margin) and
+// is rasterized at 2× the image side (680 px at the default window — a
+// 2× supersample, one ~1.5 ms pass in release) in every state: at rest,
+// while a square is being dragged, and while the image is panned.
+// Rasterizing at a different scale during motion made the thin grid lines
+// render ~2× fainter (0.35 units = 1.49 texture px at 2× vs 0.74 px at
+// 1×), so the image visibly changed while dragging — a constant 2× keeps
+// it identical in all states. The old 3×-margin 2040 px texture cost
+// 200 ms per re-raster in the dev profile: the square drag ran at ~5 fps
+// and kept dropping.
 
 struct App {
     /// Current visible viewBox of the SVG: (x, y, width, height) in SVG
@@ -46,9 +53,9 @@ struct App {
     /// Region of the SVG (x, y, w, h) that the current texture covers —
     /// always exactly the view at the moment of the last rasterization.
     rendered: [f32; 4],
-    /// Raster pixel size of the current texture: 2× the image side at rest,
-    /// 1× while a square is being dragged or the image is panned; 0 until
-    /// the first successful render.
+    /// Raster pixel size of the current texture: always 2× the image side
+    /// (same appearance at rest and while dragging/panning); 0 until the
+    /// first successful render.
     tex_size: f32,
     /// Rasterized SVG (a window into the artwork around `rendered`). Owned so
     /// the GPU texture outlives the frame; rebuilt when the view leaves
@@ -322,14 +329,15 @@ impl App {
     ///   height clamped to 20..=640 SVG units)
     /// - **double-click** resets the view to the original `0 0 160 160`
     ///
-    /// Rendering: the texture always covers exactly the current view.
-    /// At rest it is rasterized at 2× the image side (a 2× supersample,
-    /// one ~24 ms resvg pass); while a square is being dragged or the
-    /// image is panned, at 1× the image side (one ~7.5 ms pass — cheap
-    /// enough to keep the drag at 60 fps). The texture is rebuilt when the
+    /// Rendering: the texture always covers exactly the current view and
+    /// is rasterized at 2× the image side (a 2× supersample, one ~1.5 ms
+    /// resvg pass in release; ~46 ms in the unoptimized dev profile — run
+    /// `cargo run --release` for smooth drags) in every state — at rest
+    /// and while a square is being
+    /// dragged or the image is panned — so the image looks exactly the
+    /// same while dragging as at rest. The texture is rebuilt when the
     /// view changes (pan/zoom/reset), a square is added or moved
-    /// (`content_dirty`), the drag/pan state changes, or the window size
-    /// changes.
+    /// (`content_dirty`), or the window size changes.
     fn show_svg(&mut self, ui: &mut egui::Ui) {
         // The top button row (Save / Add / Close) spans y 10–38, so the
         // image starts 10 px below it (y 48) and never overlaps the buttons.
@@ -340,17 +348,19 @@ impl App {
         // The SVG should reach the window border with a 10 px gap on each
         // side, so its on-screen side is the panel width minus 20 px.
         let side = (ui.max_rect().width() - 20.0_f32).max(10.0_f32);
-        // The texture covers exactly the current view; raster at 2× the image
-        // side at rest (2× supersample, ~24 ms pass) or 1× (~7.5 ms pass)
-        // while a square is being dragged or the image is panned.
-        let in_motion = self.panning || self.dragged_sq.is_some();
-        let raster = side * if in_motion { 1.0_f32 } else { 2.0_f32 };
+        // The texture covers exactly the current view and is always
+        // rasterized at 2× the image side (a 2× supersample, one ~1.5 ms
+        // pass in release) — the same in every state, so the image looks
+        // identical
+        // while dragging or panning as at rest (a 1× raster during motion
+        // made the thin grid lines render ~2× fainter and shimmer).
+        let raster = side * 2.0_f32;
         let region = self.view;
 
         // Re-rasterize only when the view changed (pan/zoom/reset) since the
         // last raster, the SVG content changed (a square was added/moved),
-        // the raster size changed (drag/pan started or ended, window
-        // resized), or on the first frame / after an error.
+        // the raster size changed (window resized), or on the first frame
+        // / after an error.
         let needs_render = self.svg_texture.is_none()
             || !view_inside(self.view, self.rendered)
             || (self.tex_size - raster).abs() > 0.5_f32
