@@ -95,9 +95,9 @@ const FILL_CENTER_HOVER: (u8, u8, u8) = (37, 99, 235); // #2563eb
 const RX: f32 = 3.0_f32;
 /// Default outline width of a square (SVG units).
 const STROKE_WIDTH: f32 = 0.8_f32;
-/// Grab zone (px) along each edge of the window: a left-drag starting in
+/// Grab zone (px) along each edge of the window: a left press starting in
 /// these bands resizes the window natively in that direction (see
-/// `resize_band`).
+/// `resize_dir_at` and `window_action_at`).
 const RESIZE_EDGE_PX: f32 = 8.0_f32;
 /// Grab zone (px, square) at each corner of the window; wins over the
 /// edge bands in the overlap.
@@ -333,62 +333,67 @@ impl eframe::App for App {
 
             let panel = ui.max_rect();
 
-            // Whole window is draggable: claim a drag interaction over the full
-            // area *first*. egui resolves click and drag separately, and in
-            // each case the most recently registered widget containing the
-            // pointer wins, so the widgets registered below (the image, the
-            // squares, the buttons) take priority over their own rects: only a
-            // left-drag starting in the remaining empty space moves the window
-            // (native `start_dragging` API; works on X11 and KDE Wayland).
-            let window_drag = ui.interact(
-                panel,
-                egui::Id::new("window_drag"),
-                egui::Sense::drag(),
-            );
-            if window_drag.drag_started() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            // The image rect and the button rects are computed *before* the
+            // window interactions below, so the hit tests and the rendering
+            // share one source of truth.
+            let img_rect = image_rect(panel.width(), panel.height());
+            let (save_rect, load_rect, add_rect, close_rect) = button_row(panel.width());
+            let buttons = [save_rect, load_rect, add_rect, close_rect];
+
+            // Whole-window move + edge/corner resize, driven from the
+            // **raw primary-pointer state** (like `update_pan` /
+            // `update_square_drag`) — *not* egui interaction claims. The old
+            // claim-based triggers (`ui.interact(..., Sense::drag())` +
+            // `drag_started()`) left the egui interaction system in a stale
+            // "active" state after the native WM move/resize ended: the
+            // terminating button release is consumed by the window manager
+            // during the pointer grab and never reaches egui, so the active
+            // claim swallowed the very next click on the buttons and the
+            // resize bands (after a window drag/resize the first click had
+            // to be repeated). Raw-pointer triggers register no claim at
+            // all, so nothing is left stale and the next click works — the
+            // same reason the square move/resize (also raw-pointer) was never
+            // affected. One-shot on the press frame while the button is still
+            // held — the same semantics `drag_started()` had. Hit test:
+            // `window_action_at` (unit-tested).
+            let (pressed, pos) = ui.input(|i| {
+                let p = &i.pointer;
+                (p.primary_pressed(), p.interact_pos())
+            });
+            if pressed
+                && let Some(pos) = pos
+                && let Some(action) = window_action_at(panel, pos, img_rect, &buttons)
+            {
+                match action {
+                    WindowAction::StartDrag => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    WindowAction::BeginResize(dir) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+                    }
+                }
+            }
+
+            // Resize-band hover cursor (a plain position test — no claim, so
+            // it cannot leave a stale interaction): the matching resize
+            // cursor when the pointer is over a band that is not covered by a
+            // button (the buttons win the 16 px corner slivers that touch
+            // Save / Close — the same priority the registration order gave
+            // them before).
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                && !buttons.iter().any(|b| b.contains(pos))
+                && let Some(dir) = resize_dir_at(panel, pos)
+            {
+                ui.ctx().set_cursor_icon(cursor_for_dir(dir));
             }
 
             // The SVG image with its movable squares (positioned below the
             // top button row, so it does not overlap the buttons).
-            self.show_svg(ui);
-
-            // Window resize bands (see `resize_dir_at`): 8 px along each
-            // edge, 16 px at each corner — a left-drag starting in a band
-            // resizes the window natively in that direction. Registered
-            // after the window-drag claim and the image (so both win in
-            // their own rects) and before the buttons (so they win in the
-            // 6×6 px slivers where the corner bands touch Save/Close);
-            // corners last, so they win over the edge bands.
-            let (x0, y0) = (panel.min.x, panel.min.y);
-            let (x1, y1) = (panel.max.x, panel.max.y);
-            let e = RESIZE_EDGE_PX;
-            let c = RESIZE_CORNER_PX;
-            let band = |x: f32, y: f32, w: f32, h: f32| {
-                egui::Rect::from_min_max(egui::pos2(x, y), egui::pos2(x + w, y + h))
-            };
-            // Each band's direction is resolved through `resize_dir_at` —
-            // the same mapping the tests exercise — so the runtime and the
-            // tests share one source of truth for band geometry.
-            for (id, rect) in [
-                ("resize_west", band(x0, y0, e, y1 - y0)),
-                ("resize_east", band(x1 - e, y0, e, y1 - y0)),
-                ("resize_north", band(x0, y0, x1 - x0, e)),
-                ("resize_south", band(x0, y1 - e, x1 - x0, e)),
-                ("resize_north_west", band(x0, y0, c, c)),
-                ("resize_north_east", band(x1 - c, y0, c, c)),
-                ("resize_south_west", band(x0, y1 - c, c, c)),
-                ("resize_south_east", band(x1 - c, y1 - c, c, c)),
-            ] {
-                if let Some(dir) = resize_dir_at(panel, rect.center()) {
-                    resize_band(ui, id, rect, dir);
-                }
-            }
+            self.show_svg(ui, img_rect);
 
             // Top row (40 px gaps at the default 360 px width, shrinking to
             // 8 px at the minimum width): Save, Load, Add, Close — all
             // y 10–38 (see `button_row`).
-            let (save_rect, load_rect, add_rect, close_rect) = button_row(panel.width());
 
             // "Add" button (top row, between Load and Close, same style as
             // them): adds a square to the SVG image with a random position,
@@ -577,6 +582,18 @@ fn fit_view_aspect(view: [f32; 4], a: f32, old_img: egui::Vec2, new_img: egui::V
     clamp_view([cx - w / 2.0_f32, cy - h / 2.0_f32, w, h])
 }
 
+/// Whether the view needs a re-fit (the aspect invariant in `show_svg`):
+/// the image area's size changed by more than `0.5` px, or the view's
+/// aspect no longer matches the image's aspect (within `1e-3` relative).
+/// Both tolerances keep ordinary frames — no resize, already fitted — a
+/// no-op (naive inequalities would chase floating-point/sub-pixel noise).
+fn needs_refit(view: [f32; 4], aspect: f32, old_img: egui::Vec2, new_img: egui::Vec2) -> bool {
+    let size_changed = (new_img.x - old_img.x).abs() > 0.5_f32
+        || (new_img.y - old_img.y).abs() > 0.5_f32;
+    let aspect_wrong = (view[3] / view[2] - aspect).abs() > aspect * 1.0e-3_f32;
+    size_changed || aspect_wrong
+}
+
 /// The reset view (double-click) for an image aspect `a = img_h / img_w`:
 /// the whole 160×160 canvas, centered on (80, 80), as large as the zoom
 /// limits allow — `w = min(max(160, 160/a), max_w)`, `h = w·a`, clamped
@@ -628,6 +645,70 @@ fn resize_dir_at(panel: egui::Rect, pos: egui::Pos2) -> Option<egui::ResizeDirec
     None
 }
 
+/// The window interaction a left press in the empty space or a resize band
+/// starts (see [`window_action_at`]): a native window move or a native
+/// edge/corner resize.
+#[derive(Debug, PartialEq)]
+enum WindowAction {
+    /// Move the whole window (native `ViewportCommand::StartDrag`).
+    StartDrag,
+    /// Resize the window natively in the given direction
+    /// (`ViewportCommand::BeginResize`).
+    BeginResize(egui::ResizeDirection),
+}
+
+/// The window interaction (if any) a **left press** at `pos` starts:
+///
+/// - a press in a **resize band** (8 px edge / 16 px corner, see
+///   [`resize_dir_at`]) that is not covered by a button → a native resize
+///   in that direction;
+/// - a press in the **empty space** (not over a button, a resize band, or
+///   the image) → a native window move;
+/// - a press over a **button** or the **image** → `None` (the button or
+///   the image handles it).
+///
+/// Priority: buttons > resize bands > image > window move. This is a pure
+/// function (unit-tested) so the runtime and the tests share one source of
+/// truth for the window-interaction hit test — the same convention the
+/// claim-based registration order used to express implicitly (last =
+/// topmost).
+fn window_action_at(
+    panel: egui::Rect,
+    pos: egui::Pos2,
+    img_rect: egui::Rect,
+    buttons: &[egui::Rect],
+) -> Option<WindowAction> {
+    if !panel.contains(pos) {
+        return None;
+    }
+    let in_button = buttons.iter().any(|b| b.contains(pos));
+    if in_button {
+        return None;
+    }
+    if let Some(dir) = resize_dir_at(panel, pos) {
+        return Some(WindowAction::BeginResize(dir));
+    }
+    if img_rect.contains(pos) {
+        return None;
+    }
+    Some(WindowAction::StartDrag)
+}
+
+/// The resize cursor icon matching a resize direction (for the band hover
+/// cursor).
+fn cursor_for_dir(dir: egui::ResizeDirection) -> egui::CursorIcon {
+    match dir {
+        egui::ResizeDirection::North => egui::CursorIcon::ResizeNorth,
+        egui::ResizeDirection::South => egui::CursorIcon::ResizeSouth,
+        egui::ResizeDirection::East => egui::CursorIcon::ResizeEast,
+        egui::ResizeDirection::West => egui::CursorIcon::ResizeWest,
+        egui::ResizeDirection::NorthEast => egui::CursorIcon::ResizeNorthEast,
+        egui::ResizeDirection::NorthWest => egui::CursorIcon::ResizeNorthWest,
+        egui::ResizeDirection::SouthEast => egui::CursorIcon::ResizeSouthEast,
+        egui::ResizeDirection::SouthWest => egui::CursorIcon::ResizeSouthWest,
+    }
+}
+
 /// Draw a round button (the style shared by Add / Save / Close) and return
 /// its response.
 ///
@@ -645,7 +726,17 @@ fn round_button(
     draw: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
 ) -> egui::Response {
     let response = ui.interact(rect, egui::Id::new(id), egui::Sense::click_and_drag());
-    let hovered = response.hovered();
+    // Highlight from a geometric hit test (`contains_pointer`) rather than
+    // `hovered`: after a native window move/resize the button release is
+    // consumed by the window manager during the pointer grab and never
+    // reaches egui, so the primary button stays stuck "held". While that
+    // stale state lasts, `hovered` is empty (egui believes a click/drag is
+    // active) — which kills both the button highlight *and* the canvas
+    // zoom (gated on the same `hovered`) until the next real click clears
+    // it. `contains_pointer` stays true whenever the pointer is over the
+    // button, so it is immune to the stale state. Clicks still work via
+    // `response.clicked()`, which is driven by the click event, not hover.
+    let hovered = response.contains_pointer();
     // Same palette as before: gray, light blue on hover.
     let bg = if hovered {
         egui::Color32::from_rgb(100, 160, 255)
@@ -660,33 +751,6 @@ fn round_button(
     ui.painter().rect_filled(rect, egui::Rounding::same(99.0), bg); // fully round
     draw(ui.painter(), rect.center(), fg);
     response
-}
-
-/// Register one window-edge/corner resize band (see `resize_dir_at`):
-/// hovering it shows the matching resize cursor, and a left-drag starting
-/// in it starts a *native* interactive window resize in that direction
-/// (`BeginResize` → X11 `_NET_WM_MOVERESIZE` / Wayland
-/// `xdg_toplevel.resize` — the same WM mechanism as the whole-window
-/// `StartDrag`). Must be registered after the window-drag claim and the
-/// image (so both win in their own rects) and before the buttons (which
-/// then win in the 6×6 px slivers where the corner bands touch Save/Close).
-fn resize_band(ui: &mut egui::Ui, id: &str, rect: egui::Rect, dir: egui::ResizeDirection) {
-    let response = ui.interact(rect, egui::Id::new(id), egui::Sense::drag());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(match dir {
-            egui::ResizeDirection::North => egui::CursorIcon::ResizeNorth,
-            egui::ResizeDirection::South => egui::CursorIcon::ResizeSouth,
-            egui::ResizeDirection::East => egui::CursorIcon::ResizeEast,
-            egui::ResizeDirection::West => egui::CursorIcon::ResizeWest,
-            egui::ResizeDirection::NorthEast => egui::CursorIcon::ResizeNorthEast,
-            egui::ResizeDirection::NorthWest => egui::CursorIcon::ResizeNorthWest,
-            egui::ResizeDirection::SouthEast => egui::CursorIcon::ResizeSouthEast,
-            egui::ResizeDirection::SouthWest => egui::CursorIcon::ResizeSouthWest,
-        });
-    }
-    if response.drag_started() {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
-    }
 }
 
 impl App {
@@ -721,24 +785,26 @@ impl App {
     /// view changes (pan/zoom/reset), a square is added/moved/resized, or
     /// the hover highlight changed (`content_dirty`), or the window size
     /// changes.
-    fn show_svg(&mut self, ui: &mut egui::Ui) {
+    fn show_svg(&mut self, ui: &mut egui::Ui, img: egui::Rect) {
         // The top button row (Save / Load / Add / Close) spans y 10–38, so
         // the image starts 10 px below it (y 48) and never overlaps the
         // buttons. The image is rectangular and follows the window's
         // shape (`image_rect`): at the default 360×396 window it is
         // 340×340 and ends at y 388, 8 px above the bottom border, all
-        // four corners inside the rounded window.
-        let img = image_rect(ui.max_rect().width(), ui.max_rect().height());
+        // four corners inside the rounded window. The rect is computed once
+        // in `update` (the same one the window-drag / resize-band hit tests
+        // use) and passed in, so rendering and hit-testing share one source
+        // of truth.
         let aspect = img.height() / img.width(); // invariant: = view_h / view_w
 
         // Aspect invariant (uniform scale, no distortion): the view keeps
-        // the image area's aspect ratio. Re-fit when the window's shape
-        // changed (or a loaded view has a foreign aspect); the 0.1 %
-        // tolerance keeps this a no-op on ordinary frames (a resize keeps
-        // the zoom level — SVG units per pixel — constant; the view
+        // the image area's aspect ratio. Re-fit when the window's size or
+        // shape changed (or a loaded view has a foreign aspect); any resize
+        // keeps the zoom level — SVG units per pixel — constant (the view
         // scales with the image size, `self.img_size` being the previous
-        // frame's size).
-        if (self.view[3] / self.view[2] - aspect).abs() > aspect * 1.0e-3_f32 {
+        // frame's size). The 0.5 px size and 0.1 % aspect tolerances keep
+        // this a no-op on ordinary frames.
+        if needs_refit(self.view, aspect, self.img_size, img.size()) {
             self.view = fit_view_aspect(self.view, aspect, self.img_size, img.size());
         }
         self.img_size = img.size();
@@ -823,14 +889,24 @@ impl App {
 
                     // Zoom: scrolling over the image scales the view about the
                     // cursor (triggers one re-raster, since the zoom changed).
-                    if canvas.hovered() {
+                    // Gated on `contains_pointer` (a geometric hit test), not
+                    // `hovered` — see `round_button`: after a native window
+                    // move/resize the primary button is stuck "held", so
+                    // `hovered` goes dead and would silently disable
+                    // wheel-zoom until the next real click.
+                    if canvas.contains_pointer() {
                         let scroll = ui.input(|i| i.raw_scroll_delta);
                         if scroll.y != 0.0_f32 {
                             // Wheel up (scroll.y > 0) zooms in (smaller view).
                             let zoom = (-0.001_f32 * scroll.y).exp();
                             let scale_x = img_rect.width() / self.view[2];
                             let scale_y = img_rect.height() / self.view[3];
-                            let anchor = canvas.hover_pos().unwrap_or(img_rect.center());
+                            // Anchor on the raw pointer position, which is
+                            // available even while the primary button is stuck
+                            // "held" (`canvas.hover_pos()` needs `hovered()`).
+                            let anchor = ui
+                                .input(|i| i.pointer.interact_pos())
+                                .unwrap_or(img_rect.center());
                             // The SVG point under the cursor must stay under it:
                             let anchor_view = egui::pos2(
                                 self.view[0] + (anchor.x - img_rect.min.x) / scale_x,
@@ -2129,6 +2205,28 @@ mod tests {
     }
 
     #[test]
+    fn needs_refit_fires_on_size_or_aspect_change_but_not_on_idle_frames() {
+        // A fitted square view (aspect 1.0) and a square image (aspect 1.0):
+        let view = [0.0_f32, 20.0_f32, 100.0_f32, 100.0_f32];
+        let aspect = 1.0_f32;
+        let img = egui::vec2(340.0_f32, 340.0_f32);
+
+        // Idle frame — same size, aspect already fitted: no re-fit:
+        assert!(!needs_refit(view, aspect, img, img));
+        // Uniform resize (same aspect, larger size): re-fit (keep zoom):
+        assert!(needs_refit(view, aspect, img, egui::vec2(680.0_f32, 680.0_f32)));
+        // Shape change (aspect changed): re-fit:
+        assert!(needs_refit(view, aspect, img, egui::vec2(680.0_f32, 340.0_f32)));
+        // Sub-pixel size change (within the 0.5 px tolerance) and a
+        // matching aspect: no re-fit:
+        assert!(!needs_refit(view, aspect, img, egui::vec2(340.4_f32, 340.0_f32)));
+        // Foreign-aspect view (e.g. freshly loaded) at the same size:
+        // re-fit to correct the aspect:
+        let foreign = [0.0_f32, 0.0_f32, 200.0_f32, 100.0_f32]; // aspect 0.5
+        assert!(needs_refit(foreign, aspect, img, img));
+    }
+
+    #[test]
     fn reset_view_shows_the_whole_canvas_centered() {
         // Aspect 1 → exactly the legacy reset view:
         assert_eq!(reset_view(1.0_f32), [0.0, 0.0, IMG_SIZE, IMG_SIZE]);
@@ -2163,5 +2261,54 @@ mod tests {
         // interior: no resize direction:
         assert_eq!(resize_dir_at(panel, egui::pos2(20.0, 20.0)), None);
         assert_eq!(resize_dir_at(panel, egui::pos2(180.0, 200.0)), None);
+    }
+
+    #[test]
+    fn window_action_at_maps_buttons_bands_image_and_empty_space() {
+        let panel = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(360.0, 396.0));
+        let img = image_rect(panel.width(), panel.height());
+        let (save, load, add, close) = button_row(panel.width());
+        let buttons = [save, load, add, close];
+
+        // Outside the panel: no window action.
+        assert_eq!(window_action_at(panel, egui::pos2(400.0, 200.0), img, &buttons), None);
+
+        // Over a button: the button handles it (its egui claim), not the window.
+        assert_eq!(window_action_at(panel, egui::pos2(40.0, 24.0), img, &buttons), None); // Save
+        assert_eq!(window_action_at(panel, egui::pos2(336.0, 24.0), img, &buttons), None); // Close
+
+        // Edge bands: a native resize in that direction.
+        assert_eq!(
+            window_action_at(panel, egui::pos2(4.0, 200.0), img, &buttons),
+            Some(WindowAction::BeginResize(egui::ResizeDirection::West))
+        );
+        assert_eq!(
+            window_action_at(panel, egui::pos2(356.0, 200.0), img, &buttons),
+            Some(WindowAction::BeginResize(egui::ResizeDirection::East))
+        );
+
+        // Corner band: a native corner resize. (4,4) is in the NorthWest
+        // corner band and in no button.
+        assert_eq!(
+            window_action_at(panel, egui::pos2(4.0, 4.0), img, &buttons),
+            Some(WindowAction::BeginResize(egui::ResizeDirection::NorthWest))
+        );
+        // (12,12) is in the NorthWest corner band *and* over the Save button
+        // — the button wins, so no window action.
+        assert_eq!(
+            window_action_at(panel, egui::pos2(12.0, 12.0), img, &buttons),
+            None,
+            "a press in both a corner band and a button belongs to the button"
+        );
+
+        // Over the image: the canvas/squares handle it, not the window.
+        assert_eq!(window_action_at(panel, egui::pos2(180.0, 200.0), img, &buttons), None);
+
+        // Empty top-row gap (between Save and Load, above the image): the only
+        // place a left press still moves the whole window.
+        assert_eq!(
+            window_action_at(panel, egui::pos2(90.0, 24.0), img, &buttons),
+            Some(WindowAction::StartDrag)
+        );
     }
 }

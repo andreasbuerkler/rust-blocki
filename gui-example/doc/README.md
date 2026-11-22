@@ -121,22 +121,65 @@ shared texture.
 
 egui's core interaction is **button-agnostic** (`PointerEvent::Pressed`
 does not record which button started a drag), and widget priority is
-registration order (last registered = topmost). The per-frame registration
-order is therefore:
+registration order (last registered = topmost) — *for the widgets that still
+register claims*. After the “must click once after a window drag/resize”
+fix, only two widgets register claims each frame:
 
-1. window-drag claim (whole panel, `Sense::drag()`),
-2. canvas claim (image rect, `Sense::click_and_drag()` — blocks window-drag
-   over the image; hover, zoom, double-click reset; left-drag on the
-   background is a no-op),
-3. the 8 window-resize bands (West, East, North, South, then the 4
-   corners — `Sense::drag()`, registered after the window-drag and canvas
-   claims so they win over both, and corners last so they win over the
-   edge bands in their overlap; on `drag_started()` the band sends
-   `ViewportCommand::BeginResize(dir)` — a native interactive resize,
-   one-shot, no per-frame claim tracking),
-4. Add, Save, Load, Close buttons (`Sense::click_and_drag()`,
-   `clicked()` — registered after the bands, so they win the 6×6 px
-   slivers where the corner bands touch Save/Close).
+1. canvas claim (image rect, `Sense::click_and_drag()` — hover, zoom,
+   double-click reset; left-drag on the background is a no-op),
+2. Add, Save, Load, Close buttons (`Sense::click_and_drag()`, `clicked()`).
+
+**Whole-window dragging and the edge/corner resize bands are claim-free** —
+driven from the raw primary-pointer state (the same idiom as the square
+move/resize and the right-drag pan), so they register no claim and cannot go
+stale:
+
+- **Window move:** a left press in the empty space (in no button, in no
+  band, not over the image) sends a one-shot `ViewportCommand::StartDrag` on
+  the press frame (native window move; works on X11 and KDE Wayland).
+- **Edge/corner resize:** a left press in a band sends a one-shot
+  `ViewportCommand::BeginResize(dir)` on the press frame (native
+  interactive resize — the same WM mechanism as `StartDrag`); hovering a
+  band (a plain position test, suppressed over the buttons) shows the
+  matching `CursorIcon::Resize*`.
+- The priority (buttons > bands > image > window move) is now encoded by the
+  pure `window_action_at` hit test instead of registration order: a press in
+  both a band and a button is the button's (the buttons win the corner
+  slivers that touch Save/Close).
+
+Why claim-free? The old claim-based triggers
+(`ui.interact(..., Sense::drag())` + `drag_started()`) left egui's
+interaction system in a stale “active” state after a native WM move/resize
+ended: the terminating button release is consumed by the window manager
+during the pointer grab and never reaches egui, so the stale active claim
+swallowed the very next click on the buttons and the resize bands (you had
+to click once, then again, before anything responded). Raw-pointer triggers
+register no claim at all, so nothing is left stale and the next click works
+first try — the same reason the square move/resize (also raw-pointer) was
+never affected.
+
+That release loss has a **second, subtler consequence**. While the native
+WM grab is active, egui keeps the primary button in a stuck *"held"* state
+— the terminating release never arrives — and so believes a click or drag
+is active for *every* widget. egui empties its `hovered` set whenever a
+click/drag is considered active, so `Response::hovered()` is **false
+everywhere**. Two features were gated on `hovered()` and silently died
+until the next real left-click (which finally delivers the missing
+release):
+
+- the **button hover highlight** (`round_button`: gray → light blue), and
+- the **wheel-zoom gate** in `show_svg` — plus its zoom anchor, which read
+  `hover_pos()` (that returns `None` unless the canvas is hovered).
+
+Both now key off `Response::contains_pointer()` instead — a *geometric*
+hit test that stays true whenever the pointer is over the widget,
+regardless of the stuck-held state (the API egui's own docs point to for
+styling during drags). The zoom anchor reads the raw
+`pointer.interact_pos()` rather than `hover_pos()`. Do **not** revert
+these to `hovered()`, or the button highlight and wheel-zoom die again
+after every window drag/resize until the next click. Button *clicks* were
+never affected — `clicked()` is event-driven, not hover-driven — which is
+why the "must click once" fix held while hover + zoom regressed.
 
 The squares register **no** claims at all: they are hit-tested against the
 raw primary-pointer state (`update_square_drag`), exactly like the
@@ -154,8 +197,10 @@ drags read `pressed`/`released` + `interact_pos()` + `delta()` from
 - a right press over the image starts the pan; it continues while the
   button is held, even if the pointer leaves the image (drag-capture-like).
 
-The buttons win the click where they sit (they are registered *after* the
-window-drag claim, so a click cannot fall through to it).
+The buttons win the click where they sit: `window_action_at` returns no
+window action for any point over a button, and the button's own
+`click_and_drag` claim handles it (so a click on a button can never fall
+through to a window drag or a resize).
 
 The earlier design gave each square its own invisible `ui.interact` claim
 and read `dragged_by(PointerButton::Primary)`; the per-frame claim
@@ -185,7 +230,9 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `rect_filled(..., Rounding::same(24.0), ...)`.
 - **Buttons:** Save / Load / Add / Close are all `ui.interact` claims over
   fixed rects (no layout space), drawn with the shared `round_button`
-  helper (gray → light blue on hover; Save/Load/Add with a centered
+  helper (gray → light blue when the pointer is over it — a
+  `contains_pointer()` hit test, *not* `hovered()`, so the highlight
+  survives a native window move/resize; Save/Load/Add with a centered
   label, Close with two `line_segment` diagonals for the ×). The rects
   come from the pure `button_row(width)` helper — three 64 px buttons plus
   the 28 px Close, 10 px outer margins, equal gaps computed from the
@@ -193,9 +240,9 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   minimum width); at the default 360 px it reproduces the legacy layout
   exactly (Save 10–74, Load 114–178, Add 218–282, Close 322–350, all
   y 10–38). They sit in the top row *above* the image (the image starts
-  10 px below them), and are registered after the window-drag claim and
-  the resize bands, so a click on a button cannot fall through to a
-  window drag or a resize.
+  10 px below them); a click on a button can never fall through to a window
+  drag or a resize, because `window_action_at` returns no window action over
+  a button and the button's own `click_and_drag` claim handles the click.
 - **Squares (SVG-only):** `struct Square { id, center, size, color }` in
   SVG units (the canvas is `0..160`; the visible view can extend beyond
   it — zoom/pan — and squares may live anywhere in the visible image);
@@ -245,20 +292,21 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   at rest.
   (The old `MARGIN_FACTOR = 3` — 2040 px, ~200 ms per pass in the dev
   profile — made square dragging stutter and drop.)
-- **Window resize (native):** `resize_band` registers one `ui.interact`
-  claim per band (8 px edges `RESIZE_EDGE_PX`, 16 px corners
-  `RESIZE_CORNER_PX`) with `Sense::drag()`: hovering sets the matching
-  `CursorIcon::Resize*`, and `drag_started()` sends
-  `ViewportCommand::BeginResize(dir)` — winit's `drag_resize_window`,
-  i.e. X11 `_NET_WM_MOVERESIZE` / Wayland `xdg_toplevel.resize`, the same
-  native interactive-resize mechanism the whole-window `StartDrag` uses
-  (one-shot command on the press frame, like `StartDrag`, so the
-  unreliable per-frame-claim gotcha does not apply). The band rects are
-  built in `update()` in registration order West, East, North, South,
-  then the 4 corners (corners win the overlap), and each band's
-  `ResizeDirection` is resolved through the pure `resize_dir_at(panel,
-  center)` (the same function the tests exercise — one source of truth
-  for band geometry). `main()` sets
+- **Window resize (native), claim-free:** a left press in a resize band
+  (8 px edges `RESIZE_EDGE_PX`, 16 px corners `RESIZE_CORNER_PX`) sends a
+  one-shot `ViewportCommand::BeginResize(dir)` on the press frame —
+  winit's `drag_resize_window`, i.e. X11 `_NET_WM_MOVERESIZE` / Wayland
+  `xdg_toplevel.resize`, the same native interactive-resize mechanism the
+  whole-window `StartDrag` uses. The press is detected from the raw primary
+  pointer state (no egui claim, so it cannot go stale after a native WM
+  move/resize — the “must click once before anything works” bug), and the
+  band hit test is the pure `window_action_at` (unit-tested: buttons >
+  bands > image > window move). Hovering a band (a plain position test,
+  suppressed over the buttons) sets the matching `CursorIcon::Resize*` via
+  `cursor_for_dir`. Each band's `ResizeDirection` is resolved through the
+  pure `resize_dir_at(panel, pos)` (corners win the overlap; the same
+  function the tests exercise — one source of truth for band geometry).
+  `main()` sets
   `with_min_inner_size([264.0, 160.0])` so the window manager clamps
   native resizes (and any future manual resize) to a size where the
   button row still fits (8 px minimum gap) and the image keeps 104 px.
@@ -285,14 +333,15 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
 - **Aspect invariant (non-square image):** the view always keeps the
   image area's aspect ratio (`a = img_h / img_w`), so the scale is
   uniform — a square in SVG space renders as a square on screen (no
-  distortion). `fit_view_aspect` enforces it once per frame at the top
-  of `show_svg`, with a small relative tolerance (a naive inequality
-  would chase floating-point noise): when the window was resized, the
-  **zoom level** (SVG units per pixel) is preserved — the view scales
-  with the image size, `w' = w·(W'/W)`, `h' = w'·a`, center preserved —
-  and with no resize it is a pure aspect fit (e.g. a freshly loaded
-  view) that is a no-op on already-fitted views, so running it every
-  frame cannot cause jitter (unit-tested). The caller passes
+  distortion). `fit_view_aspect` enforces it at the top of `show_svg`
+  whenever the image area's **size or shape** changed, or the view's
+  aspect no longer matches the image (e.g. a freshly loaded view), using
+  small size and aspect tolerances (naive inequalities would chase
+  floating-point/sub-pixel noise): a resize preserves the **zoom level**
+  (SVG units per pixel) — the view scales with the image size,
+  `w' = w·(W'/W)`, `h' = w'·a`, center preserved — and on an
+  already-fitted view it is a no-op, so it cannot cause jitter
+  (unit-tested). The caller passes
   `App::img_size` (previous frame's image size, stored and updated every
   frame) and the current one; a degenerate old size (first frame) means
   ratio 1. Then the width is clamped to `view_width_limits(a)` so
