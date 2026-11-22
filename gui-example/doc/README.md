@@ -3,12 +3,14 @@
 A small Rust GUI demo with [eframe](https://github.com/emilk/egui) 0.29.
 The whole app is one file: [src/main.rs](../src/main.rs)
 (deps: `eframe` 0.29, `egui_extras` 0.29 with the `svg` feature, `rfd` 0.15
-for the native save dialog).
+for the native file dialogs, `serde` + `serde_json` for parsing the
+saved-file metadata).
 
 Instead of a static artwork, the app renders a **dynamically generated SVG
 image**: it starts empty (just grid lines on a transparent
 background) and the user can
-add squares with an **Add** button. Each square is a plain `<rect>` inside
+add squares with an **Add** button, and can save or load the whole image
+(Save / Load buttons). Each square is a plain `<rect>` inside
 the SVG string — the app draws **no** GUI elements or painter shapes for
 them; the only pixels come from the SVG being rasterized (resvg) into the
 shared texture.
@@ -21,8 +23,8 @@ shared texture.
   `ViewportCommand::StartDrag`; works on X11 and KDE Wayland).
 - **Round close button** top-right (inset ~10 px): gray → light blue on
   hover, click closes; the × is drawn as two line segments (not a glyph).
-- **Add button** in the top row, between Save and Close (same style as
-  them): each click appends one square to the SVG image with a random position, side
+- **Add button** in the top row (Save / Load / Add / Close), between Load
+  and Close (same style as them): each click appends one square to the SVG image with a random position, side
   (16–42 SVG units), and color from a fixed 6-color palette. The square
   appears as a new `<rect>` inside the re-rasterized image (one resvg
   pass), never as an egui widget or painter shape.
@@ -61,9 +63,21 @@ shared texture.
   with the `viewBox` and raster size swapped to the current view, zoom/pan
   included (squares that lie outside the current view are therefore
   clipped from the saved file) — as an `.svg` file (transparent
-  background). The button briefly
+  background). The saved file also carries a `<metadata>` element with a
+  JSON document — every rectangle's position, size, shape and style,
+  plus the `viewBox` and canvas size — enough to reconstruct the image
+  from the file alone. The button briefly
   shows `Saved`/`Failed` (hover for the full message, e.g. the saved path),
   then reverts to `Save`.
+- **Load button** in the top row, right of Save (same style as the other
+  text buttons): opens a native “Open” dialog (`rfd`) and loads a saved
+  SVG image — it extracts the `<metadata>` JSON that Save embeds and
+  **replaces the current image** with it: the current squares are
+  discarded, every rectangle comes back with its position, size and
+  color, and the saved view (`viewBox`, clamped into the placeable
+  region) is restored. Files without usable app metadata are rejected.
+  The button briefly shows `Loaded`/`Failed` (hover for the full message,
+  e.g. the file path or the parse error), then reverts to `Load`.
 - **Zoom:** scroll wheel over the image, cursor-anchored, view size
   clamped to 20–640 SVG units; the view is kept inside the placeable
   region (the 640×640 square centered on the canvas, `[-240, 400]²`), so
@@ -71,10 +85,13 @@ shared texture.
   placed. **Double-click** resets the view to `0 0 160 160`.
 - **Unit tests** (`cargo test`) cover the SVG builder (grid-only render,
   grid-free save, one `<rect>` per square, custom viewBox/raster size,
-  hover-hint restyle) and the interaction math (zone hit-test,
-  per-axis anchor, per-axis anchored resize) plus the view-inside check
-  and the view clamp that keeps pan/zoom inside the placeable region
-  (`[-240, 400]²`).
+  hover-hint restyle, saved-file metadata — the JSON reconstruction data
+  with every rectangle's position/size/style, saved-file metadata parsing
+  — round-trip load, rejection of files without or with invalid metadata,
+  out-of-range saved-view clamping, hex-color parsing) and the interaction math
+  (zone hit-test, per-axis anchor, per-axis anchored resize) plus the
+  view-inside check and the view clamp that keeps pan/zoom inside the
+  placeable region (`[-240, 400]²`).
 
 ## Interaction model
 
@@ -87,7 +104,7 @@ order is therefore:
 2. canvas claim (image rect, `Sense::click_and_drag()` — blocks window-drag
    over the image; hover, zoom, double-click reset; left-drag on the
    background is a no-op),
-3. Add, Save, Close buttons (`Sense::click_and_drag()`, `clicked()`).
+3. Add, Save, Load, Close buttons (`Sense::click_and_drag()`, `clicked()`).
 
 The squares register **no** claims at all: they are hit-tested against the
 raw primary-pointer state (`update_square_drag`), exactly like the
@@ -134,10 +151,11 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `with_transparent(true)`, `eframe::App::clear_color` → `[0,0,0,0]`; the
   dark rounded background is painted client-side with
   `rect_filled(..., Rounding::same(24.0), ...)`.
-- **Buttons:** Add / Save / Close are all `ui.interact` claims over fixed
-  rects pinned to the panel `max_rect` (no layout space), drawn with the
-  shared `round_button` helper (gray → light blue on hover; Add/Save with
-  a centered label, Close with two `line_segment` diagonals for the ×).
+- **Buttons:** Save / Load / Add / Close are all `ui.interact` claims over
+  fixed rects pinned to the panel `max_rect` (no layout space), drawn with
+  the shared `round_button` helper (gray → light blue on hover;
+  Save/Load/Add with a centered label, Close with two `line_segment`
+  diagonals for the ×).
   They sit in the top row *above* the image (the image starts 10 px below
   them), and are registered after the window-drag claim, so a click on a
   button cannot fall through to a window drag.
@@ -168,8 +186,8 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   dependency); `App::add_square` picks a side 16–42 (new objects are
   squares) and keeps the center clamped so the object stays inside the
   canvas.
-- **Add button:** top row between Save (x 10–74) and Close (x 322–350),
-  rect 64×28 at x 166–230, y 10–38 — the same band as Save/Close, in the
+- **Top-row buttons:** Save x 10–74, Load x 114–178, Add x 218–282
+  (64×28), Close x 322–350 (28×28) — all y 10–38, 40 px gaps, in the
   strip above the image (the image starts at y 48).
 - **Sizing & position:** `side = panel width − 20 px` (10 px gap to the
   window border, so 340×340 px at the default window). The image starts
@@ -248,8 +266,13 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   the view) — one ~1.5 ms pass in release (constant 2× raster).
 - **Save:** `App::save_svg` builds the same SVG without the grid or the
   hover hint (squares only, transparent background — both are screen
-  aids, so `with_grid = false` and `hint = None`), current `view` as
-  `viewBox`, raster = 2 × on-screen side, and writes it with
+  aids, so `with_grid = false` and `hint = None`), **with the
+  reconstruction metadata** (`with_metadata = true`: a `<metadata>`
+  element right after the `<svg>` tag holding the JSON document from
+  `svg_metadata` — `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/
+  `stroke`/`stroke-width` per rectangle, plus `viewBox` and canvas size),
+  current `view` as `viewBox`, raster = 2 × on-screen side, and writes it
+  with
   `std::fs::write`; the destination
   comes from
   `rfd::FileDialog::new().set_title("Save SVG image").set_file_name("squares.svg").save_file()`
@@ -259,6 +282,27 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   egui 0.29 (the `Option<f64>` at `data/input.rs:49` is
   `RawInput::time`). The dialog blocks the UI thread while open — standard
   for egui apps.
+- **Load:** `App::load_svg` opens
+  `rfd::FileDialog::new().set_title("Load SVG image").set_file_name("squares.svg").pick_file()`
+  (`None` = cancelled → no-op), reads the file, and parses it with
+  `parse_saved_svg`: `metadata_text` extracts the `<metadata>` element
+  content (the JSON written by `svg_metadata`), which serde deserializes
+  into `MetaDoc`/`MetaRect` — unknown fields (`format`, `version`,
+  `generator`, `canvas`, and per rectangle `id`, `shape`, `rx`, `stroke`,
+  `stroke-width`) are ignored; `fill` is parsed by `color_from_hex`
+  (short and long hex forms, fallback `#ffd65a`), rectangles with
+  width/height ≤ 0 are skipped. The result **replaces** the current
+  image: `squares` rebuilt with ids `1..n` in document order (`next_id =
+  n + 1`), `view` restored from the saved `viewBox` (fallback
+  `0 0 160 160`), size clamped to `MIN_VIEW`–`MAX_VIEW` and then
+  `clamp_view`-ed into the placeable region; any in-flight
+  move/resize/hint is dropped and `content_dirty = true` (one re-raster).
+  Files without a `<metadata>` element, with an empty one, or with
+  invalid JSON are rejected with a human-readable error. Transient
+  feedback lives in `App::load_feedback` (same pattern as
+  `save_feedback`) — the button briefly shows `Loaded`/`Failed` (hover
+  for the full message), then reverts to `Load`. The dialog blocks the
+  UI thread while open — standard for egui apps.
 - **Drawing:** `egui::Image::new(&TextureHandle)` +
   `.fit_to_exact_size(side × side)` + `.uv(view sub-rect)` — egui UV and
   SVG both grow downward, so the mapping is direct (no flip).

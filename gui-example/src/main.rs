@@ -90,6 +90,11 @@ const STROKE_EDGE_HOVER: (u8, u8, u8) = (15, 23, 42); // #0f172a
 /// Square fill when the center is hovered / being moved: a strong
 /// highlight, so a left press there reads as "move".
 const FILL_CENTER_HOVER: (u8, u8, u8) = (37, 99, 235); // #2563eb
+/// Corner radius of every `<rect>` (SVG units) — shared by the rendered
+/// rect and the saved-file metadata (one source of truth).
+const RX: f32 = 3.0_f32;
+/// Default outline width of a square (SVG units).
+const STROKE_WIDTH: f32 = 0.8_f32;
 
 // Texture raster strategy. Raster pass cost (resvg, measured 2026-11-21
 // on this machine, 0–25 squares): dev profile 340² ≈ 21 ms, 680² ≈ 46 ms;
@@ -166,6 +171,10 @@ struct App {
     /// Last save attempt: (time, success, detail message). Shown on the Save
     /// button for a couple of seconds, then the label reverts to "Save".
     save_feedback: Option<(f64, bool, String)>,
+    /// Last load attempt: (time, success, detail message). Shown on the
+    /// Load button for a couple of seconds, then the label reverts to
+    /// "Load".
+    load_feedback: Option<(f64, bool, String)>,
 }
 
 impl App {
@@ -193,6 +202,7 @@ impl App {
             resize_dir: None,
             hint: None,
             save_feedback: None,
+            load_feedback: None,
         }
     }
 
@@ -268,6 +278,23 @@ impl eframe::App for App {
             }
         };
 
+        // Same pattern for the Load button (the label depends on
+        // `load_feedback` + the current time).
+        let (load_label, load_hover) = {
+            let now = ctx.input(|i| i.time);
+            match &self.load_feedback {
+                Some((t, ok, detail)) if now - *t < 2.5_f64 => (
+                    if *ok { "Loaded" } else { "Failed" }.to_owned(),
+                    detail.clone(),
+                ),
+                _ => (
+                    "Load".to_owned(),
+                    "Load a saved SVG image (replaces the current image)"
+                        .to_owned(),
+                ),
+            }
+        };
+
         egui::CentralPanel::default()
             .frame(egui::Frame::none()) // transparent: we paint the background ourselves
             .show(ctx, |ui| {
@@ -301,11 +328,11 @@ impl eframe::App for App {
             // top button row, so it does not overlap the buttons).
             self.show_svg(ui);
 
-            // "Add" button (top row, between Save and Close, same style as
+            // "Add" button (top row, between Load and Close, same style as
             // them): adds a square to the SVG image with a random position,
-            // size, and color. Save spans x 10–74, Close x 322–350, so a
-            // 64 px button centered in the gap between them is 166–230.
-            let add_rect = egui::Rect::from_min_max(egui::pos2(166.0, 10.0), egui::pos2(230.0, 38.0));
+            // size, and color. Top row (40 px gaps): Save 10–74, Load
+            // 114–178, Add 218–282, Close 322–350 (all y 10–38).
+            let add_rect = egui::Rect::from_min_max(egui::pos2(218.0, 10.0), egui::pos2(282.0, 38.0));
             let add = round_button(ui, "add_button", add_rect, |p, c, fg| {
                 p.text(
                     c,
@@ -337,6 +364,26 @@ impl eframe::App for App {
                 self.save_svg(ctx);
             }
             save.on_hover_text(save_hover);
+
+            // "Load" button (top row, right of Save, same style as the
+            // other text buttons): opens a native open dialog (rfd),
+            // extracts the JSON reconstruction metadata from the chosen
+            // SVG, and replaces the current image with it (the current
+            // squares are discarded, the saved viewBox is restored).
+            let load_rect = egui::Rect::from_min_max(egui::pos2(114.0, 10.0), egui::pos2(178.0, 38.0));
+            let load = round_button(ui, "load_button", load_rect, |p, c, fg| {
+                p.text(
+                    c,
+                    egui::Align2::CENTER_CENTER,
+                    &load_label,
+                    egui::FontId::proportional(14.0_f32),
+                    fg,
+                );
+            });
+            if load.clicked() {
+                self.load_svg(ctx);
+            }
+            load.on_hover_text(load_hover);
 
             // Round × button in the top-right corner (important for a borderless
             // window!). The × is drawn as two centered line segments instead of
@@ -405,7 +452,7 @@ fn round_button(
 
 impl App {
     /// Show the dynamically generated SVG image, below the top button row
-    /// (Save / Add / Close):
+    /// (Save / Load / Add / Close):
     ///
     /// - **left-drag** on a square's *center* moves that square; on its
     ///   *outline band* resizes it (a square is a `<rect>` inside the SVG —
@@ -433,7 +480,7 @@ impl App {
     /// the hover highlight changed (`content_dirty`), or the window size
     /// changes.
     fn show_svg(&mut self, ui: &mut egui::Ui) {
-        // The top button row (Save / Add / Close) spans y 10–38, so the
+        // The top button row (Save / Load / Add / Close) spans y 10–38, so the
         // image starts 10 px below it (y 48) and never overlaps the buttons.
         // At the fixed 360×396 window the 340 px image then ends at y 388,
         // 8 px above the bottom border, with all four corners inside the
@@ -462,7 +509,7 @@ impl App {
         if needs_render {
             // Free the old GPU texture before uploading the new one.
             self.svg_texture = None;
-            let svg = build_svg(&self.squares, region, raster, true, self.hint); // grid + hover hint on-screen
+            let svg = build_svg(&self.squares, region, raster, true, self.hint, false); // grid + hover hint on-screen, no metadata
             let size_hint = egui::SizeHint::Size(raster as u32, raster as u32);
             match egui_extras::image::load_svg_bytes_with_size(svg.as_bytes(), Some(size_hint)) {
                 Ok(image) => {
@@ -766,7 +813,9 @@ impl App {
     /// the same dynamically generated SVG the app renders, minus the
     /// on-screen grid (the grid is a screen aid only), with the `viewBox`
     /// and raster size swapped to the current view, so it shows exactly what
-    /// is on screen (zoom/pan included).
+    /// is on screen (zoom/pan included). It also carries a `<metadata>`
+    /// element with a JSON document — position, size and style of every
+    /// rectangle plus the viewBox — enough to reconstruct the image.
     /// The outcome is reported briefly on the Save button (`save_feedback`).
     fn save_svg(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
@@ -775,8 +824,11 @@ impl App {
         // at 2× — the same convention as the displayed image.
         let side = (ctx.screen_rect().width() - 20.0_f32).max(10.0_f32);
         let pixel_size = (side * 2.0_f32) as u32;
-        // No grid and no hover hint in the saved file — both are screen aids.
-        let svg = build_svg(&self.squares, self.view, pixel_size as f32, false, None);
+        // No grid and no hover hint in the saved file — both are screen
+        // aids — but with the reconstruction metadata (`with_metadata`):
+        // the position/size/style of every rectangle, as JSON in a
+        // `<metadata>` element (see [`svg_metadata`]).
+        let svg = build_svg(&self.squares, self.view, pixel_size as f32, false, None, true);
 
         // Native "Save as" dialog (blocks until the user picks a path or
         // cancels; `None` = cancelled → nothing to do).
@@ -793,6 +845,65 @@ impl App {
             Ok(()) => self.save_feedback =
                 Some((now, true, format!("Saved to {}", path.display()))),
             Err(err) => self.save_feedback = Some((now, false, format!("Save failed: {err}"))),
+        }
+    }
+
+    /// Load a saved SVG image and make it the current session image.
+    ///
+    /// The source is picked in a native open dialog (rfd); the file's
+    /// `<metadata>` element (the JSON document written by [`save_svg`],
+    /// see [`svg_metadata`]) is parsed and the current image is
+    /// **replaced** by it: the current squares are discarded, every
+    /// rectangle comes back with its position, size and color, the saved
+    /// `viewBox` is restored (clamped into the zoom/placement limits), and
+    /// the texture is rebuilt on the next frame (`content_dirty`). Files
+    /// without a parseable metadata element are rejected. The outcome is
+    /// reported briefly on the Load button (`load_feedback`).
+    fn load_svg(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+
+        // Native "Open" dialog (blocks until the user picks a file or
+        // cancels; `None` = cancelled → nothing to do).
+        let path = match rfd::FileDialog::new()
+            .set_title("Load SVG image")
+            .set_file_name("squares.svg")
+            .pick_file()
+        {
+            Some(path) => path,
+            None => return,
+        };
+
+        match std::fs::read_to_string(&path)
+            .map_err(|err| format!("cannot read file: {err}"))
+            .and_then(|svg| {
+                parse_saved_svg(&svg)
+                    .map_err(|err| format!("no usable metadata in {}: {err}", path.display()))
+            }) {
+            Ok((squares, view)) => {
+                // Replace the current image wholesale (the old squares are
+                // discarded) and restore the saved view; the texture is
+                // rebuilt on the next frame.
+                self.squares = squares;
+                self.view = view;
+                self.next_id = self.squares.len() as u32 + 1;
+                // Drop any in-flight interaction (the ids changed) and the
+                // stale hover hint.
+                self.dragged = None;
+                self.resize_anchor = None;
+                self.resize_dir = None;
+                self.hint = None;
+                self.content_dirty = true;
+                self.load_feedback = Some((
+                    now,
+                    true,
+                    format!(
+                        "Loaded {} rectangle(s) from {}",
+                        self.squares.len(),
+                        path.display()
+                    ),
+                ));
+            }
+            Err(err) => self.load_feedback = Some((now, false, err)),
         }
     }
 }
@@ -926,6 +1037,47 @@ fn grid_line_d(view: [f32; 4], step: f32) -> String {
     d
 }
 
+/// Compact JSON document describing the saved image well enough to
+/// reconstruct it (see [`build_svg`]): every rectangle's id, shape,
+/// position, size, corner radius and colors, plus the `viewBox` and the
+/// canvas size.
+///
+/// The JSON contains no XML-special characters (`<`, `>`, `&`), so it can
+/// be embedded as plain text in the SVG's `<metadata>` element.
+fn svg_metadata(squares: &[Square], view: [f32; 4]) -> String {
+    let mut json = String::with_capacity(200 + 140 * squares.len());
+    json.push_str("{\"format\":\"squares-svg\",\"version\":1,\"generator\":\"gui-example\"");
+    json.push_str(&format!(
+        ",\"viewBox\":[{:.3},{:.3},{:.3},{:.3}]",
+        view[0], view[1], view[2], view[3]
+    ));
+    json.push_str(&format!(
+        ",\"canvas\":{{\"width\":{:.1},\"height\":{:.1}}}",
+        IMG_SIZE, IMG_SIZE
+    ));
+    json.push_str(",\"rectangles\":[");
+    for (i, sq) in squares.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        let r = sq.rect();
+        json.push_str(&format!(
+            "{{\"id\":{},\"shape\":\"rect\",\"x\":{:.3},\"y\":{:.3},\"width\":{:.3},\"height\":{:.3},\"rx\":{:.1},\"fill\":\"{}\",\"stroke\":\"{}\",\"stroke-width\":{:.1}}}",
+            sq.id,
+            r.min.x,
+            r.min.y,
+            r.width(),
+            r.height(),
+            RX,
+            hex_color(sq.color),
+            hex_rgb(STROKE_DEFAULT),
+            STROKE_WIDTH
+        ));
+    }
+    json.push_str("]}");
+    json
+}
+
 /// Build the current SVG: the optional grid background plus one `<rect>`
 /// per square, with a custom `viewBox` (the region to rasterize) and raster
 /// size.
@@ -933,7 +1085,10 @@ fn grid_line_d(view: [f32; 4], step: f32) -> String {
 /// The grid (when `with_grid`) spans the full `view` (see [`grid_line_d`]),
 /// so it stays visible while the view pans; it has no base fill, so the
 /// panel shows through. The saved file is built with `with_grid = false`
-/// — just the squares on a transparent background.
+/// — just the squares on a transparent background — and with
+/// `with_metadata = true`: a `<metadata>` element carrying the JSON
+/// reconstruction data (see [`svg_metadata`]). The on-screen build never
+/// carries the metadata.
 ///
 /// Every square carries a subtle outline (`STROKE_DEFAULT`); `hint`
 /// (the hovered square + zone, a screen aid — never passed by the save
@@ -949,12 +1104,21 @@ fn build_svg(
     pixel_size: f32,
     with_grid: bool,
     hint: Option<(u32, Zone)>,
+    with_metadata: bool,
 ) -> String {
     let mut svg = String::with_capacity(1024 + 112 * squares.len());
     svg.push_str(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.0}" height="{:.0}" viewBox="{:.2} {:.2} {:.2} {:.2}">"#,
         pixel_size, pixel_size, view[0], view[1], view[2], view[3]
     ));
+    if with_metadata {
+        // Reconstruction metadata (saved file only, never on-screen): the
+        // JSON document goes right after the <svg> tag, before any
+        // graphics.
+        svg.push_str("<metadata>");
+        svg.push_str(&svg_metadata(squares, view));
+        svg.push_str("</metadata>");
+    }
     if with_grid {
         // Grid background (graph paper) — the "empty" canvas at startup:
         // minor lines every 10 units, major every 50. No base fill rect:
@@ -988,14 +1152,15 @@ fn build_svg(
         let (stroke, stroke_width) = if edge_hint {
             (hex_rgb(STROKE_EDGE_HOVER), 1.6_f32)
         } else {
-            (hex_rgb(STROKE_DEFAULT), 0.8_f32)
+            (hex_rgb(STROKE_DEFAULT), STROKE_WIDTH)
         };
         svg.push_str(&format!(
-            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="3" fill="{}" stroke="{}" stroke-width="{:.1}"/>"##,
+            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" stroke="{}" stroke-width="{:.1}"/>"##,
             r.min.x,
             r.min.y,
             r.width(),
             r.height(),
+            RX,
             fill,
             stroke,
             stroke_width
@@ -1003,6 +1168,97 @@ fn build_svg(
     }
     svg.push_str("</svg>");
     svg
+}
+
+/// Parse a `#rgb` or `#rrggbb` hex color (as stored in the saved-file
+/// metadata) into a `Color32`.
+fn color_from_hex(s: &str) -> Option<egui::Color32> {
+    let hex = s.trim().strip_prefix('#')?;
+    let hex = match hex.len() {
+        3 => hex.chars().flat_map(|c| [c, c]).collect(),
+        6 => hex.to_owned(),
+        _ => return None,
+    };
+    Some(egui::Color32::from_rgb(
+        u8::from_str_radix(&hex[0..2], 16).ok()?,
+        u8::from_str_radix(&hex[2..4], 16).ok()?,
+        u8::from_str_radix(&hex[4..6], 16).ok()?,
+    ))
+}
+
+/// The parts of the saved-file metadata JSON (see [`svg_metadata`]) that
+/// are needed to rebuild the image. Unknown fields (`id`, `shape`, `rx`,
+/// `stroke`, `stroke-width`, `format`, …) are ignored by serde.
+#[derive(serde::Deserialize)]
+struct MetaDoc {
+    #[serde(rename = "viewBox", default)]
+    view_box: Option<[f64; 4]>,
+    #[serde(default)]
+    rectangles: Option<Vec<MetaRect>>,
+}
+
+/// One rectangle entry of the saved-file metadata.
+#[derive(serde::Deserialize)]
+struct MetaRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    #[serde(default)]
+    fill: Option<String>,
+}
+
+/// The content of the `<metadata>` element of `svg`, or `None` when the
+/// element is missing or empty.
+fn metadata_text(svg: &str) -> Option<&str> {
+    let start = svg.find("<metadata>")? + "<metadata>".len();
+    let end = svg.find("</metadata>")?;
+    let content = &svg[start..end];
+    (!content.trim().is_empty()).then_some(content)
+}
+
+/// Parse the reconstruction metadata of a saved SVG file (see
+/// [`svg_metadata`]) into the image it describes: the squares (ids
+/// reassigned `1..n`, in document order) and the saved view (the
+/// `viewBox`, size clamped to `MIN_VIEW`–`MAX_VIEW`, then
+/// [`clamp_view`]-ed into the placeable region).
+///
+/// Fails with a human-readable message when the file has no `<metadata>`
+/// element or its JSON is not the expected document — the Load button
+/// reports that on itself (`Failed` + hover message).
+fn parse_saved_svg(svg: &str) -> Result<(Vec<Square>, [f32; 4]), String> {
+    let json = metadata_text(svg).ok_or_else(|| {
+        "no <metadata> element — is this a file saved by the Squares app?".to_owned()
+    })?;
+    let doc: MetaDoc =
+        serde_json::from_str(json).map_err(|err| format!("invalid metadata JSON: {err}"))?;
+    let mut squares = Vec::new();
+    for (i, rect) in doc.rectangles.unwrap_or_default().iter().enumerate() {
+        let w = rect.width as f32;
+        let h = rect.height as f32;
+        if w <= 0.0_f32 || h <= 0.0_f32 {
+            continue; // skip malformed entries
+        }
+        let color = rect
+            .fill
+            .as_deref()
+            .and_then(color_from_hex)
+            .unwrap_or(egui::Color32::from_rgb(255, 214, 90));
+        squares.push(Square {
+            id: (i + 1) as u32,
+            center: egui::pos2(rect.x as f32 + w / 2.0_f32, rect.y as f32 + h / 2.0_f32),
+            size: egui::vec2(w, h),
+            color,
+        });
+    }
+    let mut view = doc
+        .view_box
+        .map(|[x, y, w, h]| [x as f32, y as f32, w as f32, h as f32])
+        .unwrap_or([0.0, 0.0, IMG_SIZE, IMG_SIZE]);
+    view[2] = view[2].clamp(MIN_VIEW, MAX_VIEW);
+    view[3] = view[3].clamp(MIN_VIEW, MAX_VIEW);
+    view = clamp_view(view);
+    Ok((squares, view))
 }
 
 /// `true` when `view` lies entirely inside `region` (both `[x, y, w, h]`).
@@ -1062,7 +1318,7 @@ mod tests {
 
     #[test]
     fn empty_svg_render_has_grid_only() {
-        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, true, None);
+        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, true, None, false);
         assert!(svg.starts_with(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"1280\" viewBox=\"0.00 0.00 160.00 160.00\">"
         ));
@@ -1072,13 +1328,13 @@ mod tests {
         assert!(!svg.contains("ff7a59")); // no square colors yet
         assert!(svg.ends_with("</svg>"));
         // the grid extends beyond the 160×160 canvas, following the view:
-        let svg = build_svg(&[], [200.0, 200.0, 100.0, 100.0], 640.0, true, None);
+        let svg = build_svg(&[], [200.0, 200.0, 100.0, 100.0], 640.0, true, None, false);
         assert!(svg.contains("M210.00 200.00L210.00 300.00"));
     }
 
     #[test]
     fn empty_svg_save_has_no_grid() {
-        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, false, None);
+        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, false, None, false);
         // no grid paths, no base fill — the saved file stays transparent:
         assert!(!svg.contains("<path"));
         assert!(!svg.contains("f8fafc"));
@@ -1088,7 +1344,7 @@ mod tests {
     #[test]
     fn svg_contains_one_rect_per_square() {
         let squares = [sample_square(1), sample_square(2)];
-        let svg = build_svg(&squares, [10.0, 10.0, 100.0, 100.0], 640.0, false, None);
+        let svg = build_svg(&squares, [10.0, 10.0, 100.0, 100.0], 640.0, false, None, false);
         // 80-20/2 = 70, side 20, color #ff7a59, default outline:
         assert!(svg.contains(
             r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#475569" stroke-width="0.8"/>"##
@@ -1295,26 +1551,151 @@ mod tests {
         let view = [0.0, 0.0, 160.0, 160.0];
         let base = r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#475569" stroke-width="0.8"/>"##;
         // no hint → the square's own color + the subtle default outline:
-        let svg = build_svg(&squares, view, 640.0, false, None);
+        let svg = build_svg(&squares, view, 640.0, false, None, false);
         assert!(svg.contains(base));
         // a hint on the *other* square leaves this one untouched:
-        let svg = build_svg(&squares, view, 640.0, false, Some((2, Zone::Center)));
+        let svg = build_svg(&squares, view, 640.0, false, Some((2, Zone::Center)), false);
         assert!(svg.contains(base));
         // center hover → the fill changes to the hover color, outline stays:
-        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::Center)));
+        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::Center)), false);
         assert!(svg.contains(
             r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#475569" stroke-width="0.8"/>"##
         ));
         // edge hover → the outline gets darker + wider, fill stays:
-        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::EdgeX)));
+        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::EdgeX)), false);
         assert!(svg.contains(
             r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#0f172a" stroke-width="1.6"/>"##
         ));
         // a corner hover also counts as the outline:
-        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::Corner)));
+        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::Corner)), false);
         assert!(svg.contains(
             r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#0f172a" stroke-width="1.6"/>"##
         ));
+    }
+
+    #[test]
+    fn saved_svg_metadata_reconstructs_all_rectangles() {
+        let squares = [
+            sample_square(1), // rect (70, 70, 20, 20)
+            Square {
+                id: 2,
+                center: egui::pos2(30.0, 50.0),
+                size: egui::vec2(40.0, 10.0),
+                color: egui::Color32::from_rgb(255, 122, 89),
+            }, // rect (10, 45, 40, 10)
+        ];
+        let view = [0.0, 0.0, 160.0, 160.0];
+        let saved = build_svg(&squares, view, 640.0, false, None, true);
+        // the metadata sits right after the <svg> tag, before the first
+        // <rect>, and is properly closed:
+        assert!(saved.find("<metadata>").is_some_and(|i| i < saved.find("<rect").unwrap()));
+        assert!(saved.find("</metadata>").is_some_and(|i| i < saved.find("</svg>").unwrap()));
+        // every rectangle's position + size is in the JSON — the same
+        // numbers as the <rect> elements:
+        for sq in &squares {
+            let r = sq.rect();
+            let expected = format!(
+                "\"x\":{:.3},\"y\":{:.3},\"width\":{:.3},\"height\":{:.3}",
+                r.min.x, r.min.y, r.width(), r.height()
+            );
+            assert!(saved.contains(&expected), "{saved}");
+        }
+        // ... plus the shape, the viewBox and the canvas size:
+        assert!(saved.contains("\"shape\":\"rect\""));
+        assert!(saved.contains("\"viewBox\":[0.000,0.000,160.000,160.000]"));
+        assert!(saved.contains("\"canvas\":{\"width\":160.0,\"height\":160.0}"));
+        // an empty image saves with an empty rectangles list:
+        let saved_empty = build_svg(&[], view, 640.0, false, None, true);
+        assert!(saved_empty.contains("\"rectangles\":[]"));
+        // the on-screen build never carries the metadata:
+        let screen = build_svg(&squares, view, 640.0, true, None, false);
+        assert!(!screen.contains("<metadata>"));
+    }
+
+    #[test]
+    fn load_roundtrip_restores_squares_and_view() {
+        let squares = [
+            sample_square(1), // rect (70, 70, 20, 20), #ff7a59
+            Square {
+                id: 2,
+                center: egui::pos2(30.0, 50.0),
+                size: egui::vec2(40.0, 10.0),
+                color: egui::Color32::from_rgb(94, 225, 145),
+            }, // rect (10, 45, 40, 10), #5ee191
+        ];
+        let view = [0.0, 0.0, 160.0, 160.0];
+        let saved = build_svg(&squares, view, 640.0, false, None, true);
+        let (loaded, lview) = parse_saved_svg(&saved).unwrap();
+        // the saved view (viewBox) is restored:
+        assert_eq!(lview, view);
+        // every square comes back with the same rect and color:
+        assert_eq!(loaded.len(), squares.len());
+        for (orig, got) in squares.iter().zip(&loaded) {
+            assert_eq!(got.rect(), orig.rect());
+            assert_eq!(got.color, orig.color);
+        }
+        // ids are reassigned 1..n:
+        assert_eq!(
+            loaded.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
+    fn load_rejects_files_without_usable_metadata() {
+        // the on-screen build (no <metadata> element):
+        let screen =
+            build_svg(&[sample_square(1)], [0.0, 0.0, 160.0, 160.0], 640.0, true, None, false);
+        assert!(parse_saved_svg(&screen).is_err());
+        // a hand-rolled SVG without any <metadata> element:
+        assert!(parse_saved_svg(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><rect x="1" y="2" width="3" height="4"/></svg>"#
+        ).is_err());
+        // an empty <metadata> element:
+        assert!(parse_saved_svg(r#"<svg><metadata></metadata></svg>"#).is_err());
+        // malformed JSON inside the metadata element:
+        assert!(parse_saved_svg(r#"<svg><metadata>{nope}</metadata></svg>"#).is_err());
+    }
+
+    #[test]
+    fn load_empty_metadata_yields_no_squares() {
+        let saved = build_svg(&[], [10.0, 10.0, 100.0, 100.0], 640.0, false, None, true);
+        let (loaded, view) = parse_saved_svg(&saved).unwrap();
+        assert!(loaded.is_empty());
+        assert_eq!(view, [10.0, 10.0, 100.0, 100.0]);
+    }
+
+    #[test]
+    fn load_clamps_an_out_of_range_saved_view() {
+        let svg = r#"<svg><metadata>{"viewBox":[500,500,100,100],"rectangles":[]}</metadata></svg>"#;
+        let (_, view) = parse_saved_svg(svg).unwrap();
+        // kept inside the placeable region [-240, 400]²:
+        assert_eq!(view, [300.0, 300.0, 100.0, 100.0]);
+        let svg = r#"<svg><metadata>{"viewBox":[0,0,2000,2000],"rectangles":[]}</metadata></svg>"#;
+        let (_, view) = parse_saved_svg(svg).unwrap();
+        // the zoom limits apply to a saved view too:
+        assert_eq!(view[2], MAX_VIEW);
+        assert_eq!(view[3], MAX_VIEW);
+    }
+
+    #[test]
+    fn color_from_hex_parses_short_and_long_forms() {
+        assert_eq!(
+            color_from_hex("#ff7a59"),
+            Some(egui::Color32::from_rgb(255, 122, 89))
+        );
+        assert_eq!(
+            color_from_hex("#5ee191"),
+            Some(egui::Color32::from_rgb(94, 225, 145))
+        );
+        // 3-digit shorthand is expanded:
+        assert_eq!(
+            color_from_hex("#f7a"),
+            Some(egui::Color32::from_rgb(255, 119, 170))
+        );
+        assert_eq!(color_from_hex("ff7a59"), None); // '#' required
+        assert_eq!(color_from_hex("#12345"), None);
+        assert_eq!(color_from_hex(""), None);
     }
 
     #[test]

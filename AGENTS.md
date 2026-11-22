@@ -31,14 +31,40 @@ intentional for binary size — keep it.
   glyph). Save button top-left (rfd dialog, default `squares.svg`,
   `Saved`/`Failed` feedback ~2.5 s; saves all squares only — no grid,
   transparent background; saved `viewBox` = current view, so squares
-  outside it are clipped from the file).
+  outside it are clipped from the file; the saved file also carries a
+  `<metadata>` element with the JSON reconstruction data — per rectangle
+  `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/`stroke`/
+  `stroke-width`, plus `viewBox` and canvas size — so the image can be
+  rebuilt from the file alone (`build_svg(..., with_metadata)` +
+  `svg_metadata`; consts `RX`/`STROKE_WIDTH` are the shared source for
+  the rendered `<rect>`'s radius/outline; tested:
+  `saved_svg_metadata_reconstructs_all_rectangles`; the on-screen build
+  never carries it).
+- **Load button (top row, right of Save):** row layout is
+  `Save 10–74, Load 114–178, Add 218–282, Close 322–350` (all y 10–38,
+  40 px gaps). `App::load_svg` opens a native open dialog (rfd
+  `pick_file()`, cancel = no-op), reads the file, and parses the
+  `<metadata>` JSON via `parse_saved_svg` (helpers `metadata_text`,
+  `MetaDoc`/`MetaRect` serde structs, `color_from_hex`; deps
+  `serde`/`serde_json`). The loaded image **replaces** the current one:
+  the old squares are discarded, ids reassigned `1..n` in document
+  order, `next_id = n + 1`, the saved `viewBox` is restored (size clamped
+  to `MIN_VIEW`–`MAX_VIEW`, then `clamp_view`-ed into the placeable
+  region), any in-flight drag/hint is dropped, `content_dirty` set. Files
+  without a parseable `<metadata>` element are rejected with `Failed`
+  feedback + hover reason (`App::load_feedback`, same pattern as
+  `save_feedback`, ~2.5 s). Tests: `load_roundtrip_restores_squares_and_view`,
+  `load_rejects_files_without_usable_metadata`,
+  `load_empty_metadata_yields_no_squares`,
+  `load_clamps_an_out_of_range_saved_view`,
+  `color_from_hex_parses_short_and_long_forms`.
 - **Image below the button row (user-confirmed):** the 340 px image starts
   10 px below the buttons (top edge y 48, bottom y 388) and must **not**
-  overlap the top-row buttons (Save / Add / Close at y 10–38).
+  overlap the top-row buttons (Save / Load / Add / Close at y 10–38).
 - **Dynamic SVG image, SVG-only squares (user-requested, stated twice):**
   the image starts empty (grid lines on a transparent background — the grid
   is a screen aid only and is **not** saved); the **Add** button
-  (top row, between Save and Close) appends squares; squares are drawn **only** as `<rect>`
+  (top row, between Load and Close) appends squares; squares are drawn **only** as `<rect>`
   elements inside the dynamically built SVG string
   (`build_svg` → resvg texture via
   `egui_extras::image::load_svg_bytes_with_size`) — *no egui widgets and
@@ -79,7 +105,7 @@ intentional for binary size — keep it.
   double-click = reset to
   `0 0 160 160` (inside the region, so no clamping needed).
 - Registration order per frame: window-drag → canvas
-  (`Sense::click_and_drag()`) → Add → Save → Close. Squares register no
+  (`Sense::click_and_drag()`) → Add → Save → Load → Close. Squares register no
   claims at all — they are driven from raw primary-pointer state (like the
   right-drag pan). The buttons use `Sense::click_and_drag()` (a click-only
   widget over a drag-only one reports both → would start a window drag on
@@ -120,4 +146,5 @@ intentional for binary size — keep it.
 
 - Update [gui-example/doc/README.md](gui-example/doc/README.md) when
   behavior or the dependency set changes.
-- `cargo test` covers the SVG builder — keep it green.
+- `cargo test` covers the SVG builder **and the save/load metadata
+  round-trip** — keep it green.
