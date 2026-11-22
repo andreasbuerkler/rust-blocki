@@ -30,7 +30,8 @@ intentional for binary size — keep it.
 - Round close button inset ~10 px; × drawn as two line segments (never a
   glyph). Save button top-left (rfd dialog, default `squares.svg`,
   `Saved`/`Failed` feedback ~2.5 s; saves all squares only — no grid,
-  transparent background).
+  transparent background; saved `viewBox` = current view, so squares
+  outside it are clipped from the file).
 - **Image below the button row (user-confirmed):** the 340 px image starts
   10 px below the buttons (top edge y 48, bottom y 388) and must **not**
   overlap the top-row buttons (Save / Add / Close at y 10–38).
@@ -42,16 +43,41 @@ intentional for binary size — keep it.
   (`build_svg` → resvg texture via
   `egui_extras::image::load_svg_bytes_with_size`) — *no egui widgets and
   no painter shapes may be added to draw the rectangles*. Interaction
-  with squares is a raw primary-pointer hit-test (rect containment against
-  `interact_pos()`) with grab-and-hold semantics — no egui claims either.
-- **Left-drag moves a square** (press hit-tests the frontmost square and
-  grabs it; the grab follows the pointer for as long as the button is
-  held; clamped to the 160×160 canvas; sets `content_dirty` → one re-raster
-  per move frame); **right-drag pans the whole image** (raw
-  secondary-pointer state, so it works starting over a square/button and
-  continues while held; the on-screen grid spans the whole visible view, so
-  it stays visible wherever the view is); wheel = zoom (cursor-anchored,
-  clamped 20–640 units); double-click = reset to `0 0 160 160`.
+  with squares is a raw primary-pointer hit-test (center vs. outline-band
+  zone test against `interact_pos()`) with grab-and-hold semantics — no
+  egui claims either.
+- **Left-drag moves or resizes a square** (press hit-tests the frontmost
+  square: its **center** grabs it for a move, its **outline band** (6 px,
+  capped per axis at a quarter of its on-screen size) grabs it for a
+  resize — anchored per axis at the side opposite the grab point
+  (`anchor_and_dir`), width and height resized **independently** (the
+  object becomes a rectangle; new objects start as squares), minimum
+  width/height 4; **move and resize are limited to the visible image
+  (the current view), not the 160×160 canvas** (a square larger than the
+  view stays flush with the view edge; the resize limit is the opposite
+  view edge); the grab follows the
+  pointer for as long as the button is held; sets `content_dirty` → one
+  re-raster per applied frame); **hover cues are
+  screen aids only** (center hover → fill `#2563eb`, outline hover →
+  stroke `#0f172a` @ 1.6, restyled *inside the SVG* via `App::hint`;
+  never drawn with egui, never saved — save passes `hint = None`; the
+  re-raster happens only when the hint changes); **right-drag pans the
+  whole image, limited to the placeable region** (raw secondary-pointer state, so it works starting over a
+  square/button and continues while held; after each pan step,
+  `clamp_view` keeps the view inside the placeable region
+  `[WORLD_MIN, WORLD_MAX]²` — the `MAX_VIEW`×`MAX_VIEW` (640×640) square
+  centered on the 160×160 canvas, i.e. `[-240, 400]²` — so the pan can
+  never leave the region where squares can be placed (at maximum
+  zoom-out the view is pinned to exactly that region, making panning a
+  no-op); new consts `MIN_VIEW`/`MAX_VIEW`/`WORLD_MIN`/`WORLD_MAX`
+  (top of `main.rs`), free fn `clamp_view` (unit-tested:
+  `pan_and_zoom_are_limited_to_the_placeable_region`); the on-screen
+  grid spans the
+  whole visible view, so it stays visible wherever the view is); wheel =
+  zoom (cursor-anchored, size clamped to `MIN_VIEW`–`MAX_VIEW` = 20–640,
+  and `clamp_view` keeps the view inside the same placeable region);
+  double-click = reset to
+  `0 0 160 160` (inside the region, so no clamping needed).
 - Registration order per frame: window-drag → canvas
   (`Sense::click_and_drag()`) → Add → Save → Close. Squares register no
   claims at all — they are driven from raw primary-pointer state (like the
@@ -87,6 +113,8 @@ intentional for binary size — keep it.
 - Widget priority = registration order (last = topmost) — see the order
   in "Do NOT regress".
 - Use `_f32` suffixes on float literals passed to f32 APIs.
+- `egui::Rect` exposes `min`/`max` positions — no `min_x`/`max_x`
+  fields; use `rect.min.x`, `rect.max.y`.
 
 ## Conventions
 

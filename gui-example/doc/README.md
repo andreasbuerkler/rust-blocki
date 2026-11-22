@@ -26,29 +26,55 @@ shared texture.
   (16–42 SVG units), and color from a fixed 6-color palette. The square
   appears as a new `<rect>` inside the re-rasterized image (one resvg
   pass), never as an egui widget or painter shape.
-- **Move squares:** left-drag a square to move it; it stays fully inside
-  the 160×160 canvas (clamped). A press grabs the frontmost square under
-  the pointer and the grab follows the pointer for as long as the button
-  is held (even if the pointer leaves the square or the image); release
-  drops it. Moving re-rasterizes the image on the following frame (the
-  `<rect>` position in the SVG changes).
+- **Move & resize squares:** left-drag a square's **center** to move it;
+  left-drag its **outline** (a 6 px band around the edge, per axis capped
+  at a quarter of its on-screen size) to **resize** it — width and height
+  change **independently** (a square becomes a rectangle and back),
+  anchored at the side(s) opposite the grab point, growing or shrinking
+  toward the pointer (minimum width/height 4 SVG units). A press grabs
+  the frontmost square under the pointer and the grab follows the pointer
+  for as long as the button is held (even if the pointer leaves the square
+  or the image); release drops it. **Move and resize are limited to the
+  visible image (the current view), not the 160×160 canvas:** zoomed or
+  panned out, a square can be moved anywhere in the visible image, and a
+  resize can grow until the opposite view edge (a square larger than the
+  view stays flush with the view edge). Moving/resizing re-rasterizes the
+  image on the following frame (the `<rect>` in the SVG changes).
+- **Hover cues:** hovering a square's center highlights its **fill**
+  (blue), hovering its outline highlights the **outline** (darker and
+  thicker) — both applied *inside the SVG* (the hovered `<rect>` is
+  restyled in place), telling the user what a left press will do (move vs.
+  resize). The highlight is a screen aid only: it is **not** saved with
+  the file.
 - **Pan the image:** right-drag anywhere over the image moves the whole
-  view (viewBox). The grid pattern spans the whole visible image, so it
-  stays visible wherever the view is. Left-drag on the plain background
-  does nothing.
+  view (viewBox). **The pan is limited to the placeable region** — the
+  640×640 SVG-unit square centered on the 160×160 canvas (`[-240, 400]²`):
+  the view must stay entirely inside it at any zoom, so the image can
+  never be dragged out of the region where squares can be placed. Zoomed
+  out to 640 (maximum) the whole region is visible and panning is a
+  no-op; zoomed in, the view can slide inside it. The grid pattern spans
+  the whole visible image, so it stays visible wherever the view is.
+  Left-drag on the plain background does nothing.
 - **Save button** top-left (mirrors the close button): opens a native
   “Save as” dialog (`rfd`, default name `squares.svg`) and writes all
   squares — the on-screen grid is a screen aid only and is **not** saved —
   with the `viewBox` and raster size swapped to the current view, zoom/pan
-  included — as an `.svg` file (transparent background). The button briefly
+  included (squares that lie outside the current view are therefore
+  clipped from the saved file) — as an `.svg` file (transparent
+  background). The button briefly
   shows `Saved`/`Failed` (hover for the full message, e.g. the saved path),
   then reverts to `Save`.
 - **Zoom:** scroll wheel over the image, cursor-anchored, view size
-  clamped to 20–640 SVG units. **Double-click** resets the view to
-  `0 0 160 160`.
+  clamped to 20–640 SVG units; the view is kept inside the placeable
+  region (the 640×640 square centered on the canvas, `[-240, 400]²`), so
+  zooming can never push it out of the region where squares can be
+  placed. **Double-click** resets the view to `0 0 160 160`.
 - **Unit tests** (`cargo test`) cover the SVG builder (grid-only render,
-  grid-free save, one `<rect>` per square, custom viewBox/raster size) and
-  the view-inside check.
+  grid-free save, one `<rect>` per square, custom viewBox/raster size,
+  hover-hint restyle) and the interaction math (zone hit-test,
+  per-axis anchor, per-axis anchored resize) plus the view-inside check
+  and the view clamp that keeps pan/zoom inside the placeable region
+  (`[-240, 400]²`).
 
 ## Interaction model
 
@@ -70,9 +96,12 @@ drags read `pressed`/`released` + `interact_pos()` + `delta()` from
 `InputState::pointer`, so:
 
 - a left press over a square grabs it (frontmost wins — later squares paint
-  over earlier ones in the SVG); the grab follows the pointer delta for as
-  long as the button is held (even if the pointer leaves the square or the
-  image), and is dropped on release;
+  over earlier ones in the SVG): a press in the square's **center** grabs
+  it for a **move** (follows the pointer delta), a press in its **outline
+  band** grabs it for a **resize** (the anchored shape extends toward
+  the pointer — see *Square move & resize (left-drag)* below); the grab
+  follows the pointer for as long as the button is held (even if the
+  pointer leaves the square or the image), and is dropped on release;
 - a right press over the image starts the pan; it continues while the
   button is held, even if the pointer leaves the image (drag-capture-like).
 
@@ -112,14 +141,19 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   They sit in the top row *above* the image (the image starts 10 px below
   them), and are registered after the window-drag claim, so a click on a
   button cannot fall through to a window drag.
-- **Squares (SVG-only):** `struct Square { id, center, side, color }` in
-  SVG units (image space `0..160`). `build_svg` emits one
-  `<rect x y width height rx="3" fill="#rrggbb"/>` per square after the
-  grid background (render only — see the grid note below; later squares
-  paint over earlier ones — SVG document order). The square's *screen* rect is computed as
+- **Squares (SVG-only):** `struct Square { id, center, size, color }` in
+  SVG units (the canvas is `0..160`; the visible view can extend beyond
+  it — zoom/pan — and squares may live anywhere in the visible image);
+  `size` is the (width, height) pair — new objects start as equal-sized
+  squares inside the canvas. `build_svg` emits one
+  `<rect x y width height rx="3" fill="#rrggbb" stroke="#475569"
+  stroke-width="0.8"/>` per square after the grid background (render only
+  — see the grid note below; later squares paint over earlier ones — SVG
+  document order). The square's *screen* rect is computed as
   `img_rect.min + (sq.rect().min − view.min) × (img_width / view.w)` and
-  used only for the left-drag hit-test (plain rect containment against
-  `interact_pos()` — no egui claim, no pixels, no layout space).
+  used only for the left-press hit-test (`hit_zone` against
+  `interact_pos()` — center vs. a 6 px outline band — no egui claim, no
+  pixels, no layout space).
 - **Grid background (screen aid only):** the "empty" canvas is graph paper
   generated by `grid_line_d` — minor lines every 10 SVG units (stroke
   `#334155`, w 0.35), major every 50 (stroke `#475569`, w 0.75) — as two
@@ -131,8 +165,9 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   on-screen render (`build_svg …, with_grid = true`); the saved file is
   built with `with_grid = false` (squares only).
 - **Randomness:** a tiny xorshift64* RNG seeded from `SystemTime` (no
-  dependency); `App::add_square` picks side 16–42 and keeps the center
-  clamped so the square stays inside the canvas.
+  dependency); `App::add_square` picks a side 16–42 (new objects are
+  squares) and keeps the center clamped so the object stays inside the
+  canvas.
 - **Add button:** top row between Save (x 10–74) and Close (x 322–350),
   rect 64×28 at x 166–230, y 10–38 — the same band as Save/Close, in the
   strip above the image (the image starts at y 48).
@@ -158,33 +193,64 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   re-rasterized (one resvg pass — ~1.5 ms in release / ~46 ms in dev, at
   the constant 2× raster — via `egui_extras::image::load_svg_bytes_with_size` +
   `ctx.load_texture`) **only** when the view leaves the rendered region
-  (any pan or zoom), when the squares change (`content_dirty` — set by Add
-  and by moving a square), when the raster size changes (window resize),
-  after an error, or on the first frame — never
-  otherwise per frame.
+  (any pan or zoom), when the squares change (`content_dirty` — set by
+  Add, by moving/resizing a square, or by a hover-hint change), when the
+  raster size changes (window resize), after an error, or on the first
+  frame — never otherwise per frame.
 - **Pan (right-drag):** raw `PointerState` —
   `secondary_pressed()` + `interact_pos()` inside the image rect starts
   it, `secondary_released()` stops it, and while `panning` the delta is
-  applied as `view.xy −= pointer.delta() / (img_width / view.w)`.
+  applied as `view.xy −= pointer.delta() / (img_width / view.w)`, after
+  which `clamp_view` keeps the view inside the placeable region
+  `[WORLD_MIN, WORLD_MAX]²` (the `MAX_VIEW`×`MAX_VIEW` = 640×640 square
+  centered on the 160×160 canvas, i.e. `[-240, 400]²`): the pan can never
+  leave the region where squares can be placed, and at maximum zoom-out
+  the view is pinned to exactly that region (panning is a no-op).
   (The canvas claim cannot distinguish which button dragged —
   `Response::dragged()` is button-agnostic — so the pan reads the pointer
   state directly.)
-- **Square move (left-drag):** raw `PointerState` in
-  `update_square_drag` — on `primary_pressed()`, a rect-containment hit
-  test against `interact_pos()` (frontmost square first — reverse document
-  order) sets `App::dragged_sq: Option<u32>`; while the grab is held and
-  the pointer moved, `sq.center += pointer.delta() / scale` (clamped to
-  the canvas) and `content_dirty = true`; `primary_released()` drops the
-  grab (after applying that frame's final delta). No egui claims are
-  involved — the squares only exist as `<rect>`s in the SVG string.
+- **Square move & resize (left-drag):** raw `PointerState` in
+  `update_square_drag`. On `primary_pressed()`, `hit_zone` against
+  `interact_pos()` (frontmost square first — reverse document order;
+  band = 6 px, capped per axis at a quarter of the on-screen width/height)
+  sets `App::dragged: Option<(u32, Zone)>`:
+  - **center → move:** while the grab is held and the pointer moved,
+    `sq.center += pointer.delta() / scale` (per axis kept inside the
+    visible image — the current view; if the square is larger than the
+    view on an axis it stays flush with that view edge);
+  - **outline band → resize:** at grab time `anchor_and_dir` picks the
+    anchor per axis (the side opposite the grab half) and `dir` the sign
+    toward the grab side; each held frame `resize_square` rebuilds the
+    active axis/axes as the anchored shape whose grabbed outline passes
+    through the pointer (EdgeX: width = |dx|, EdgeY: height = |dy|,
+    Corner: both), the inactive axis untouched, each clamped to
+    `[MIN_SIDE = 4, view limit]` — the view limit is how far the anchor
+    reaches toward the grab side within the current view — a square
+    becomes a rectangle (or back), width and height independent.
+  `primary_released()` drops the grab (after applying that frame's final
+  state); `content_dirty = true` on every applied change → one re-raster.
+  No egui claims are involved — the squares only exist as `<rect>`s in
+  the SVG string.
+- **Hover cues (screen aid only):** every frame, the frontmost square
+  under the pointer — with its zone, or the grabbed square's id + zone
+  while a drag is held — becomes `App::hint: Option<(u32, Zone)>`.
+  `build_svg` restyles that one `<rect>` in place: center → fill
+  `#2563eb`, outline → stroke `#0f172a` @ 1.6 (default: the square's own
+  color, stroke `#475569` @ 0.8). Nothing is drawn with egui, and the
+  re-raster happens **only** when the hint changes (a square or zone
+  transition), not per frame. The save path passes `hint = None` — the
+  cues are never saved.
 - **Zoom:** `raw_scroll_delta.y` (wheel up → y > 0 → zoom in), the point
-  under the cursor stays fixed, size clamped to 20–640. Every zoom
-  re-rasterizes (the texture always covers exactly the view) — one ~1.5 ms
-  pass in release (constant 2× raster).
-- **Save:** `App::save_svg` builds the same SVG without the grid (squares
-  only, transparent background — the grid is a screen aid, so
-  `with_grid = false`), current `view` as `viewBox`, raster = 2 ×
-  on-screen side, and writes it with `std::fs::write`; the destination
+  under the cursor stays fixed, size clamped to 20–640, and
+  `clamp_view` then keeps the view inside the placeable region
+  `[-240, 400]²` (zooming out near a corner could otherwise push it
+  outside). Every zoom re-rasterizes (the texture always covers exactly
+  the view) — one ~1.5 ms pass in release (constant 2× raster).
+- **Save:** `App::save_svg` builds the same SVG without the grid or the
+  hover hint (squares only, transparent background — both are screen
+  aids, so `with_grid = false` and `hint = None`), current `view` as
+  `viewBox`, raster = 2 × on-screen side, and writes it with
+  `std::fs::write`; the destination
   comes from
   `rfd::FileDialog::new().set_title("Save SVG image").set_file_name("squares.svg").save_file()`
   (`None` = user cancelled → nothing happens). Transient feedback lives in

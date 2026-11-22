@@ -3,30 +3,93 @@ use eframe::egui;
 /// Size of the SVG image space: the reset viewBox is `0 0 160 160`.
 const IMG_SIZE: f32 = 160.0_f32;
 
+/// View-size (zoom) limits in SVG units: the view is always at least
+/// `MIN_VIEW` and at most `MAX_VIEW` wide/tall. `MAX_VIEW` is also the
+/// largest a rectangle can get (a resize is limited to the view).
+const MIN_VIEW: f32 = 20.0_f32;
+const MAX_VIEW: f32 = 640.0_f32;
+
+/// The region where rectangles can be placed: a `MAX_VIEW`×`MAX_VIEW`
+/// square centered on the `IMG_SIZE`×`IMG_SIZE` canvas, i.e.
+/// `[WORLD_MIN, WORLD_MAX]²` (`[-240, 400]²`). The view must stay
+/// entirely inside this region at any zoom — that limits right-drag
+/// panning (and zooming) to the placeable region: zoomed out to
+/// `MAX_VIEW` the whole region is visible and panning is a no-op;
+/// zoomed in, the view can slide inside it.
+const WORLD_MIN: f32 = IMG_SIZE / 2.0 - MAX_VIEW / 2.0; // -240
+const WORLD_MAX: f32 = IMG_SIZE / 2.0 + MAX_VIEW / 2.0; // 400
+
 /// A square drawn as a `<rect>` inside the dynamically generated SVG image.
+///
+/// New squares are added as true squares (equal width and height); an
+/// edge/corner drag can then stretch them into a rectangle — `size`
+/// carries independent width and height.
 ///
 /// The square is **not** an egui widget and **not** drawn with the egui
 /// painter: it only exists in the SVG string (see [`build_svg`]), and its
 /// pixels come from that string being rasterized (resvg) into the shared
-/// texture. The app only hit-tests the square's screen rect (plain rect
-/// containment — no egui interaction claim, no pixels, no layout space) so
-/// it can be moved with the left mouse button.
+/// texture. The app only hit-tests the square's screen rect against a
+/// center/outline-band zone (no egui interaction claim, no pixels, no
+/// layout space) so a left press on the center moves it and a left press
+/// on the outline band resizes it (see [`hit_zone`]).
 struct Square {
     /// Stable id (identifies the square while it is being dragged).
     id: u32,
-    /// Center in SVG units (image space `0..160`).
+    /// Center in SVG units (image space — the canvas is `0..160`, but a
+    /// square may also live anywhere in the visible view, which can
+    /// extend beyond the canvas when zoomed/panned out).
     center: egui::Pos2,
-    /// Side length in SVG units.
-    side: f32,
+    /// Width and height in SVG units (independent — a resize can stretch
+    /// the square into a rectangle).
+    size: egui::Vec2,
     color: egui::Color32,
 }
 
 impl Square {
     /// The square's rect in SVG units.
     fn rect(&self) -> egui::Rect {
-        egui::Rect::from_center_size(self.center, egui::vec2(self.side, self.side))
+        egui::Rect::from_center_size(self.center, self.size)
     }
 }
+
+/// Which part of a square the pointer is over (screen space): its center
+/// (a left press *moves* the square) or the band around its outline
+/// (a left press *resizes* it).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Zone {
+    /// Inside the square, away from the outline.
+    Center,
+    /// Near a vertical edge (left or right side).
+    EdgeX,
+    /// Near a horizontal edge (top or bottom side).
+    EdgeY,
+    /// Near a corner.
+    Corner,
+}
+
+impl Zone {
+    /// `true` for the outline-band zones (a left press resizes the square).
+    fn is_edge(self) -> bool {
+        !matches!(self, Zone::Center)
+    }
+}
+
+/// Minimum width/height of a square (or rectangle) in SVG units: a resize
+/// never shrinks a side below this.
+const MIN_SIDE: f32 = 4.0_f32;
+/// On-screen width (px) of the outline band of a square: a left press
+/// inside the band resizes the square, one in the center moves it. The
+/// band is capped per axis at a quarter of the square's on-screen size in
+/// that axis, so even a small square keeps a usable center.
+const EDGE_BAND_PX: f32 = 6.0_f32;
+/// Square outline (stroke), default: a subtle dark line.
+const STROKE_DEFAULT: (u8, u8, u8) = (71, 85, 105); // #475569
+/// Square outline when the outline band is hovered / being resized:
+/// clearly darker (and thicker), so a left press there reads as "resize".
+const STROKE_EDGE_HOVER: (u8, u8, u8) = (15, 23, 42); // #0f172a
+/// Square fill when the center is hovered / being moved: a strong
+/// highlight, so a left press there reads as "move".
+const FILL_CENTER_HOVER: (u8, u8, u8) = (37, 99, 235); // #2563eb
 
 // Texture raster strategy. Raster pass cost (resvg, measured 2026-11-21
 // on this machine, 0–25 squares): dev profile 340² ≈ 21 ms, 680² ≈ 46 ms;
@@ -59,13 +122,15 @@ struct App {
     tex_size: f32,
     /// Rasterized SVG (a window into the artwork around `rendered`). Owned so
     /// the GPU texture outlives the frame; rebuilt when the view leaves
-    /// `rendered`, the zoom changes, a square is added/moved
-    /// (`content_dirty`), or the window size changes.
+    /// `rendered`, the zoom changes, a square is added/moved/resized, or
+    /// the hover highlight changed (`content_dirty`), or the window size
+    /// changes.
     svg_texture: Option<egui::TextureHandle>,
     /// Last SVG render error (if any).
     svg_error: Option<String>,
-    /// `true` after a square was added or moved: the SVG content changed, so
-    /// the texture must be re-rasterized on the next frame.
+    /// `true` after a square was added, moved, or resized, or the hover
+    /// highlight changed: the SVG content changed, so the texture must be
+    /// re-rasterized on the next frame.
     content_dirty: bool,
     /// Squares drawn inside the SVG (SVG units, image space `0..160`).
     /// Empty at startup — the image starts with just the background.
@@ -79,10 +144,25 @@ struct App {
     /// button is held (even if the pointer leaves the image), like egui's
     /// drag capture; cleared when the button is released.
     panning: bool,
-    /// Left-drag movement of a square in progress: the id of the grabbed
-    /// square. Driven from raw primary-pointer state (like `panning` for
+    /// Left-drag interaction with a square in progress: (id of the grabbed
+    /// square, the zone that was grabbed — `Center` = move, an edge zone =
+    /// resize). Driven from raw primary-pointer state (like `panning` for
     /// the right button); held while the button is held, cleared on release.
-    dragged_sq: Option<u32>,
+    dragged: Option<(u32, Zone)>,
+    /// For a resize drag: the fixed anchor (per axis, the side of the
+    /// square opposite the grab point, in SVG units) and the direction the
+    /// square extends from it (±1 per axis). `None` while a move drag is in
+    /// progress.
+    resize_anchor: Option<egui::Pos2>,
+    resize_dir: Option<egui::Vec2>,
+    /// Hover highlight (screen aid): the frontmost square under the
+    /// pointer with the zone the pointer is in — or the square being
+    /// dragged with its zone — `None` when the pointer is not over a
+    /// square. Passed to [`build_svg`], which changes the hovered square's
+    /// fill (center) or outline (outline band) *inside the SVG*: nothing
+    /// is drawn with egui, and the saved file is built with `hint = None`.
+    hint: Option<(u32, Zone)>,
+
     /// Last save attempt: (time, success, detail message). Shown on the Save
     /// button for a couple of seconds, then the label reverts to "Save".
     save_feedback: Option<(f64, bool, String)>,
@@ -108,7 +188,10 @@ impl App {
             next_id: 1,
             rng: seed,
             panning: false,
-            dragged_sq: None,
+            dragged: None,
+            resize_anchor: None,
+            resize_dir: None,
+            hint: None,
             save_feedback: None,
         }
     }
@@ -148,7 +231,9 @@ impl App {
         self.squares.push(Square {
             id: self.next_id,
             center: egui::pos2(cx, cy),
-            side,
+            // New squares start as true squares (equal width and height);
+            // an edge/corner drag can stretch them into a rectangle.
+            size: egui::vec2(side, side),
             color: palette[(self.next_id as usize) % palette.len()],
         });
         self.next_id += 1;
@@ -322,11 +407,19 @@ impl App {
     /// Show the dynamically generated SVG image, below the top button row
     /// (Save / Add / Close):
     ///
-    /// - **left-drag** on a square moves that square (a square is a `<rect>`
-    ///   inside the SVG — nothing is drawn with the egui painter)
-    /// - **right-drag** over the image pans the whole image (the viewBox)
+    /// - **left-drag** on a square's *center* moves that square; on its
+    ///   *outline band* resizes it (a square is a `<rect>` inside the SVG —
+    ///   nothing is drawn with the egui painter). Hovering the center
+    ///   highlights the square's fill, hovering the outline band highlights
+    ///   its outline — both inside the SVG — so the user sees what a left
+    ///   press will do
+    /// - **right-drag** over the image pans the whole image (the viewBox),
+    ///   limited to the placeable region — the `MAX_VIEW`×`MAX_VIEW` square
+    ///   centered on the canvas (`[WORLD_MIN, WORLD_MAX]²`); zoomed out to
+    ///   `MAX_VIEW` the whole region is visible and panning is a no-op
     /// - **scroll wheel** over the image zooms (cursor-anchored, width and
-    ///   height clamped to 20..=640 SVG units)
+    ///   height clamped to `MIN_VIEW`..=`MAX_VIEW` SVG units, view kept
+    ///   inside the placeable region)
     /// - **double-click** resets the view to the original `0 0 160 160`
     ///
     /// Rendering: the texture always covers exactly the current view and
@@ -334,10 +427,11 @@ impl App {
     /// resvg pass in release; ~46 ms in the unoptimized dev profile — run
     /// `cargo run --release` for smooth drags) in every state — at rest
     /// and while a square is being
-    /// dragged or the image is panned — so the image looks exactly the
-    /// same while dragging as at rest. The texture is rebuilt when the
-    /// view changes (pan/zoom/reset), a square is added or moved
-    /// (`content_dirty`), or the window size changes.
+    /// dragged/resized or the image is panned — so the image looks exactly
+    /// the same while dragging as at rest. The texture is rebuilt when the
+    /// view changes (pan/zoom/reset), a square is added/moved/resized, or
+    /// the hover highlight changed (`content_dirty`), or the window size
+    /// changes.
     fn show_svg(&mut self, ui: &mut egui::Ui) {
         // The top button row (Save / Add / Close) spans y 10–38, so the
         // image starts 10 px below it (y 48) and never overlaps the buttons.
@@ -368,7 +462,7 @@ impl App {
         if needs_render {
             // Free the old GPU texture before uploading the new one.
             self.svg_texture = None;
-            let svg = build_svg(&self.squares, region, raster, true); // grid on-screen
+            let svg = build_svg(&self.squares, region, raster, true, self.hint); // grid + hover hint on-screen
             let size_hint = egui::SizeHint::Size(raster as u32, raster as u32);
             match egui_extras::image::load_svg_bytes_with_size(svg.as_bytes(), Some(size_hint)) {
                 Ok(image) => {
@@ -439,14 +533,19 @@ impl App {
                                 self.view[0] + (anchor.x - img_rect.min.x) / scale_x,
                                 self.view[1] + (anchor.y - img_rect.min.y) / scale_y,
                             );
-                            let new_w = (self.view[2] * zoom).clamp(20.0_f32, 640.0_f32);
-                            let new_h = (self.view[3] * zoom).clamp(20.0_f32, 640.0_f32);
+                            let new_w = (self.view[2] * zoom).clamp(MIN_VIEW, MAX_VIEW);
+                            let new_h = (self.view[3] * zoom).clamp(MIN_VIEW, MAX_VIEW);
                             self.view[0] =
                                 anchor_view.x - (anchor.x - img_rect.min.x) * (new_w / img_rect.width());
                             self.view[1] =
                                 anchor_view.y - (anchor.y - img_rect.min.y) * (new_h / img_rect.height());
                             self.view[2] = new_w;
                             self.view[3] = new_h;
+                            // Zooming about the cursor may push the view
+                            // outside the placeable region (e.g. zooming out
+                            // near a corner); keep it inside
+                            // [WORLD_MIN, WORLD_MAX]² (see `clamp_view`).
+                            self.view = clamp_view(self.view);
                         }
                     }
 
@@ -455,7 +554,9 @@ impl App {
                         self.view = [0.0, 0.0, IMG_SIZE, IMG_SIZE];
                     }
 
-                    // Squares: left-drag moves them (see `update_square_drag`).
+                    // Squares: left-drag on the center moves them, on the
+                    // outline band resizes them; hovering highlights them
+                    // (see `update_square_drag`).
                     self.update_square_drag(ui, img_rect);
                 }
                 None => {
@@ -478,6 +579,13 @@ impl App {
     /// while it is held (even if the pointer leaves the image, like egui's
     /// drag capture), stopping when the button is released.
     /// Left-drag is reserved for moving the squares.
+    ///
+    /// The pan is limited to the placeable region: after each step the view
+    /// is clamped to stay inside `[WORLD_MIN, WORLD_MAX]²` (the
+    /// `MAX_VIEW`×`MAX_VIEW` square centered on the canvas, see
+    /// [`clamp_view`]), so the image can never be dragged out of the region
+    /// where squares can be placed — at maximum zoom-out the whole region is
+    /// visible and panning is a no-op.
     fn update_pan(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
         let (pressed, released, pos, delta) = ui.input(|i| {
             let p = &i.pointer;
@@ -500,10 +608,22 @@ impl App {
             let scale = img_rect.width() / self.view[2];
             self.view[0] -= delta.x / scale;
             self.view[1] -= delta.y / scale;
+            // The pan is limited to the placeable region (see `clamp_view`).
+            self.view = clamp_view(self.view);
         }
     }
 
-    /// Move the squares with a **left** mouse drag.
+    /// Interact with the squares with the **left** mouse button:
+    ///
+    /// - a press in a square's **center** grabs it for a **move**;
+    /// - a press in the **outline band** around it grabs it for a
+    ///   **resize** — the grabbed edge/corner follows the pointer while
+    ///   the opposite side stays put (width and height change
+    ///   independently, so a square becomes a rectangle);
+    /// - hovering the center highlights the square's fill, hovering the
+    ///   outline band highlights its outline — both *inside the SVG* (the
+    ///   `hint` passed to [`build_svg`]), so the user sees what a left
+    ///   press will do; nothing is drawn with egui.
     ///
     /// The squares themselves are `<rect>`s inside the SVG (see
     /// [`build_svg`]) — nothing is drawn with egui. The drag is driven
@@ -511,14 +631,16 @@ impl App {
     /// pan in [`update_pan`] (egui's per-frame interaction claims proved
     /// unreliable here — the drag kept dropping between frames):
     ///
-    /// - on left press, a plain rect-containment hit test decides which
-    ///   square is grabbed (frontmost first — later squares paint over
-    ///   earlier ones in the SVG);
-    /// - while the button is held, the grabbed square follows the pointer
-    ///   delta (even if the pointer leaves the square or the image, like
-    ///   egui's drag capture);
-    /// - on release the grab is dropped (after applying this frame's final
-    ///   delta).
+    /// - on left press, a rect-containment + outline-band hit test decides
+    ///   which square is grabbed and how (frontmost first — later squares
+    ///   paint over earlier ones in the SVG);
+    /// - while the button is held, the grab follows the pointer (even if
+    ///   the pointer leaves the square or the image, like egui's drag
+    ///   capture): a move follows the pointer delta (kept inside the
+    ///   visible image — the current view), a resize extends the anchored
+    ///   square to the pointer's position (limited by the opposite view
+    ///   edge);
+    /// - on release the grab is dropped.
     fn update_square_drag(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
         let (pressed, released, pos, delta) = ui.input(|i| {
             let p = &i.pointer;
@@ -530,53 +652,110 @@ impl App {
             )
         });
 
-        // A grabbed square follows the pointer delta (points per SVG unit at
-        // the current zoom).
-        if let Some(id) = self.dragged_sq
-            && (delta.x != 0.0_f32 || delta.y != 0.0_f32)
-            && let Some(sq) = self.squares.iter_mut().find(|s| s.id == id)
-        {
-            let scale = img_rect.width() / self.view[2]; // points per SVG unit
-            sq.center += delta / scale;
-            // Keep the square fully inside the 160×160 canvas.
-            let half = sq.side / 2.0_f32;
-            sq.center.x = sq.center.x.clamp(half, IMG_SIZE - half);
-            sq.center.y = sq.center.y.clamp(half, IMG_SIZE - half);
-            // The SVG content changed → re-rasterize on the next frame.
-            self.content_dirty = true;
-        }
-
-        // Release drops the grab (after the final delta above was applied).
-        if released {
-            self.dragged_sq = None;
-            return;
-        }
-
-        // A left press grabs the frontmost square under the pointer.
-        if pressed && let Some(pos) = pos {
-            let scale = img_rect.width() / self.view[2]; // points per SVG unit
-            for sq in self.squares.iter().rev() {
-                // The square's screen-space rect: its SVG top-left mapped
-                // into the image rect at the current zoom. (Build it from
-                // min/max — `from_center_size` with a top-left point as the
-                // "center" would shift the hit rect up-left by half the
-                // square.)
-                let svg_rect = sq.rect();
-                let min = img_rect.left_top()
-                    + egui::vec2(
-                        (svg_rect.min.x - self.view[0]) * scale,
-                        (svg_rect.min.y - self.view[1]) * scale,
+        // A held grab follows the pointer (even if the pointer leaves the
+        // square or the image — like egui's drag capture).
+        if let Some((id, zone)) = self.dragged {
+            if zone.is_edge() && !released {
+                // Resize: the shape anchored at the fixed side(s) extends
+                // in its grab direction to the pointer's SVG position
+                // (points per SVG unit at the current zoom).
+                if let (Some(anchor), Some(dir), Some(pos)) =
+                    (self.resize_anchor, self.resize_dir, pos)
+                {
+                    let scale = img_rect.width() / self.view[2];
+                    let grab = egui::pos2(
+                        self.view[0] + (pos.x - img_rect.min.x) / scale,
+                        self.view[1] + (pos.y - img_rect.min.y) / scale,
                     );
-                let sq_rect = egui::Rect::from_min_max(
-                    min,
-                    min
-                        + egui::vec2(svg_rect.width() * scale, svg_rect.height() * scale),
+                    if let Some(sq) = self.squares.iter_mut().find(|s| s.id == id) {
+                        resize_square(sq, anchor, dir, zone, grab, self.view);
+                    }
+                    // The SVG content changed → re-rasterize on the next frame.
+                    self.content_dirty = true;
+                }
+            } else if !zone.is_edge()
+                && (delta.x != 0.0_f32 || delta.y != 0.0_f32)
+                && let Some(sq) = self.squares.iter_mut().find(|s| s.id == id)
+            {
+                // Move: the grabbed square follows the pointer delta
+                // (points per SVG unit at the current zoom).
+                let scale = img_rect.width() / self.view[2];
+                sq.center += delta / scale;
+                // Keep the square inside the visible image (the current
+                // view); if it is larger than the view on an axis it
+                // stays flush with that view edge. `max`/`min` instead of
+                // `clamp` (which would panic when the rect is bigger than
+                // the view).
+                let [vx, vy, vw, vh] = self.view;
+                let half = egui::vec2(sq.size.x, sq.size.y) / 2.0_f32;
+                sq.center.x = sq.center.x.max(vx + half.x).min(vx + vw - half.x);
+                sq.center.y = sq.center.y.max(vy + half.y).min(vy + vh - half.y);
+                // The SVG content changed → re-rasterize on the next frame.
+                self.content_dirty = true;
+            }
+        }
+
+        // Release drops the grab (after the final state above was applied).
+        if released {
+            self.dragged = None;
+            self.resize_anchor = None;
+            self.resize_dir = None;
+        }
+
+        // A left press grabs the frontmost square under the pointer — its
+        // center (move) or outline band (resize).
+        if pressed && let Some(pos) = pos {
+            for sq in self.squares.iter().rev() {
+                let sq_rect = sq_screen_rect(self.view, sq, img_rect);
+                let band = egui::vec2(
+                    EDGE_BAND_PX.min(sq_rect.width() * 0.25_f32),
+                    EDGE_BAND_PX.min(sq_rect.height() * 0.25_f32),
                 );
-                if sq_rect.contains(pos) {
-                    self.dragged_sq = Some(sq.id);
+                if let Some(zone) = hit_zone(sq_rect, pos, band) {
+                    self.dragged = Some((sq.id, zone));
+                    if zone.is_edge() {
+                        // Per axis, the side opposite the grab point stays
+                        // fixed; the grabbed edge extends from it.
+                        let scale = img_rect.width() / self.view[2]; // points per SVG unit
+                        let grab = egui::pos2(
+                            self.view[0] + (pos.x - img_rect.min.x) / scale,
+                            self.view[1] + (pos.y - img_rect.min.y) / scale,
+                        );
+                        let (anchor, dir) = anchor_and_dir(sq, grab);
+                        self.resize_anchor = Some(anchor);
+                        self.resize_dir = Some(dir);
+                    } else {
+                        self.resize_anchor = None;
+                        self.resize_dir = None;
+                    }
                     break;
                 }
             }
+        }
+
+        // Hover highlight (screen aid): the frontmost square under the
+        // pointer with its zone — or the square being grabbed, so the
+        // highlight stays on it while a drag is held. Only the SVG changes
+        // (the hint is passed to `build_svg`); the re-raster happens only
+        // when the hint actually changes.
+        let hint = self.dragged.or_else(|| {
+            pos.and_then(|pos| {
+                for sq in self.squares.iter().rev() {
+                    let sq_rect = sq_screen_rect(self.view, sq, img_rect);
+                    let band = egui::vec2(
+                        EDGE_BAND_PX.min(sq_rect.width() * 0.25_f32),
+                        EDGE_BAND_PX.min(sq_rect.height() * 0.25_f32),
+                    );
+                    if let Some(zone) = hit_zone(sq_rect, pos, band) {
+                        return Some((sq.id, zone));
+                    }
+                }
+                None
+            })
+        });
+        if hint != self.hint {
+            self.hint = hint;
+            self.content_dirty = true;
         }
     }
 
@@ -596,7 +775,8 @@ impl App {
         // at 2× — the same convention as the displayed image.
         let side = (ctx.screen_rect().width() - 20.0_f32).max(10.0_f32);
         let pixel_size = (side * 2.0_f32) as u32;
-        let svg = build_svg(&self.squares, self.view, pixel_size as f32, false); // no grid in the file
+        // No grid and no hover hint in the saved file — both are screen aids.
+        let svg = build_svg(&self.squares, self.view, pixel_size as f32, false, None);
 
         // Native "Save as" dialog (blocks until the user picks a path or
         // cancels; `None` = cancelled → nothing to do).
@@ -615,6 +795,113 @@ impl App {
             Err(err) => self.save_feedback = Some((now, false, format!("Save failed: {err}"))),
         }
     }
+}
+
+/// The square's on-screen rect at the current zoom: its SVG rect mapped
+/// into `img_rect`. (Built from min/max — `from_center_size` with a
+/// top-left point as the "center" would shift the rect up-left by half
+/// the square.)
+fn sq_screen_rect(view: [f32; 4], sq: &Square, img_rect: egui::Rect) -> egui::Rect {
+    let scale = img_rect.width() / view[2]; // points per SVG unit
+    let r = sq.rect();
+    let min = img_rect.left_top()
+        + egui::vec2((r.min.x - view[0]) * scale, (r.min.y - view[1]) * scale);
+    egui::Rect::from_min_max(min, min + egui::vec2(r.width() * scale, r.height() * scale))
+}
+
+/// Which zone of `rect` (screen space) contains `pos`, or `None` when the
+/// pointer is outside the square: the center (a left press moves the
+/// square) or the band of `band.x` px around the left/right outline and
+/// `band.y` px around the top/bottom outline (a left press resizes it).
+/// Corners count as the outline band.
+fn hit_zone(rect: egui::Rect, pos: egui::Pos2, band: egui::Vec2) -> Option<Zone> {
+    if !rect.contains(pos) {
+        return None;
+    }
+    let near_v = pos.x <= rect.min.x + band.x || pos.x >= rect.max.x - band.x;
+    let near_h = pos.y <= rect.min.y + band.y || pos.y >= rect.max.y - band.y;
+    Some(match (near_v, near_h) {
+        (false, false) => Zone::Center,
+        (true, true) => Zone::Corner,
+        (true, false) => Zone::EdgeX,
+        (false, true) => Zone::EdgeY,
+    })
+}
+
+/// The fixed anchor + per-axis direction of an outline-band resize of `sq`
+/// when the grab point (SVG units) is on the outline band: on each axis,
+/// the side of the square *opposite* the grab point is fixed — grab on the
+/// left half → the right side stays put (dir −1), right half → the left
+/// side (dir +1); same top/bottom — so the grabbed edge follows the
+/// pointer while the opposite edge stays put. (For a single-edge zone only
+/// the grabbed axis matters; the other axis is left untouched.)
+fn anchor_and_dir(sq: &Square, grab: egui::Pos2) -> (egui::Pos2, egui::Vec2) {
+    let r = sq.rect();
+    let (ax, dx) = if grab.x < sq.center.x {
+        (r.max.x, -1.0_f32)
+    } else {
+        (r.min.x, 1.0_f32)
+    };
+    let (ay, dy) = if grab.y < sq.center.y {
+        (r.max.y, -1.0_f32)
+    } else {
+        (r.min.y, 1.0_f32)
+    };
+    (egui::pos2(ax, ay), egui::vec2(dx, dy))
+}
+
+/// Resize `sq` in place, anchored at `anchor` (SVG units), so the grabbed
+/// outline passes through `grab`: on each active axis (zone `EdgeX` →
+/// width, `EdgeY` → height, `Corner` → both) the extent from the anchor
+/// toward the grab side becomes `|grab − anchor|`, clamped to
+/// `[MIN_SIDE, limit]` — `limit` being how far the anchor reaches toward
+/// the grab side within the current view (`[view_x, view_y, view_w,
+/// view_h]`). Inactive axes are untouched, so a square can be stretched
+/// into a rectangle (and back). (`Zone::Center` never resizes; keep the
+/// function total.)
+fn resize_square(
+    sq: &mut Square,
+    anchor: egui::Pos2,
+    dir: egui::Vec2,
+    zone: Zone,
+    grab: egui::Pos2,
+    view: [f32; 4],
+) {
+    if zone == Zone::EdgeX || zone == Zone::Corner {
+        // `max`/`min` instead of `clamp`: when the anchor sits within
+        // MIN_SIDE of the view edge the limit can be smaller than
+        // MIN_SIDE, and `clamp` would panic. (In reachable states the
+        // limit is always ≥ MIN_SIDE — the anchor is the near side of a
+        // rect that is at most as big as the view.)
+        let limit = if dir.x < 0.0_f32 {
+            anchor.x - view[0]
+        } else {
+            view[0] + view[2] - anchor.x
+        };
+        let w = (grab.x - anchor.x).abs().max(MIN_SIDE).min(limit);
+        sq.size.x = w;
+        sq.center.x = anchor.x + dir.x * w / 2.0_f32;
+    }
+    if zone == Zone::EdgeY || zone == Zone::Corner {
+        let limit = if dir.y < 0.0_f32 {
+            anchor.y - view[1]
+        } else {
+            view[1] + view[3] - anchor.y
+        };
+        let h = (grab.y - anchor.y).abs().max(MIN_SIDE).min(limit);
+        sq.size.y = h;
+        sq.center.y = anchor.y + dir.y * h / 2.0_f32;
+    }
+}
+
+/// `#rrggbb` from a `Color32` (`r()`/`g()`/`b()` are methods in egui 0.29).
+fn hex_color(c: egui::Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+/// `#rrggbb` from an `(r, g, b)` tuple.
+fn hex_rgb(rgb: (u8, u8, u8)) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2)
 }
 
 /// Grid lines (graph paper) covering `view`: one line at every multiple of
@@ -648,9 +935,21 @@ fn grid_line_d(view: [f32; 4], step: f32) -> String {
 /// panel shows through. The saved file is built with `with_grid = false`
 /// — just the squares on a transparent background.
 ///
+/// Every square carries a subtle outline (`STROKE_DEFAULT`); `hint`
+/// (the hovered square + zone, a screen aid — never passed by the save
+/// path) restyles that one square *inside the SVG* as a press cue:
+/// center → hover fill (`FILL_CENTER_HOVER`), outline band → hover stroke
+/// (`STROKE_EDGE_HOVER`, wider).
+///
 /// The squares are plain SVG elements — the app draws nothing itself; the
 /// only pixels come from this string being rasterized by resvg.
-fn build_svg(squares: &[Square], view: [f32; 4], pixel_size: f32, with_grid: bool) -> String {
+fn build_svg(
+    squares: &[Square],
+    view: [f32; 4],
+    pixel_size: f32,
+    with_grid: bool,
+    hint: Option<(u32, Zone)>,
+) -> String {
     let mut svg = String::with_capacity(1024 + 112 * squares.len());
     svg.push_str(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.0}" height="{:.0}" viewBox="{:.2} {:.2} {:.2} {:.2}">"#,
@@ -674,18 +973,32 @@ fn build_svg(squares: &[Square], view: [f32; 4], pixel_size: f32, with_grid: boo
         ));
     }
     // One <rect> per square (later squares paint over earlier ones — SVG
-    // document order):
+    // document order). The hovered square (the `hint`) is restyled in place
+    // — center hover → hover fill, edge hover → hover stroke — so the
+    // user sees what a left press will do:
     for sq in squares {
         let r = sq.rect();
+        let center_hint = matches!(hint, Some((id, Zone::Center)) if id == sq.id);
+        let edge_hint = matches!(hint, Some((id, z)) if id == sq.id && z.is_edge());
+        let fill = if center_hint {
+            hex_rgb(FILL_CENTER_HOVER)
+        } else {
+            hex_color(sq.color)
+        };
+        let (stroke, stroke_width) = if edge_hint {
+            (hex_rgb(STROKE_EDGE_HOVER), 1.6_f32)
+        } else {
+            (hex_rgb(STROKE_DEFAULT), 0.8_f32)
+        };
         svg.push_str(&format!(
-            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="3" fill="#{:02x}{:02x}{:02x}"/>"##,
+            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="3" fill="{}" stroke="{}" stroke-width="{:.1}"/>"##,
             r.min.x,
             r.min.y,
             r.width(),
             r.height(),
-            sq.color.r(),
-            sq.color.g(),
-            sq.color.b()
+            fill,
+            stroke,
+            stroke_width
         ));
     }
     svg.push_str("</svg>");
@@ -698,6 +1011,25 @@ fn view_inside(view: [f32; 4], region: [f32; 4]) -> bool {
         && view[1] >= region[1]
         && view[0] + view[2] <= region[0] + region[2]
         && view[1] + view[3] <= region[1] + region[3]
+}
+
+/// Clamp a view `[x, y, w, h]` so it lies entirely inside the placeable
+/// region `[WORLD_MIN, WORLD_MAX]²` (the `MAX_VIEW`×`MAX_VIEW` square
+/// centered on the `IMG_SIZE`×`IMG_SIZE` canvas — the region where
+/// rectangles can be placed, see [`WORLD_MIN`]/[`WORLD_MAX`]).
+///
+/// The view's top-left corner may not go above/left of the region and its
+/// bottom-right corner may not go below/right of it. Because the view size
+/// is always ≤ `MAX_VIEW` (the zoom limit) the region is always at least
+/// as large as the view, so the lower bound never exceeds the upper bound
+/// and `max().min()` cannot panic. At maximum zoom-out the view is pinned
+/// to exactly the region (panning becomes a no-op — the whole placeable
+/// region is visible); zoomed in, the view may slide inside it.
+fn clamp_view(view: [f32; 4]) -> [f32; 4] {
+    let lo = WORLD_MIN;
+    let hi_x = WORLD_MAX - view[2];
+    let hi_y = WORLD_MAX - view[3];
+    [view[0].max(lo).min(hi_x), view[1].max(lo).min(hi_y), view[2], view[3]]
 }
 
 fn main() -> eframe::Result<()> {
@@ -723,14 +1055,14 @@ mod tests {
         Square {
             id,
             center: egui::pos2(80.0, 80.0),
-            side: 20.0,
+            size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(255, 122, 89),
         }
     }
 
     #[test]
     fn empty_svg_render_has_grid_only() {
-        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, true);
+        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, true, None);
         assert!(svg.starts_with(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"1280\" viewBox=\"0.00 0.00 160.00 160.00\">"
         ));
@@ -740,13 +1072,13 @@ mod tests {
         assert!(!svg.contains("ff7a59")); // no square colors yet
         assert!(svg.ends_with("</svg>"));
         // the grid extends beyond the 160×160 canvas, following the view:
-        let svg = build_svg(&[], [200.0, 200.0, 100.0, 100.0], 640.0, true);
+        let svg = build_svg(&[], [200.0, 200.0, 100.0, 100.0], 640.0, true, None);
         assert!(svg.contains("M210.00 200.00L210.00 300.00"));
     }
 
     #[test]
     fn empty_svg_save_has_no_grid() {
-        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, false);
+        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, false, None);
         // no grid paths, no base fill — the saved file stays transparent:
         assert!(!svg.contains("<path"));
         assert!(!svg.contains("f8fafc"));
@@ -756,9 +1088,11 @@ mod tests {
     #[test]
     fn svg_contains_one_rect_per_square() {
         let squares = [sample_square(1), sample_square(2)];
-        let svg = build_svg(&squares, [10.0, 10.0, 100.0, 100.0], 640.0, false);
-        // 80-20/2 = 70, side 20, color #ff7a59:
-        assert!(svg.contains(r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59"/>"##));
+        let svg = build_svg(&squares, [10.0, 10.0, 100.0, 100.0], 640.0, false, None);
+        // 80-20/2 = 70, side 20, color #ff7a59, default outline:
+        assert!(svg.contains(
+            r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#475569" stroke-width="0.8"/>"##
+        ));
         // Custom viewBox + raster size:
         assert!(svg.contains("viewBox=\"10.00 10.00 100.00 100.00\""));
         assert!(svg.contains("width=\"640\" height=\"640\""));
@@ -770,5 +1104,244 @@ mod tests {
         assert!(view_inside([40.0, 40.0, 80.0, 80.0], [0.0, 0.0, 160.0, 160.0]));
         assert!(!view_inside([10.0, 10.0, 180.0, 180.0], [0.0, 0.0, 160.0, 160.0]));
         assert!(!view_inside([-1.0, 0.0, 100.0, 100.0], [0.0, 0.0, 160.0, 160.0]));
+    }
+
+    #[test]
+    fn hit_zone_center_edge() {
+        let rect = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(140.0, 140.0));
+        let band = egui::vec2(6.0_f32, 6.0_f32);
+        // outside the square → no zone at all:
+        assert_eq!(hit_zone(rect, egui::pos2(99.0, 120.0), band), None);
+        assert_eq!(hit_zone(rect, egui::pos2(141.0, 120.0), band), None);
+        // inside, away from the outline → center (move):
+        assert_eq!(hit_zone(rect, egui::pos2(120.0, 120.0), band), Some(Zone::Center));
+        assert_eq!(hit_zone(rect, egui::pos2(115.0, 120.0), band), Some(Zone::Center));
+        // the outline band → resize:
+        assert_eq!(hit_zone(rect, egui::pos2(101.0, 120.0), band), Some(Zone::EdgeX)); // left
+        assert_eq!(hit_zone(rect, egui::pos2(139.0, 120.0), band), Some(Zone::EdgeX)); // right
+        assert_eq!(hit_zone(rect, egui::pos2(120.0, 101.0), band), Some(Zone::EdgeY)); // top
+        assert_eq!(hit_zone(rect, egui::pos2(120.0, 139.0), band), Some(Zone::EdgeY)); // bottom
+        // the band boundary itself counts as the outline:
+        assert_eq!(hit_zone(rect, egui::pos2(106.0, 120.0), band), Some(Zone::EdgeX));
+        // corners count as the outline band:
+        assert_eq!(hit_zone(rect, egui::pos2(101.0, 101.0), band), Some(Zone::Corner));
+        assert_eq!(hit_zone(rect, egui::pos2(139.0, 139.0), band), Some(Zone::Corner));
+        // a 40×20 rectangle: the band caps per axis (6 px left/right,
+        // 5 px top/bottom) — a point within 6 px horizontally but 5+ px
+        // vertically is still the left/right outline:
+        let rrect = egui::Rect::from_min_max(egui::pos2(100.0, 110.0), egui::pos2(140.0, 130.0));
+        let rband = egui::vec2(6.0_f32, 5.0_f32);
+        assert_eq!(hit_zone(rrect, egui::pos2(120.0, 120.0), rband), Some(Zone::Center));
+        assert_eq!(hit_zone(rrect, egui::pos2(105.5, 120.0), rband), Some(Zone::EdgeX));
+        assert_eq!(hit_zone(rrect, egui::pos2(134.5, 120.0), rband), Some(Zone::EdgeX));
+        assert_eq!(hit_zone(rrect, egui::pos2(120.0, 115.0), rband), Some(Zone::EdgeY));
+        assert_eq!(hit_zone(rrect, egui::pos2(120.0, 125.0), rband), Some(Zone::EdgeY));
+        assert_eq!(hit_zone(rrect, egui::pos2(105.5, 115.0), rband), Some(Zone::Corner));
+    }
+
+    #[test]
+    fn anchor_and_dir_pick() {
+        let sq = sample_square(1); // center (80,80), 20×20 → x 70..90, y 70..90
+        // grab on the left edge → the right side stays fixed (dir −1);
+        // the grab point is on the center line vertically → the bottom
+        // side (min_y, dir +1):
+        let (anchor, dir) = anchor_and_dir(&sq, egui::pos2(72.0, 80.0));
+        assert_eq!(anchor, egui::pos2(90.0, 70.0));
+        assert_eq!(dir, egui::vec2(-1.0, 1.0));
+        // grab on the top edge → the bottom side stays fixed (dir −1):
+        let (anchor, dir) = anchor_and_dir(&sq, egui::pos2(80.0, 72.0));
+        assert_eq!(anchor, egui::pos2(70.0, 90.0));
+        assert_eq!(dir, egui::vec2(1.0, -1.0));
+        // grab on the bottom-left corner → the top-right side stays fixed:
+        let (anchor, dir) = anchor_and_dir(&sq, egui::pos2(71.0, 89.0));
+        assert_eq!(anchor, egui::pos2(90.0, 70.0));
+        assert_eq!(dir, egui::vec2(-1.0, 1.0));
+        // grab on the top-right corner → the bottom-left side stays fixed:
+        let (anchor, dir) = anchor_and_dir(&sq, egui::pos2(89.0, 71.0));
+        assert_eq!(anchor, egui::pos2(70.0, 90.0));
+        assert_eq!(dir, egui::vec2(1.0, -1.0));
+    }
+
+    #[test]
+    fn resize_square_edge_and_corner() {
+        let mut sq = sample_square(1); // center (80,80), 20×20 → x 70..90, y 70..90
+        // left edge (the right side x=90 stays fixed, dir −1), grow to x=50:
+        // the width becomes 40, the height stays 20:
+        resize_square(
+            &mut sq,
+            egui::pos2(90.0, 70.0),
+            egui::vec2(-1.0, 1.0),
+            Zone::EdgeX,
+            egui::pos2(50.0, 80.0),
+            [0.0, 0.0, 160.0, 160.0],
+        );
+        assert_eq!(sq.center, egui::pos2(70.0, 80.0));
+        assert_eq!(sq.size, egui::vec2(40.0, 20.0));
+        // shrinking is clamped to MIN_SIDE (width only — an edge drag
+        // leaves the other axis untouched):
+        resize_square(
+            &mut sq,
+            egui::pos2(90.0, 70.0),
+            egui::vec2(-1.0, 1.0),
+            Zone::EdgeX,
+            egui::pos2(88.0, 80.0),
+            [0.0, 0.0, 160.0, 160.0],
+        );
+        assert_eq!(sq.center, egui::pos2(88.0, 80.0));
+        assert_eq!(sq.size, egui::vec2(MIN_SIDE, 20.0));
+        // top edge of a fresh square (the bottom side y=90 stays fixed,
+        // dir −1), grow upward to y=40: the height becomes 50, the width
+        // stays 20 — an edge drag resizes one axis only:
+        let mut sq = sample_square(2);
+        resize_square(
+            &mut sq,
+            egui::pos2(70.0, 90.0),
+            egui::vec2(1.0, -1.0),
+            Zone::EdgeY,
+            egui::pos2(80.0, 40.0),
+            [0.0, 0.0, 160.0, 160.0],
+        );
+        assert_eq!(sq.center, egui::pos2(80.0, 65.0));
+        assert_eq!(sq.size, egui::vec2(20.0, 50.0));
+        // a corner grab resizes both axes independently (a square becomes
+        // a rectangle): anchor at the bottom-right corner (90,90),
+        // dir (−1,−1), grab to (60,50):
+        let mut sq = sample_square(3);
+        resize_square(
+            &mut sq,
+            egui::pos2(90.0, 90.0),
+            egui::vec2(-1.0, -1.0),
+            Zone::Corner,
+            egui::pos2(60.0, 50.0),
+            [0.0, 0.0, 160.0, 160.0],
+        );
+        assert_eq!(sq.center, egui::pos2(75.0, 70.0));
+        assert_eq!(sq.size, egui::vec2(30.0, 40.0));
+        // the view edge limits the growth (view = the 160×160 canvas
+        // here; bottom edge y=110, dir +1):
+        let mut sq = Square {
+            id: 4,
+            center: egui::pos2(80.0, 100.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        };
+        resize_square(
+            &mut sq,
+            egui::pos2(70.0, 110.0),
+            egui::vec2(1.0, 1.0),
+            Zone::EdgeY,
+            egui::pos2(80.0, 300.0),
+            [0.0, 0.0, 160.0, 160.0],
+        );
+        assert_eq!(sq.center, egui::pos2(80.0, 135.0));
+        assert_eq!(sq.size, egui::vec2(20.0, 50.0));
+        // extending away from the canvas is limited by the anchor itself
+        // (left edge x=80, anchor at x=100, dir −1):
+        let mut sq = Square {
+            id: 5,
+            center: egui::pos2(90.0, 80.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        };
+        resize_square(
+            &mut sq,
+            egui::pos2(100.0, 70.0),
+            egui::vec2(-1.0, 1.0),
+            Zone::EdgeX,
+            egui::pos2(20.0, 80.0),
+            [0.0, 0.0, 160.0, 160.0],
+        );
+        assert_eq!(sq.center, egui::pos2(60.0, 80.0));
+        assert_eq!(sq.size, egui::vec2(80.0, 20.0));
+        // zoomed-out view (640×640): the limit follows the view, not the
+        // 160×160 canvas. Square at (300,300), 20×20 → x 290..310;
+        // right-edge grab → anchor at the left side (290), dir +1, grab
+        // to x = 500 → width 210 (the old canvas limit would have been
+        // 160 − 290 < 0 and broken this):
+        let mut sq = Square {
+            id: 6,
+            center: egui::pos2(300.0, 300.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        };
+        resize_square(
+            &mut sq,
+            egui::pos2(290.0, 290.0),
+            egui::vec2(1.0, 1.0),
+            Zone::EdgeX,
+            egui::pos2(500.0, 300.0),
+            [0.0, 0.0, 640.0, 640.0],
+        );
+        assert_eq!(sq.center, egui::pos2(395.0, 300.0));
+        assert_eq!(sq.size, egui::vec2(210.0, 20.0));
+        // and the growth is capped at the opposite view edge (grab to
+        // x = 700 → width capped at 640 − 290 = 350, flush with the
+        // edge):
+        resize_square(
+            &mut sq,
+            egui::pos2(290.0, 290.0),
+            egui::vec2(1.0, 1.0),
+            Zone::EdgeX,
+            egui::pos2(700.0, 300.0),
+            [0.0, 0.0, 640.0, 640.0],
+        );
+        assert_eq!(sq.center, egui::pos2(465.0, 300.0));
+        assert_eq!(sq.size, egui::vec2(350.0, 20.0));
+    }
+
+    #[test]
+    fn svg_hint_changes_fill_and_stroke() {
+        let squares = [sample_square(1), sample_square(2)];
+        let view = [0.0, 0.0, 160.0, 160.0];
+        let base = r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#475569" stroke-width="0.8"/>"##;
+        // no hint → the square's own color + the subtle default outline:
+        let svg = build_svg(&squares, view, 640.0, false, None);
+        assert!(svg.contains(base));
+        // a hint on the *other* square leaves this one untouched:
+        let svg = build_svg(&squares, view, 640.0, false, Some((2, Zone::Center)));
+        assert!(svg.contains(base));
+        // center hover → the fill changes to the hover color, outline stays:
+        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::Center)));
+        assert!(svg.contains(
+            r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#475569" stroke-width="0.8"/>"##
+        ));
+        // edge hover → the outline gets darker + wider, fill stays:
+        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::EdgeX)));
+        assert!(svg.contains(
+            r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#0f172a" stroke-width="1.6"/>"##
+        ));
+        // a corner hover also counts as the outline:
+        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::Corner)));
+        assert!(svg.contains(
+            r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#0f172a" stroke-width="1.6"/>"##
+        ));
+    }
+
+    #[test]
+    fn pan_and_zoom_are_limited_to_the_placeable_region() {
+        // The placeable region is [WORLD_MIN, WORLD_MAX]² = [-240, 400]² —
+        // a 640×640 square centered on the 160×160 canvas:
+        assert_eq!(WORLD_MIN, -240.0_f32);
+        assert_eq!(WORLD_MAX, 400.0_f32);
+        // Compile-time invariants: the region contains the canvas (where
+        // new squares are added), the view limits are ordered, and at
+        // maximum zoom-out the view is exactly the region:
+        const {
+            assert!(WORLD_MIN < 0.0);
+            assert!(WORLD_MAX > IMG_SIZE);
+            assert!(MIN_VIEW < MAX_VIEW);
+            assert!(MAX_VIEW == WORLD_MAX - WORLD_MIN);
+        }
+        // At maximum zoom-out the view is pinned to exactly the region
+        // (panning is a no-op — the whole placeable region is visible):
+        assert_eq!(clamp_view([-300.0, -300.0, 640.0, 640.0]), [-240.0, -240.0, 640.0, 640.0]);
+        assert_eq!(clamp_view([100.0, 500.0, 640.0, 640.0]), [-240.0, -240.0, 640.0, 640.0]);
+        // A zoomed-in view may slide inside the region, but never outside it
+        // (top-left ≥ region min, bottom-right ≤ region max):
+        assert_eq!(clamp_view([-300.0, 390.0, 20.0, 20.0]), [-240.0, 380.0, 20.0, 20.0]);
+        assert_eq!(clamp_view([399.0, -250.0, 20.0, 20.0]), [380.0, -240.0, 20.0, 20.0]);
+        // A view already inside the region (e.g. the reset view) is
+        // unchanged:
+        assert_eq!(clamp_view([0.0, 0.0, 160.0, 160.0]), [0.0, 0.0, 160.0, 160.0]);
     }
 }
