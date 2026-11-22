@@ -95,6 +95,19 @@ const FILL_CENTER_HOVER: (u8, u8, u8) = (37, 99, 235); // #2563eb
 const RX: f32 = 3.0_f32;
 /// Default outline width of a square (SVG units).
 const STROKE_WIDTH: f32 = 0.8_f32;
+/// Grab zone (px) along each edge of the window: a left-drag starting in
+/// these bands resizes the window natively in that direction (see
+/// `resize_band`).
+const RESIZE_EDGE_PX: f32 = 8.0_f32;
+/// Grab zone (px, square) at each corner of the window; wins over the
+/// edge bands in the overlap.
+const RESIZE_CORNER_PX: f32 = 16.0_f32;
+/// Minimum window size, enforced by the window manager during the native
+/// edge-resize (`with_min_inner_size` in `main`): the button row still fits
+/// with its 8 px minimum gap (2×10 margin + 3×64 + 28 + 3×8), and the
+/// image keeps a usable 104 px (48 top row + 104 image + 8 bottom margin).
+const WIN_MIN_WIDTH: f32 = 264.0_f32;
+const WIN_MIN_HEIGHT: f32 = 160.0_f32;
 
 // Texture raster strategy. Raster pass cost (resvg, measured 2026-11-21
 // on this machine, 0–25 squares): dev profile 340² ≈ 21 ms, 680² ≈ 46 ms;
@@ -115,16 +128,27 @@ const STROKE_WIDTH: f32 = 0.8_f32;
 
 struct App {
     /// Current visible viewBox of the SVG: (x, y, width, height) in SVG
-    /// units. Right-dragging over the image pans it, the scroll wheel zooms
-    /// it, and a double-click resets it to the original `0 0 160 160`.
+    /// units. The view always keeps the image area's aspect ratio
+    /// (uniform scale, no distortion — see `fit_view_aspect`); a window
+    /// resize keeps the zoom level (SVG units per pixel) constant — the
+    /// view scales with the image size instead.
+    /// Right-dragging over the image pans it, the scroll wheel zooms it,
+    /// and a double-click resets it to the view showing the whole 160×160
+    /// canvas at the image's aspect (`reset_view`; exactly `0 0 160 160`
+    /// for a square image).
     view: [f32; 4],
     /// Region of the SVG (x, y, w, h) that the current texture covers —
     /// always exactly the view at the moment of the last rasterization.
     rendered: [f32; 4],
-    /// Raster pixel size of the current texture: always 2× the image side
-    /// (same appearance at rest and while dragging/panning); 0 until the
-    /// first successful render.
-    tex_size: f32,
+    /// Raster pixel size of the current texture (width, height): always
+    /// 2× the image size (same appearance at rest and while
+    /// dragging/panning); (0, 0) until the first successful render.
+    tex_size: egui::Vec2,
+    /// Image-area size (px) of the previous frame (`image_rect`): the
+    /// caller of `fit_view_aspect` compares it with the current size so a
+    /// window resize keeps the zoom level (SVG units per pixel)
+    /// constant; `(0, 0)` before the first frame.
+    img_size: egui::Vec2,
     /// Rasterized SVG (a window into the artwork around `rendered`). Owned so
     /// the GPU texture outlives the frame; rebuilt when the view leaves
     /// `rendered`, the zoom changes, a square is added/moved/resized, or
@@ -189,7 +213,8 @@ impl App {
         Self {
             view: [0.0, 0.0, IMG_SIZE, IMG_SIZE],
             rendered: [0.0, 0.0, 0.0, 0.0],
-            tex_size: 0.0,
+            tex_size: egui::vec2(0.0_f32, 0.0_f32),
+            img_size: egui::vec2(0.0_f32, 0.0_f32),
             svg_texture: None,
             svg_error: None,
             content_dirty: false,
@@ -328,11 +353,46 @@ impl eframe::App for App {
             // top button row, so it does not overlap the buttons).
             self.show_svg(ui);
 
+            // Window resize bands (see `resize_dir_at`): 8 px along each
+            // edge, 16 px at each corner — a left-drag starting in a band
+            // resizes the window natively in that direction. Registered
+            // after the window-drag claim and the image (so both win in
+            // their own rects) and before the buttons (so they win in the
+            // 6×6 px slivers where the corner bands touch Save/Close);
+            // corners last, so they win over the edge bands.
+            let (x0, y0) = (panel.min.x, panel.min.y);
+            let (x1, y1) = (panel.max.x, panel.max.y);
+            let e = RESIZE_EDGE_PX;
+            let c = RESIZE_CORNER_PX;
+            let band = |x: f32, y: f32, w: f32, h: f32| {
+                egui::Rect::from_min_max(egui::pos2(x, y), egui::pos2(x + w, y + h))
+            };
+            // Each band's direction is resolved through `resize_dir_at` —
+            // the same mapping the tests exercise — so the runtime and the
+            // tests share one source of truth for band geometry.
+            for (id, rect) in [
+                ("resize_west", band(x0, y0, e, y1 - y0)),
+                ("resize_east", band(x1 - e, y0, e, y1 - y0)),
+                ("resize_north", band(x0, y0, x1 - x0, e)),
+                ("resize_south", band(x0, y1 - e, x1 - x0, e)),
+                ("resize_north_west", band(x0, y0, c, c)),
+                ("resize_north_east", band(x1 - c, y0, c, c)),
+                ("resize_south_west", band(x0, y1 - c, c, c)),
+                ("resize_south_east", band(x1 - c, y1 - c, c, c)),
+            ] {
+                if let Some(dir) = resize_dir_at(panel, rect.center()) {
+                    resize_band(ui, id, rect, dir);
+                }
+            }
+
+            // Top row (40 px gaps at the default 360 px width, shrinking to
+            // 8 px at the minimum width): Save, Load, Add, Close — all
+            // y 10–38 (see `button_row`).
+            let (save_rect, load_rect, add_rect, close_rect) = button_row(panel.width());
+
             // "Add" button (top row, between Load and Close, same style as
             // them): adds a square to the SVG image with a random position,
-            // size, and color. Top row (40 px gaps): Save 10–74, Load
-            // 114–178, Add 218–282, Close 322–350 (all y 10–38).
-            let add_rect = egui::Rect::from_min_max(egui::pos2(218.0, 10.0), egui::pos2(282.0, 38.0));
+            // size, and color.
             let add = round_button(ui, "add_button", add_rect, |p, c, fg| {
                 p.text(
                     c,
@@ -350,7 +410,6 @@ impl eframe::App for App {
             // "Save" button (top left, mirrors the close button): saves the
             // current image (all squares, no grid, current viewBox) via a
             // native save dialog (rfd).
-            let save_rect = egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(74.0, 38.0));
             let save = round_button(ui, "save_button", save_rect, |p, c, fg| {
                 p.text(
                     c,
@@ -370,7 +429,6 @@ impl eframe::App for App {
             // extracts the JSON reconstruction metadata from the chosen
             // SVG, and replaces the current image with it (the current
             // squares are discarded, the saved viewBox is restored).
-            let load_rect = egui::Rect::from_min_max(egui::pos2(114.0, 10.0), egui::pos2(178.0, 38.0));
             let load = round_button(ui, "load_button", load_rect, |p, c, fg| {
                 p.text(
                     c,
@@ -391,10 +449,6 @@ impl eframe::App for App {
             // font metrics. The rect is pinned to the panel's full `max_rect`
             // (a `with_layout` child ui starts at the parent's *current* layout
             // cursor and would be pushed down by earlier widgets).
-            let close_rect = egui::Rect::from_min_max(
-                egui::pos2(panel.max.x - 38.0, panel.min.y + 10.0),
-                egui::pos2(panel.max.x - 10.0, panel.min.y + 38.0),
-            );
             let close = round_button(ui, "close_button", close_rect, |p, c, fg| {
                 let half = 6.0; // half the × size
                 let stroke = egui::Stroke::new(2.0_f32, fg);
@@ -414,6 +468,164 @@ impl eframe::App for App {
             close.on_hover_text("Close");
         });
     }
+}
+
+/// Top-row button layout for a window of the given width (panel-relative
+/// x, all y 10–38): three 64 px text buttons (Save, Load, Add) plus the
+/// 28 px Close button, 10 px outer margins, equal gaps — the gap is
+/// computed from the width and shrinks to 8 px at the minimum window
+/// width (`WIN_MIN_WIDTH`). At the default 360 px width this reproduces
+/// the legacy layout exactly: Save 10–74, Load 114–178, Add 218–282,
+/// Close 322–350.
+fn button_row(width: f32) -> (egui::Rect, egui::Rect, egui::Rect, egui::Rect) {
+    const BTN: f32 = 64.0_f32;
+    const CLOSE: f32 = 28.0_f32;
+    const MARGIN: f32 = 10.0_f32;
+    const MIN_GAP: f32 = 8.0_f32;
+    let gap = ((width - 2.0_f32 * MARGIN - (3.0_f32 * BTN + CLOSE)) / 3.0_f32).max(MIN_GAP);
+    let rect = |x: f32, w: f32| {
+        egui::Rect::from_min_max(egui::pos2(x, 10.0_f32), egui::pos2(x + w, 38.0_f32))
+    };
+    let x_save = MARGIN;
+    let x_load = x_save + BTN + gap;
+    let x_add = x_load + BTN + gap;
+    let x_close = width - MARGIN - CLOSE;
+    (
+        rect(x_save, BTN),
+        rect(x_load, BTN),
+        rect(x_add, BTN),
+        rect(x_close, CLOSE),
+    )
+}
+
+/// On-screen rect (px) of the SVG image for a window of the given size:
+/// 10 px margin on the left and right, below the 48 px button row, and
+/// 8 px above the bottom border — `(10, 48)` to `(width − 10, height − 8)`,
+/// with each dimension floored at 10 px. The image is therefore
+/// *rectangular* — it follows the window's shape (no more square). At
+/// the default 360×396 window it is 340×340 (bottom edge y 388, all four
+/// corners inside the rounded window).
+fn image_rect(width: f32, height: f32) -> egui::Rect {
+    let w = (width - 20.0_f32).max(10.0_f32);
+    let h = (height - 56.0_f32).max(10.0_f32);
+    egui::Rect::from_min_max(
+        egui::pos2(10.0_f32, 48.0_f32),
+        egui::pos2(10.0_f32 + w, 48.0_f32 + h),
+    )
+}
+
+/// `x` clamped to `[lo, hi]` without the panic `clamp` causes when the
+/// bounds cross — which the per-aspect zoom limits (`view_width_limits`)
+/// can do for extreme image aspects (wider than 32:1 or taller, where no
+/// width satisfies both dimensions' limits at once). Then the result is
+/// the closer bound (`x` itself when exactly halfway).
+fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if lo <= hi {
+        x.clamp(lo, hi)
+    } else {
+        let d_lo = (x - lo).abs();
+        let d_hi = (x - hi).abs();
+        if d_lo < d_hi {
+            lo
+        } else if d_hi < d_lo {
+            hi
+        } else {
+            x
+        }
+    }
+}
+
+/// Width limits of the view for an image aspect `a = img_h / img_w`.
+///
+/// The view always keeps the image's aspect ratio (uniform scale, no
+/// distortion — see `fit_view_aspect`), so the zoom limits
+/// `[MIN_VIEW, MAX_VIEW]` apply to *both* dimensions: with `w = view_w`
+/// and `h = view_w · a`, we need `w ≥ MIN_VIEW` and `w·a ≥ MIN_VIEW`
+/// (→ `w ≥ MIN_VIEW / a`) and `w ≤ MAX_VIEW` and `w·a ≤ MAX_VIEW`
+/// (→ `w ≤ MAX_VIEW / a`). For `a = 1` this is exactly
+/// `[MIN_VIEW, MAX_VIEW]` (the legacy behavior).
+fn view_width_limits(a: f32) -> (f32, f32) {
+    (MIN_VIEW.max(MIN_VIEW / a), MAX_VIEW.min(MAX_VIEW / a))
+}
+
+/// Enforce the aspect invariant: the view keeps the image area's aspect
+/// ratio `a = img_h / img_w`, so the scale is uniform (a square in SVG
+/// space renders as a square on screen — no distortion).
+///
+/// A window resize keeps the **zoom level** (SVG units per pixel)
+/// constant: the view width scales with the relative change of the image
+/// width, `w' = w · (W'/W)`, and the height follows the aspect,
+/// `h' = w'·a` — since the old view was fitted to the old image aspect,
+/// that also equals `h·(H'/H)`, so both axes keep the same scale. The
+/// view's center is preserved. With `old_img == new_img` (no resize —
+/// e.g. a freshly loaded view being aspect-corrected) the ratio is 1, so
+/// this is a pure aspect fit with the zoom level unchanged, and it is a
+/// no-op on an already-fitted view — safe to run every frame (the
+/// caller's tolerance guards against floating-point noise). `old_img` is
+/// the previous frame's image size (`App::img_size`); a degenerate
+/// `old_img` (first frame) also means ratio 1. The width is clamped to
+/// the per-aspect zoom limits (see [`view_width_limits`]) so both
+/// dimensions stay inside `[MIN_VIEW, MAX_VIEW]`, and the view is
+/// clamped into the placeable region (see [`clamp_view`]).
+fn fit_view_aspect(view: [f32; 4], a: f32, old_img: egui::Vec2, new_img: egui::Vec2) -> [f32; 4] {
+    let (min_w, max_w) = view_width_limits(a);
+    let ratio = if old_img.x > 0.0_f32 { new_img.x / old_img.x } else { 1.0_f32 };
+    let w = clampf(view[2] * ratio, min_w, max_w);
+    let h = w * a;
+    let cx = view[0] + view[2] / 2.0_f32;
+    let cy = view[1] + view[3] / 2.0_f32;
+    clamp_view([cx - w / 2.0_f32, cy - h / 2.0_f32, w, h])
+}
+
+/// The reset view (double-click) for an image aspect `a = img_h / img_w`:
+/// the whole 160×160 canvas, centered on (80, 80), as large as the zoom
+/// limits allow — `w = min(max(160, 160/a), max_w)`, `h = w·a`, clamped
+/// into the placeable region. For `a = 1` this is exactly the legacy
+/// `0 0 160 160`; a wider image shows the canvas with horizontal margin,
+/// a taller one with vertical margin.
+fn reset_view(a: f32) -> [f32; 4] {
+    let (_min_w, max_w) = view_width_limits(a);
+    let w = IMG_SIZE.max(IMG_SIZE / a).min(max_w);
+    let h = w * a;
+    let center = IMG_SIZE / 2.0_f32;
+    clamp_view([center - w / 2.0_f32, center - h / 2.0_f32, w, h])
+}
+
+/// The window-edge/corner resize direction (if any) a point inside the
+/// panel belongs to: 16 px squares at the four corners win over the 8 px
+/// edge bands (see `RESIZE_EDGE_PX` / `RESIZE_CORNER_PX`); `None` in the
+/// interior content area.
+fn resize_dir_at(panel: egui::Rect, pos: egui::Pos2) -> Option<egui::ResizeDirection> {
+    let dx0 = pos.x - panel.min.x;
+    let dy0 = pos.y - panel.min.y;
+    let dx1 = panel.max.x - pos.x;
+    let dy1 = panel.max.y - pos.y;
+    // Corners (16 px) win over the edge bands (8 px):
+    if dx0 <= RESIZE_CORNER_PX && dy0 <= RESIZE_CORNER_PX {
+        return Some(egui::ResizeDirection::NorthWest);
+    }
+    if dx1 <= RESIZE_CORNER_PX && dy0 <= RESIZE_CORNER_PX {
+        return Some(egui::ResizeDirection::NorthEast);
+    }
+    if dx0 <= RESIZE_CORNER_PX && dy1 <= RESIZE_CORNER_PX {
+        return Some(egui::ResizeDirection::SouthWest);
+    }
+    if dx1 <= RESIZE_CORNER_PX && dy1 <= RESIZE_CORNER_PX {
+        return Some(egui::ResizeDirection::SouthEast);
+    }
+    if dy0 <= RESIZE_EDGE_PX {
+        return Some(egui::ResizeDirection::North);
+    }
+    if dy1 <= RESIZE_EDGE_PX {
+        return Some(egui::ResizeDirection::South);
+    }
+    if dx0 <= RESIZE_EDGE_PX {
+        return Some(egui::ResizeDirection::West);
+    }
+    if dx1 <= RESIZE_EDGE_PX {
+        return Some(egui::ResizeDirection::East);
+    }
+    None
 }
 
 /// Draw a round button (the style shared by Add / Save / Close) and return
@@ -450,6 +662,33 @@ fn round_button(
     response
 }
 
+/// Register one window-edge/corner resize band (see `resize_dir_at`):
+/// hovering it shows the matching resize cursor, and a left-drag starting
+/// in it starts a *native* interactive window resize in that direction
+/// (`BeginResize` → X11 `_NET_WM_MOVERESIZE` / Wayland
+/// `xdg_toplevel.resize` — the same WM mechanism as the whole-window
+/// `StartDrag`). Must be registered after the window-drag claim and the
+/// image (so both win in their own rects) and before the buttons (which
+/// then win in the 6×6 px slivers where the corner bands touch Save/Close).
+fn resize_band(ui: &mut egui::Ui, id: &str, rect: egui::Rect, dir: egui::ResizeDirection) {
+    let response = ui.interact(rect, egui::Id::new(id), egui::Sense::drag());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(match dir {
+            egui::ResizeDirection::North => egui::CursorIcon::ResizeNorth,
+            egui::ResizeDirection::South => egui::CursorIcon::ResizeSouth,
+            egui::ResizeDirection::East => egui::CursorIcon::ResizeEast,
+            egui::ResizeDirection::West => egui::CursorIcon::ResizeWest,
+            egui::ResizeDirection::NorthEast => egui::CursorIcon::ResizeNorthEast,
+            egui::ResizeDirection::NorthWest => egui::CursorIcon::ResizeNorthWest,
+            egui::ResizeDirection::SouthEast => egui::CursorIcon::ResizeSouthEast,
+            egui::ResizeDirection::SouthWest => egui::CursorIcon::ResizeSouthWest,
+        });
+    }
+    if response.drag_started() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+    }
+}
+
 impl App {
     /// Show the dynamically generated SVG image, below the top button row
     /// (Save / Load / Add / Close):
@@ -464,13 +703,16 @@ impl App {
     ///   limited to the placeable region — the `MAX_VIEW`×`MAX_VIEW` square
     ///   centered on the canvas (`[WORLD_MIN, WORLD_MAX]²`); zoomed out to
     ///   `MAX_VIEW` the whole region is visible and panning is a no-op
-    /// - **scroll wheel** over the image zooms (cursor-anchored, width and
-    ///   height clamped to `MIN_VIEW`..=`MAX_VIEW` SVG units, view kept
-    ///   inside the placeable region)
-    /// - **double-click** resets the view to the original `0 0 160 160`
+    /// - **scroll wheel** over the image zooms (cursor-anchored; the zoom
+    ///   limits are applied per image aspect — `view_width_limits` — so
+    ///   width *and* height stay inside `MIN_VIEW`..=`MAX_VIEW` SVG
+    ///   units, view kept inside the placeable region)
+    /// - **double-click** resets the view to the whole 160×160 canvas at
+    ///   the image's aspect (`reset_view`; exactly `0 0 160 160` for a
+    ///   square image)
     ///
     /// Rendering: the texture always covers exactly the current view and
-    /// is rasterized at 2× the image side (a 2× supersample, one ~1.5 ms
+    /// is rasterized at 2× the image size (a 2× supersample, one ~1.5 ms
     /// resvg pass in release; ~46 ms in the unoptimized dev profile — run
     /// `cargo run --release` for smooth drags) in every state — at rest
     /// and while a square is being
@@ -480,22 +722,35 @@ impl App {
     /// the hover highlight changed (`content_dirty`), or the window size
     /// changes.
     fn show_svg(&mut self, ui: &mut egui::Ui) {
-        // The top button row (Save / Load / Add / Close) spans y 10–38, so the
-        // image starts 10 px below it (y 48) and never overlaps the buttons.
-        // At the fixed 360×396 window the 340 px image then ends at y 388,
-        // 8 px above the bottom border, with all four corners inside the
-        // window's rounded corners.
+        // The top button row (Save / Load / Add / Close) spans y 10–38, so
+        // the image starts 10 px below it (y 48) and never overlaps the
+        // buttons. The image is rectangular and follows the window's
+        // shape (`image_rect`): at the default 360×396 window it is
+        // 340×340 and ends at y 388, 8 px above the bottom border, all
+        // four corners inside the rounded window.
+        let img = image_rect(ui.max_rect().width(), ui.max_rect().height());
+        let aspect = img.height() / img.width(); // invariant: = view_h / view_w
+
+        // Aspect invariant (uniform scale, no distortion): the view keeps
+        // the image area's aspect ratio. Re-fit when the window's shape
+        // changed (or a loaded view has a foreign aspect); the 0.1 %
+        // tolerance keeps this a no-op on ordinary frames (a resize keeps
+        // the zoom level — SVG units per pixel — constant; the view
+        // scales with the image size, `self.img_size` being the previous
+        // frame's size).
+        if (self.view[3] / self.view[2] - aspect).abs() > aspect * 1.0e-3_f32 {
+            self.view = fit_view_aspect(self.view, aspect, self.img_size, img.size());
+        }
+        self.img_size = img.size();
+
         ui.add_space(48.0_f32);
-        // The SVG should reach the window border with a 10 px gap on each
-        // side, so its on-screen side is the panel width minus 20 px.
-        let side = (ui.max_rect().width() - 20.0_f32).max(10.0_f32);
         // The texture covers exactly the current view and is always
-        // rasterized at 2× the image side (a 2× supersample, one ~1.5 ms
-        // pass in release) — the same in every state, so the image looks
-        // identical
-        // while dragging or panning as at rest (a 1× raster during motion
-        // made the thin grid lines render ~2× fainter and shimmer).
-        let raster = side * 2.0_f32;
+        // rasterized at 2× the image size (both dimensions) (a 2×
+        // supersample, one ~1.5 ms pass in release) — the same in every
+        // state, so the image looks identical while dragging or panning
+        // as at rest (a 1× raster during motion made the thin grid lines
+        // render ~2× fainter and shimmer).
+        let raster = egui::vec2(img.width() * 2.0_f32, img.height() * 2.0_f32);
         let region = self.view;
 
         // Re-rasterize only when the view changed (pan/zoom/reset) since the
@@ -504,13 +759,14 @@ impl App {
         // / after an error.
         let needs_render = self.svg_texture.is_none()
             || !view_inside(self.view, self.rendered)
-            || (self.tex_size - raster).abs() > 0.5_f32
+            || (self.tex_size.x - raster.x).abs() > 0.5_f32
+            || (self.tex_size.y - raster.y).abs() > 0.5_f32
             || self.content_dirty;
         if needs_render {
             // Free the old GPU texture before uploading the new one.
             self.svg_texture = None;
             let svg = build_svg(&self.squares, region, raster, true, self.hint, false); // grid + hover hint on-screen, no metadata
-            let size_hint = egui::SizeHint::Size(raster as u32, raster as u32);
+            let size_hint = egui::SizeHint::Size(raster.x as u32, raster.y as u32);
             match egui_extras::image::load_svg_bytes_with_size(svg.as_bytes(), Some(size_hint)) {
                 Ok(image) => {
                     let handle = ui
@@ -540,12 +796,12 @@ impl App {
                     let v1 = (self.view[1] + self.view[3] - self.rendered[1]) / self.rendered[3];
                     let uv_rect = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
 
-                    // Show the texture at the full window width minus 10 px on
-                    // each side (square, since the view stays square), cropped
-                    // to the current view.
+                    // Show the texture at the image size (rectangular,
+                    // following the window's shape — see `image_rect`),
+                    // cropped to the current view.
                     let img_response = ui.add(
                         egui::Image::new(texture)
-                            .fit_to_exact_size(egui::vec2(side, side))
+                            .fit_to_exact_size(img.size())
                             .uv(uv_rect),
                     );
                     let img_rect = img_response.rect;
@@ -580,8 +836,12 @@ impl App {
                                 self.view[0] + (anchor.x - img_rect.min.x) / scale_x,
                                 self.view[1] + (anchor.y - img_rect.min.y) / scale_y,
                             );
-                            let new_w = (self.view[2] * zoom).clamp(MIN_VIEW, MAX_VIEW);
-                            let new_h = (self.view[3] * zoom).clamp(MIN_VIEW, MAX_VIEW);
+                            // The zoom limits are per image aspect, so that
+                            // *both* view dimensions stay inside
+                            // MIN_VIEW..=MAX_VIEW (see `view_width_limits`):
+                            let (min_w, max_w) = view_width_limits(aspect);
+                            let new_w = clampf(self.view[2] * zoom, min_w, max_w);
+                            let new_h = new_w * aspect;
                             self.view[0] =
                                 anchor_view.x - (anchor.x - img_rect.min.x) * (new_w / img_rect.width());
                             self.view[1] =
@@ -596,9 +856,10 @@ impl App {
                         }
                     }
 
-                    // Reset: double-click restores the original view.
+                    // Reset: double-click shows the whole canvas at the
+                    // image's aspect (see `reset_view`).
                     if canvas.double_clicked() {
-                        self.view = [0.0, 0.0, IMG_SIZE, IMG_SIZE];
+                        self.view = reset_view(aspect);
                     }
 
                     // Squares: left-drag on the center moves them, on the
@@ -820,15 +1081,16 @@ impl App {
     fn save_svg(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
 
-        // Same side as the on-screen image (window width − 20 px), rasterized
-        // at 2× — the same convention as the displayed image.
-        let side = (ctx.screen_rect().width() - 20.0_f32).max(10.0_f32);
-        let pixel_size = (side * 2.0_f32) as u32;
+        // Same image rect as the on-screen image (see `image_rect`),
+        // rasterized at 2× — the same convention as the displayed image.
+        let screen = ctx.screen_rect();
+        let img = image_rect(screen.width(), screen.height());
+        let pixel_size = egui::vec2(img.width() * 2.0_f32, img.height() * 2.0_f32);
         // No grid and no hover hint in the saved file — both are screen
         // aids — but with the reconstruction metadata (`with_metadata`):
         // the position/size/style of every rectangle, as JSON in a
         // `<metadata>` element (see [`svg_metadata`]).
-        let svg = build_svg(&self.squares, self.view, pixel_size as f32, false, None, true);
+        let svg = build_svg(&self.squares, self.view, pixel_size, false, None, true);
 
         // Native "Save as" dialog (blocks until the user picks a path or
         // cancels; `None` = cancelled → nothing to do).
@@ -1101,7 +1363,7 @@ fn svg_metadata(squares: &[Square], view: [f32; 4]) -> String {
 fn build_svg(
     squares: &[Square],
     view: [f32; 4],
-    pixel_size: f32,
+    pixel_size: egui::Vec2,
     with_grid: bool,
     hint: Option<(u32, Zone)>,
     with_metadata: bool,
@@ -1109,7 +1371,7 @@ fn build_svg(
     let mut svg = String::with_capacity(1024 + 112 * squares.len());
     svg.push_str(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.0}" height="{:.0}" viewBox="{:.2} {:.2} {:.2} {:.2}">"#,
-        pixel_size, pixel_size, view[0], view[1], view[2], view[3]
+        pixel_size.x, pixel_size.y, view[0], view[1], view[2], view[3]
     ));
     if with_metadata {
         // Reconstruction metadata (saved file only, never on-screen): the
@@ -1293,7 +1555,8 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false) // borderless window (no title bar)
             .with_transparent(true) // transparent pixels for the rounded corners
-            .with_inner_size([360.0, 396.0]),
+            .with_inner_size([360.0, 396.0])
+            .with_min_inner_size([WIN_MIN_WIDTH, WIN_MIN_HEIGHT]), // WM-enforced lower bound during the edge-resize
         ..Default::default()
     };
     eframe::run_native(
@@ -1318,7 +1581,7 @@ mod tests {
 
     #[test]
     fn empty_svg_render_has_grid_only() {
-        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, true, None, false);
+        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], egui::vec2(1280.0, 1280.0), true, None, false);
         assert!(svg.starts_with(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"1280\" viewBox=\"0.00 0.00 160.00 160.00\">"
         ));
@@ -1328,13 +1591,13 @@ mod tests {
         assert!(!svg.contains("ff7a59")); // no square colors yet
         assert!(svg.ends_with("</svg>"));
         // the grid extends beyond the 160×160 canvas, following the view:
-        let svg = build_svg(&[], [200.0, 200.0, 100.0, 100.0], 640.0, true, None, false);
+        let svg = build_svg(&[], [200.0, 200.0, 100.0, 100.0], egui::vec2(640.0, 640.0), true, None, false);
         assert!(svg.contains("M210.00 200.00L210.00 300.00"));
     }
 
     #[test]
     fn empty_svg_save_has_no_grid() {
-        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], 1280.0, false, None, false);
+        let svg = build_svg(&[], [0.0, 0.0, 160.0, 160.0], egui::vec2(1280.0, 1280.0), false, None, false);
         // no grid paths, no base fill — the saved file stays transparent:
         assert!(!svg.contains("<path"));
         assert!(!svg.contains("f8fafc"));
@@ -1344,7 +1607,7 @@ mod tests {
     #[test]
     fn svg_contains_one_rect_per_square() {
         let squares = [sample_square(1), sample_square(2)];
-        let svg = build_svg(&squares, [10.0, 10.0, 100.0, 100.0], 640.0, false, None, false);
+        let svg = build_svg(&squares, [10.0, 10.0, 100.0, 100.0], egui::vec2(640.0, 640.0), false, None, false);
         // 80-20/2 = 70, side 20, color #ff7a59, default outline:
         assert!(svg.contains(
             r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#475569" stroke-width="0.8"/>"##
@@ -1551,23 +1814,23 @@ mod tests {
         let view = [0.0, 0.0, 160.0, 160.0];
         let base = r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#475569" stroke-width="0.8"/>"##;
         // no hint → the square's own color + the subtle default outline:
-        let svg = build_svg(&squares, view, 640.0, false, None, false);
+        let svg = build_svg(&squares, view, egui::vec2(640.0, 640.0), false, None, false);
         assert!(svg.contains(base));
         // a hint on the *other* square leaves this one untouched:
-        let svg = build_svg(&squares, view, 640.0, false, Some((2, Zone::Center)), false);
+        let svg = build_svg(&squares, view, egui::vec2(640.0, 640.0), false, Some((2, Zone::Center)), false);
         assert!(svg.contains(base));
         // center hover → the fill changes to the hover color, outline stays:
-        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::Center)), false);
+        let svg = build_svg(&squares, view, egui::vec2(640.0, 640.0), false, Some((1, Zone::Center)), false);
         assert!(svg.contains(
             r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#475569" stroke-width="0.8"/>"##
         ));
         // edge hover → the outline gets darker + wider, fill stays:
-        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::EdgeX)), false);
+        let svg = build_svg(&squares, view, egui::vec2(640.0, 640.0), false, Some((1, Zone::EdgeX)), false);
         assert!(svg.contains(
             r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#0f172a" stroke-width="1.6"/>"##
         ));
         // a corner hover also counts as the outline:
-        let svg = build_svg(&squares, view, 640.0, false, Some((1, Zone::Corner)), false);
+        let svg = build_svg(&squares, view, egui::vec2(640.0, 640.0), false, Some((1, Zone::Corner)), false);
         assert!(svg.contains(
             r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#0f172a" stroke-width="1.6"/>"##
         ));
@@ -1585,7 +1848,7 @@ mod tests {
             }, // rect (10, 45, 40, 10)
         ];
         let view = [0.0, 0.0, 160.0, 160.0];
-        let saved = build_svg(&squares, view, 640.0, false, None, true);
+        let saved = build_svg(&squares, view, egui::vec2(640.0, 640.0), false, None, true);
         // the metadata sits right after the <svg> tag, before the first
         // <rect>, and is properly closed:
         assert!(saved.find("<metadata>").is_some_and(|i| i < saved.find("<rect").unwrap()));
@@ -1605,10 +1868,10 @@ mod tests {
         assert!(saved.contains("\"viewBox\":[0.000,0.000,160.000,160.000]"));
         assert!(saved.contains("\"canvas\":{\"width\":160.0,\"height\":160.0}"));
         // an empty image saves with an empty rectangles list:
-        let saved_empty = build_svg(&[], view, 640.0, false, None, true);
+        let saved_empty = build_svg(&[], view, egui::vec2(640.0, 640.0), false, None, true);
         assert!(saved_empty.contains("\"rectangles\":[]"));
         // the on-screen build never carries the metadata:
-        let screen = build_svg(&squares, view, 640.0, true, None, false);
+        let screen = build_svg(&squares, view, egui::vec2(640.0, 640.0), true, None, false);
         assert!(!screen.contains("<metadata>"));
     }
 
@@ -1624,7 +1887,7 @@ mod tests {
             }, // rect (10, 45, 40, 10), #5ee191
         ];
         let view = [0.0, 0.0, 160.0, 160.0];
-        let saved = build_svg(&squares, view, 640.0, false, None, true);
+        let saved = build_svg(&squares, view, egui::vec2(640.0, 640.0), false, None, true);
         let (loaded, lview) = parse_saved_svg(&saved).unwrap();
         // the saved view (viewBox) is restored:
         assert_eq!(lview, view);
@@ -1645,7 +1908,7 @@ mod tests {
     fn load_rejects_files_without_usable_metadata() {
         // the on-screen build (no <metadata> element):
         let screen =
-            build_svg(&[sample_square(1)], [0.0, 0.0, 160.0, 160.0], 640.0, true, None, false);
+            build_svg(&[sample_square(1)], [0.0, 0.0, 160.0, 160.0], egui::vec2(640.0, 640.0), true, None, false);
         assert!(parse_saved_svg(&screen).is_err());
         // a hand-rolled SVG without any <metadata> element:
         assert!(parse_saved_svg(
@@ -1659,7 +1922,7 @@ mod tests {
 
     #[test]
     fn load_empty_metadata_yields_no_squares() {
-        let saved = build_svg(&[], [10.0, 10.0, 100.0, 100.0], 640.0, false, None, true);
+        let saved = build_svg(&[], [10.0, 10.0, 100.0, 100.0], egui::vec2(640.0, 640.0), false, None, true);
         let (loaded, view) = parse_saved_svg(&saved).unwrap();
         assert!(loaded.is_empty());
         assert_eq!(view, [10.0, 10.0, 100.0, 100.0]);
@@ -1724,5 +1987,181 @@ mod tests {
         // A view already inside the region (e.g. the reset view) is
         // unchanged:
         assert_eq!(clamp_view([0.0, 0.0, 160.0, 160.0]), [0.0, 0.0, 160.0, 160.0]);
+    }
+
+    #[test]
+    fn button_row_reproduces_the_legacy_layout_at_360() {
+        let (save, load, add, close) = button_row(360.0_f32);
+        let at = |x: f32, w: f32| egui::Rect::from_min_max(egui::pos2(x, 10.0), egui::pos2(x + w, 38.0));
+        assert_eq!(save, at(10.0, 64.0));
+        assert_eq!(load, at(114.0, 64.0));
+        assert_eq!(add, at(218.0, 64.0));
+        assert_eq!(close, at(322.0, 28.0));
+    }
+
+    #[test]
+    fn button_row_stays_inside_and_ordered_at_any_width() {
+        for width in [264.0_f32, 280.0_f32, 360.0_f32, 800.0_f32] {
+            let (save, load, add, close) = button_row(width);
+            assert!(save.min.x >= 0.0_f32);
+            assert!(save.max.x <= load.min.x + 1e-6);
+            assert!(load.max.x <= add.min.x + 1e-6);
+            assert!(add.max.x <= close.min.x + 1e-6);
+            assert!(close.max.x <= width + 1e-6);
+        }
+    }
+
+    #[test]
+    fn image_rect_fits_the_window_with_margins() {
+        // The default 360×396 window → the legacy 340×340 square at (10,48):
+        assert_eq!(
+            image_rect(360.0_f32, 396.0_f32),
+            egui::Rect::from_min_max(egui::pos2(10.0, 48.0), egui::pos2(350.0, 388.0))
+        );
+        // The image follows the window's shape (rectangular, not square) —
+        // width and height are limited independently:
+        let r = image_rect(760.0_f32, 396.0_f32);
+        assert_eq!(r.size(), egui::vec2(740.0, 340.0));
+        let r = image_rect(360.0_f32, 796.0_f32);
+        assert_eq!(r.size(), egui::vec2(340.0, 740.0));
+        // Margins: 10 px left/right, 48 px top (button row), 8 px bottom:
+        let r = image_rect(500.0_f32, 800.0_f32);
+        assert_eq!(r.left_top(), egui::pos2(10.0, 48.0));
+        assert_eq!(r.right_bottom(), egui::pos2(490.0, 792.0));
+        // Each dimension is floored at 10 px:
+        let r = image_rect(20.0_f32, 20.0_f32);
+        assert!(r.width() >= 10.0_f32 && r.height() >= 10.0_f32);
+    }
+
+    #[test]
+    fn clampf_clamps_and_survives_crossing_bounds() {
+        assert_eq!(clampf(5.0, 0.0, 10.0), 5.0);
+        assert_eq!(clampf(-1.0, 0.0, 10.0), 0.0);
+        assert_eq!(clampf(11.0, 0.0, 10.0), 10.0);
+        // Crossing bounds (extreme image aspects) must not panic — the
+        // closer bound wins (the midpoint itself stays put):
+        assert_eq!(clampf(5.0, 10.0, 0.0), 5.0);
+        assert_eq!(clampf(1.0, 10.0, 0.0), 0.0);
+        assert_eq!(clampf(9.0, 10.0, 0.0), 10.0);
+    }
+
+    #[test]
+    fn view_width_limits_respect_both_dimensions() {
+        // Aspect 1: the legacy limits:
+        assert_eq!(view_width_limits(1.0_f32), (MIN_VIEW, MAX_VIEW));
+        // Wide image (a = 0.5): the height w·a must stay ≥ MIN_VIEW → the
+        // width minimum doubles; the width maximum stays MAX_VIEW (height
+        // 320 ≤ MAX_VIEW):
+        let (lo, hi) = view_width_limits(0.5_f32);
+        assert_eq!((lo, hi), (40.0_f32, 640.0_f32));
+        assert!(lo * 0.5_f32 >= MIN_VIEW && hi * 0.5_f32 <= MAX_VIEW);
+        // Tall image (a = 2): the height w·2 must stay ≤ MAX_VIEW → the
+        // width maximum halves; the width minimum stays MIN_VIEW (height
+        // 40 ≥ MIN_VIEW):
+        let (lo, hi) = view_width_limits(2.0_f32);
+        assert_eq!((lo, hi), (20.0_f32, 320.0_f32));
+        assert!(lo * 2.0_f32 >= MIN_VIEW && hi * 2.0_f32 <= MAX_VIEW);
+    }
+
+    #[test]
+    fn fit_view_aspect_keeps_the_zoom_level_across_resizes() {
+        // No resize (old == new), aspect already fitted: exact no-op:
+        assert_eq!(
+            fit_view_aspect(
+                [0.0, 20.0, 100.0, 100.0],
+                1.0_f32,
+                egui::vec2(340.0, 340.0),
+                egui::vec2(340.0, 340.0)
+            ),
+            [0.0, 20.0, 100.0, 100.0]
+        );
+        // No resize but a foreign aspect (e.g. a freshly loaded view):
+        // the aspect is fitted, the zoom level (100 units / 680 px) and
+        // the center (50, 70) are preserved:
+        let v = fit_view_aspect(
+            [0.0, 20.0, 100.0, 100.0],
+            0.5_f32,
+            egui::vec2(680.0, 340.0),
+            egui::vec2(680.0, 340.0),
+        );
+        assert!((v[2] - 100.0).abs() < 1e-6);
+        assert!((v[3] - 50.0).abs() < 1e-6);
+        let center = egui::pos2(v[0] + v[2] / 2.0, v[1] + v[3] / 2.0);
+        assert!((center.x - 50.0).abs() < 1e-6);
+        assert!((center.y - 70.0).abs() < 1e-6);
+        // Window resize square → wide (a: 1 → 0.5): the zoom level
+        // (100/340 units per px) is kept — the view doubles its width,
+        // the height follows the aspect — and the center (50, 70) stays:
+        let v = fit_view_aspect(
+            [0.0, 20.0, 100.0, 100.0],
+            0.5_f32,
+            egui::vec2(340.0, 340.0),
+            egui::vec2(680.0, 340.0),
+        );
+        assert!((v[2] - 200.0).abs() < 1e-6);
+        assert!((v[3] - 100.0).abs() < 1e-6);
+        assert!((v[2] / 680.0 - 100.0 / 340.0).abs() < 1e-9); // zoom kept
+        let center = egui::pos2(v[0] + v[2] / 2.0, v[1] + v[3] / 2.0);
+        assert!((center.x - 50.0).abs() < 1e-6);
+        assert!((center.y - 70.0).abs() < 1e-6);
+        // And back (a: 0.5 → 1): the zoom level is kept again, so the
+        // original view is restored:
+        let v = fit_view_aspect(
+            v,
+            1.0_f32,
+            egui::vec2(680.0, 340.0),
+            egui::vec2(340.0, 340.0),
+        );
+        assert!((v[0] - 0.0).abs() < 1e-6);
+        assert!((v[1] - 20.0).abs() < 1e-6);
+        assert!((v[2] - 100.0).abs() < 1e-6);
+        assert!((v[3] - 100.0).abs() < 1e-6);
+        // The zoom limits still apply after a resize:
+        let v = fit_view_aspect(
+            [0.0, 0.0, 640.0, 640.0],
+            0.5_f32,
+            egui::vec2(340.0, 340.0),
+            egui::vec2(680.0, 340.0),
+        );
+        assert!((v[2] - 640.0).abs() < 1e-6); // clamped to the width limit
+        assert!((v[3] - 320.0).abs() < 1e-6);
+        assert!(v[3] >= MIN_VIEW && v[3] <= MAX_VIEW);
+    }
+
+    #[test]
+    fn reset_view_shows_the_whole_canvas_centered() {
+        // Aspect 1 → exactly the legacy reset view:
+        assert_eq!(reset_view(1.0_f32), [0.0, 0.0, IMG_SIZE, IMG_SIZE]);
+        // Wide image (a = 0.5): the canvas needs w ≥ 320 (h = w·0.5 ≥ 160),
+        // centered on (80,80):
+        assert_eq!(reset_view(0.5_f32), [-80.0, 0.0, 320.0, 160.0]);
+        // Tall image (a = 2): the canvas needs h ≥ 320 → w = 160:
+        assert_eq!(reset_view(2.0_f32), [0.0, -80.0, 160.0, 320.0]);
+        // For moderate aspects the whole canvas is visible, and every reset
+        // view respects the per-aspect zoom limits:
+        for a in [0.25_f32, 0.5_f32, 1.0_f32, 2.0_f32, 4.0_f32] {
+            let v = reset_view(a);
+            assert!(v[0] <= 0.0_f32 && v[1] <= 0.0_f32);
+            assert!(v[0] + v[2] >= IMG_SIZE && v[1] + v[3] >= IMG_SIZE);
+            let (min_w, max_w) = view_width_limits(a);
+            assert!(v[2] >= min_w - 1e-6 && v[2] <= max_w + 1e-6);
+        }
+    }
+
+    #[test]
+    fn resize_dir_at_maps_edges_corners_and_interior() {
+        let panel = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(360.0, 396.0));
+        assert_eq!(resize_dir_at(panel, egui::pos2(4.0, 200.0)), Some(egui::ResizeDirection::West));
+        assert_eq!(resize_dir_at(panel, egui::pos2(356.0, 200.0)), Some(egui::ResizeDirection::East));
+        assert_eq!(resize_dir_at(panel, egui::pos2(180.0, 4.0)), Some(egui::ResizeDirection::North));
+        assert_eq!(resize_dir_at(panel, egui::pos2(180.0, 392.0)), Some(egui::ResizeDirection::South));
+        // corners (16 px) win over the edge bands (8 px):
+        assert_eq!(resize_dir_at(panel, egui::pos2(4.0, 4.0)), Some(egui::ResizeDirection::NorthWest));
+        assert_eq!(resize_dir_at(panel, egui::pos2(356.0, 4.0)), Some(egui::ResizeDirection::NorthEast));
+        assert_eq!(resize_dir_at(panel, egui::pos2(4.0, 392.0)), Some(egui::ResizeDirection::SouthWest));
+        assert_eq!(resize_dir_at(panel, egui::pos2(356.0, 392.0)), Some(egui::ResizeDirection::SouthEast));
+        // interior: no resize direction:
+        assert_eq!(resize_dir_at(panel, egui::pos2(20.0, 20.0)), None);
+        assert_eq!(resize_dir_at(panel, egui::pos2(180.0, 200.0)), None);
     }
 }

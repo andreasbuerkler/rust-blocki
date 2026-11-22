@@ -17,8 +17,17 @@ shared texture.
 
 ## Features
 
-- **Borderless window** (360×396 px) with client-side rounded corners and
-  true transparency.
+- **Borderless window** with client-side rounded corners and true
+  transparency. **Resizable:** initial size 360×396 px, minimum
+  264×160 px (WM-enforced) — drag any window **edge** (8 px band) or
+  **corner** (16 px band) with the left button to resize it natively in
+  that direction (native `ViewportCommand::BeginResize`, the same WM
+  mechanism as the whole-window drag; the matching resize cursor is shown
+  on hover). The button row and the image adapt to the new size (equal
+  gaps shrink toward an 8 px minimum; the image rect follows the
+  window's shape — `image_rect` keeps 10 px margins on the left and
+  right, 48 px below the button row and 8 px above the bottom border,
+  340×340 px at the default 360×396 window).
 - **Whole-window dragging** from empty space (native
   `ViewportCommand::StartDrag`; works on X11 and KDE Wayland).
 - **Round close button** top-right (inset ~10 px): gray → light blue on
@@ -75,14 +84,21 @@ shared texture.
   **replaces the current image** with it: the current squares are
   discarded, every rectangle comes back with its position, size and
   color, and the saved view (`viewBox`, clamped into the placeable
-  region) is restored. Files without usable app metadata are rejected.
+  region) is restored — if that view does not match the image area's
+  aspect (e.g. a file loaded into a non-square image), it is
+  aspect-corrected on the next frame with center and zoom level
+  preserved.
+  Files without usable app metadata are rejected.
   The button briefly shows `Loaded`/`Failed` (hover for the full message,
   e.g. the file path or the parse error), then reverts to `Load`.
 - **Zoom:** scroll wheel over the image, cursor-anchored, view size
-  clamped to 20–640 SVG units; the view is kept inside the placeable
-  region (the 640×640 square centered on the canvas, `[-240, 400]²`), so
-  zooming can never push it out of the region where squares can be
-  placed. **Double-click** resets the view to `0 0 160 160`.
+  clamped to 20–640 SVG units **on both dimensions** (the limits adapt
+  to the image area's aspect, so one axis never exceeds them); the view
+  is kept inside the placeable region (the 640×640 square centered on
+  the canvas, `[-240, 400]²`), so zooming can never push it out of the
+  region where squares can be placed. **Double-click** resets the view
+  to the whole 160×160 canvas, centered, at the image area's aspect
+  (exactly `0 0 160 160` for a square image).
 - **Unit tests** (`cargo test`) cover the SVG builder (grid-only render,
   grid-free save, one `<rect>` per square, custom viewBox/raster size,
   hover-hint restyle, saved-file metadata — the JSON reconstruction data
@@ -91,7 +107,15 @@ shared texture.
   out-of-range saved-view clamping, hex-color parsing) and the interaction math
   (zone hit-test, per-axis anchor, per-axis anchored resize) plus the
   view-inside check and the view clamp that keeps pan/zoom inside the
-  placeable region (`[-240, 400]²`).
+  placeable region (`[-240, 400]²`), the image-area and view-aspect
+  math (`image_rect` fits the window with its margins, `clampf`
+  survives crossing zoom bounds, `view_width_limits` keeps both
+  dimensions inside 20–640, `fit_view_aspect` keeps the zoom level and
+  the center across window resizes and fits a foreign aspect without
+  changing the zoom, `reset_view` shows the whole canvas centered), and
+  the window-resize geometry (`button_row` reproduces the legacy layout
+  at 360 px and stays ordered and inside the window at any width,
+  `resize_dir_at` maps edges/corners/interior).
 
 ## Interaction model
 
@@ -104,7 +128,15 @@ order is therefore:
 2. canvas claim (image rect, `Sense::click_and_drag()` — blocks window-drag
    over the image; hover, zoom, double-click reset; left-drag on the
    background is a no-op),
-3. Add, Save, Load, Close buttons (`Sense::click_and_drag()`, `clicked()`).
+3. the 8 window-resize bands (West, East, North, South, then the 4
+   corners — `Sense::drag()`, registered after the window-drag and canvas
+   claims so they win over both, and corners last so they win over the
+   edge bands in their overlap; on `drag_started()` the band sends
+   `ViewportCommand::BeginResize(dir)` — a native interactive resize,
+   one-shot, no per-frame claim tracking),
+4. Add, Save, Load, Close buttons (`Sense::click_and_drag()`,
+   `clicked()` — registered after the bands, so they win the 6×6 px
+   slivers where the corner bands touch Save/Close).
 
 The squares register **no** claims at all: they are hit-tested against the
 raw primary-pointer state (`update_square_drag`), exactly like the
@@ -152,13 +184,18 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   dark rounded background is painted client-side with
   `rect_filled(..., Rounding::same(24.0), ...)`.
 - **Buttons:** Save / Load / Add / Close are all `ui.interact` claims over
-  fixed rects pinned to the panel `max_rect` (no layout space), drawn with
-  the shared `round_button` helper (gray → light blue on hover;
-  Save/Load/Add with a centered label, Close with two `line_segment`
-  diagonals for the ×).
-  They sit in the top row *above* the image (the image starts 10 px below
-  them), and are registered after the window-drag claim, so a click on a
-  button cannot fall through to a window drag.
+  fixed rects (no layout space), drawn with the shared `round_button`
+  helper (gray → light blue on hover; Save/Load/Add with a centered
+  label, Close with two `line_segment` diagonals for the ×). The rects
+  come from the pure `button_row(width)` helper — three 64 px buttons plus
+  the 28 px Close, 10 px outer margins, equal gaps computed from the
+  current window width (shrinking to an 8 px minimum at the 264 px
+  minimum width); at the default 360 px it reproduces the legacy layout
+  exactly (Save 10–74, Load 114–178, Add 218–282, Close 322–350, all
+  y 10–38). They sit in the top row *above* the image (the image starts
+  10 px below them), and are registered after the window-drag claim and
+  the resize bands, so a click on a button cannot fall through to a
+  window drag or a resize.
 - **Squares (SVG-only):** `struct Square { id, center, size, color }` in
   SVG units (the canvas is `0..160`; the visible view can extend beyond
   it — zoom/pan — and squares may live anywhere in the visible image);
@@ -186,27 +223,57 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   dependency); `App::add_square` picks a side 16–42 (new objects are
   squares) and keeps the center clamped so the object stays inside the
   canvas.
-- **Top-row buttons:** Save x 10–74, Load x 114–178, Add x 218–282
-  (64×28), Close x 322–350 (28×28) — all y 10–38, 40 px gaps, in the
-  strip above the image (the image starts at y 48).
-- **Sizing & position:** `side = panel width − 20 px` (10 px gap to the
-  window border, so 340×340 px at the default window). The image starts
-  10 px below the top button row (top edge y 48) and ends at y 388 —
-  8 px above the bottom border — so it never overlaps the buttons. The
+- **Top-row buttons:** width-adaptive — `button_row(width)` (see
+  *Buttons* above): at the default 360 px width, Save x 10–74,
+  Load x 114–178, Add x 218–282 (64×28), Close x 322–350 (28×28), all
+  y 10–38, 40 px gaps, in the strip above the image (the image starts
+  at y 48).
+- **Sizing & position:** `image_rect(width, height)` — 10 px margin on
+  the left and right, 48 px below the button row, 8 px above the bottom
+  border, each dimension floored at 10 px (340×340 px at the default
+  360×396 window). The image is *rectangular* and follows the window's
+  shape (a square only at the default size). The image starts 10 px
+  below the top button row (top edge y 48) and ends 8 px above the
+  bottom border — so it never overlaps the buttons. The
   SVG region rasterized is exactly the current view (no pan margin — resvg
-  renders at the SVG `width`/`height`): always at `2 × side` px (680 px at
-  the default window — a 2× supersample, one ~1.5 ms resvg pass in a
-  release build; ~46 ms in the unoptimized dev profile, so **run
-  `cargo run --release`** for smooth drags), in every state — at rest and
-  while a square is being dragged or the image is panned — so the image
-  (grid and squares) looks exactly the same while dragging as at rest.
+  renders at the SVG `width`/`height`): always at `2 ×` the image size
+  (680×680 px at the default window — a 2× supersample, one ~1.5 ms resvg
+  pass in a release build; ~46 ms in the unoptimized dev profile, so
+  **run `cargo run --release`** for smooth drags), in every state — at
+  rest and while a square is being dragged or the image is panned — so
+  the image (grid and squares) looks exactly the same while dragging as
+  at rest.
   (The old `MARGIN_FACTOR = 3` — 2040 px, ~200 ms per pass in the dev
   profile — made square dragging stutter and drop.)
+- **Window resize (native):** `resize_band` registers one `ui.interact`
+  claim per band (8 px edges `RESIZE_EDGE_PX`, 16 px corners
+  `RESIZE_CORNER_PX`) with `Sense::drag()`: hovering sets the matching
+  `CursorIcon::Resize*`, and `drag_started()` sends
+  `ViewportCommand::BeginResize(dir)` — winit's `drag_resize_window`,
+  i.e. X11 `_NET_WM_MOVERESIZE` / Wayland `xdg_toplevel.resize`, the same
+  native interactive-resize mechanism the whole-window `StartDrag` uses
+  (one-shot command on the press frame, like `StartDrag`, so the
+  unreliable per-frame-claim gotcha does not apply). The band rects are
+  built in `update()` in registration order West, East, North, South,
+  then the 4 corners (corners win the overlap), and each band's
+  `ResizeDirection` is resolved through the pure `resize_dir_at(panel,
+  center)` (the same function the tests exercise — one source of truth
+  for band geometry). `main()` sets
+  `with_min_inner_size([264.0, 160.0])` so the window manager clamps
+  native resizes (and any future manual resize) to a size where the
+  button row still fits (8 px minimum gap) and the image keeps 104 px.
+  The image rect and button row are width/height-adaptive
+  (`image_rect` / `button_row`), the 2× raster follows the image size,
+  and the view is re-fitted to the new aspect with the zoom level
+  unchanged (see *Aspect invariant*), so the texture is re-rasterized
+  when the window is resized (the "raster size changes" trigger already
+  covered above).
 - **Dynamic viewBox (view-exact texture):** state is
   `App::view: [f32; 4]` (x, y, w, h) plus `App::rendered: [f32; 4]`
   (region the texture covers — always exactly the view at the moment of
   the last rasterization), `svg_texture: Option<TextureHandle>`, and
-  `tex_size: f32`. `build_svg` sets the `viewBox` attribute and the raster
+  `tex_size: egui::Vec2` (both raster dimensions). `build_svg` sets the
+  `viewBox` attribute and the raster
   `width`/`height`; the region rendered is the view itself. The texture is
   re-rasterized (one resvg pass — ~1.5 ms in release / ~46 ms in dev, at
   the constant 2× raster — via `egui_extras::image::load_svg_bytes_with_size` +
@@ -215,6 +282,30 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   Add, by moving/resizing a square, or by a hover-hint change), when the
   raster size changes (window resize), after an error, or on the first
   frame — never otherwise per frame.
+- **Aspect invariant (non-square image):** the view always keeps the
+  image area's aspect ratio (`a = img_h / img_w`), so the scale is
+  uniform — a square in SVG space renders as a square on screen (no
+  distortion). `fit_view_aspect` enforces it once per frame at the top
+  of `show_svg`, with a small relative tolerance (a naive inequality
+  would chase floating-point noise): when the window was resized, the
+  **zoom level** (SVG units per pixel) is preserved — the view scales
+  with the image size, `w' = w·(W'/W)`, `h' = w'·a`, center preserved —
+  and with no resize it is a pure aspect fit (e.g. a freshly loaded
+  view) that is a no-op on already-fitted views, so running it every
+  frame cannot cause jitter (unit-tested). The caller passes
+  `App::img_size` (previous frame's image size, stored and updated every
+  frame) and the current one; a degenerate old size (first frame) means
+  ratio 1. Then the width is clamped to `view_width_limits(a)` so
+  **both** dimensions stay inside `[MIN_VIEW, MAX_VIEW]` (for `a = 1`
+  exactly the legacy 20–640), and `clamp_view` keeps the view inside the
+  placeable region. `clampf` is the clamp used everywhere the
+  per-aspect limits are applied — it survives the crossing-bounds case
+  that `f32::clamp` panics on in debug (image aspect beyond 32:1, where
+  no width satisfies both dimensions' limits at once) by snapping to the
+  closer bound (`x` itself when exactly halfway). `reset_view(a)`
+  (double-click) gives the whole 160×160 canvas, centered on (80, 80),
+  at the image aspect — exactly `0 0 160 160` for `a = 1`,
+  `[-80, 0, 320, 160]` for `a = 0.5`, `[0, −80, 160, 320]` for `a = 2`.
 - **Pan (right-drag):** raw `PointerState` —
   `secondary_pressed()` + `interact_pos()` inside the image rect starts
   it, `secondary_released()` stops it, and while `panning` the delta is
@@ -259,7 +350,8 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   transition), not per frame. The save path passes `hint = None` — the
   cues are never saved.
 - **Zoom:** `raw_scroll_delta.y` (wheel up → y > 0 → zoom in), the point
-  under the cursor stays fixed, size clamped to 20–640, and
+  under the cursor stays fixed, size clamped to the per-aspect limits
+  of `view_width_limits(a)` (both dimensions inside 20–640), and
   `clamp_view` then keeps the view inside the placeable region
   `[-240, 400]²` (zooming out near a corner could otherwise push it
   outside). Every zoom re-rasterizes (the texture always covers exactly
@@ -271,7 +363,8 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   element right after the `<svg>` tag holding the JSON document from
   `svg_metadata` — `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/
   `stroke`/`stroke-width` per rectangle, plus `viewBox` and canvas size),
-  current `view` as `viewBox`, raster = 2 × on-screen side, and writes it
+  current `view` as `viewBox`, raster = 2 × the on-screen image size
+  (both dimensions), and writes it
   with
   `std::fs::write`; the destination
   comes from
@@ -295,7 +388,9 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   image: `squares` rebuilt with ids `1..n` in document order (`next_id =
   n + 1`), `view` restored from the saved `viewBox` (fallback
   `0 0 160 160`), size clamped to `MIN_VIEW`–`MAX_VIEW` and then
-  `clamp_view`-ed into the placeable region; any in-flight
+  `clamp_view`-ed into the placeable region (and re-fitted to the image
+  area's aspect on the next frame — see *Aspect invariant*); any
+  in-flight
   move/resize/hint is dropped and `content_dirty = true` (one re-raster).
   Files without a `<metadata>` element, with an empty one, or with
   invalid JSON are rejected with a human-readable error. Transient
@@ -304,7 +399,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   for the full message), then reverts to `Load`. The dialog blocks the
   UI thread while open — standard for egui apps.
 - **Drawing:** `egui::Image::new(&TextureHandle)` +
-  `.fit_to_exact_size(side × side)` + `.uv(view sub-rect)` — egui UV and
+  `.fit_to_exact_size(img.size())` + `.uv(view sub-rect)` — egui UV and
   SVG both grow downward, so the mapping is direct (no flip).
 - **egui 0.29 quirks:**
   - default font has no ✕ glyph → draw the × with two `line_segment`
