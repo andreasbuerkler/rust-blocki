@@ -30,8 +30,9 @@ const WORLD_MAX: f32 = IMG_SIZE / 2.0 + MAX_VIEW / 2.0; // 400
 /// pixels come from that string being rasterized (resvg) into the shared
 /// texture. The app only hit-tests the square's screen rect against a
 /// center/outline-band zone (no egui interaction claim, no pixels, no
-/// layout space) so a left press on the center moves it and a left press
-/// on the outline band resizes it (see [`hit_zone`]).
+/// layout space) so — with the Select tool active — a left press on the
+/// center moves it and a left press on the outline band resizes it (see
+/// [`hit_zone`]).
 struct Square {
     /// Stable id (identifies the square while it is being dragged).
     id: u32,
@@ -74,6 +75,28 @@ impl Zone {
     }
 }
 
+/// The active left-mouse tool over the image (selected with the Add / Select
+/// buttons in the top row):
+///
+/// - [`Tool::Select`] (the default): a left press on a square's center
+///   moves it, on its outline band resizes it (grab-and-hold, see
+///   `update_square_drag`).
+/// - [`Tool::Add`]: a left click on the image places a new square at the
+///   cursor position (see `update_add`).
+///
+/// The tool only changes what the left button does over the image — the
+/// buttons, the right-drag pan, the wheel zoom and the window move/resize
+/// behave the same in both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tool {
+    /// Select & manipulate squares: left-drag the center (move) or the
+    /// outline band (resize).
+    Select,
+    /// Place new squares: a left click on the image adds a square at the
+    /// cursor position.
+    Add,
+}
+
 /// Minimum width/height of a square (or rectangle) in SVG units: a resize
 /// never shrinks a side below this.
 const MIN_SIDE: f32 = 4.0_f32;
@@ -104,9 +127,9 @@ const RESIZE_EDGE_PX: f32 = 8.0_f32;
 const RESIZE_CORNER_PX: f32 = 16.0_f32;
 /// Minimum window size, enforced by the window manager during the native
 /// edge-resize (`with_min_inner_size` in `main`): the button row still fits
-/// with its 8 px minimum gap (2×10 margin + 3×64 + 28 + 3×8), and the
+/// with its 8 px minimum gap (2×10 margin + 4×64 + 28 + 4×8), and the
 /// image keeps a usable 104 px (48 top row + 104 image + 8 bottom margin).
-const WIN_MIN_WIDTH: f32 = 264.0_f32;
+const WIN_MIN_WIDTH: f32 = 336.0_f32;
 const WIN_MIN_HEIGHT: f32 = 160.0_f32;
 
 // Texture raster strategy. Raster pass cost (resvg, measured 2026-11-21
@@ -166,9 +189,18 @@ struct App {
     squares: Vec<Square>,
     /// Id for the next square to add.
     next_id: u32,
-    /// xorshift64* RNG state (no extra dependency): random position, size,
-    /// and color when a square is added.
+    /// xorshift64* RNG state (no extra dependency): random size and color
+    /// when a square is added (the position is the cursor position — see
+    /// `add_square_at`).
     rng: u64,
+    /// The active left-mouse tool over the image (selected with the Add /
+    /// Select buttons in the top row): `Select` (the default) makes a left
+    /// press on a square move it (center) or resize it (outline band) —
+    /// grab-and-hold, see `update_square_drag`; `Add` makes a left click on
+    /// the image place a new square at the cursor position (`update_add`).
+    /// The active button renders a distinct "selected" state (the `active`
+    /// flag of `round_button`).
+    tool: Tool,
     /// Right-drag panning of the whole image in progress. Kept while the
     /// button is held (even if the pointer leaves the image), like egui's
     /// drag capture; cleared when the button is released.
@@ -221,6 +253,7 @@ impl App {
             squares: Vec::new(),
             next_id: 1,
             rng: seed,
+            tool: Tool::Select,
             panning: false,
             dragged: None,
             resize_anchor: None,
@@ -242,11 +275,12 @@ impl App {
         (n as f32) / (u32::MAX as f32)
     }
 
-    /// Add a square with random position, size, and color, kept fully inside
-    /// the 160×160 artwork. Marks the SVG content dirty so the texture is
-    /// re-rasterized on the next frame (the square appears as a new `<rect>`
-    /// inside the image — no egui widget is involved).
-    fn add_square(&mut self) {
+    /// Add a new square centered at `center` (SVG units) with a random
+    /// size (side 16–42) and a palette color. Marks the SVG content dirty
+    /// so the texture is re-rasterized on the next frame (the square
+    /// appears as a new `<rect>` inside the image — no egui widget is
+    /// involved).
+    fn add_square_at(&mut self, center: egui::Pos2) {
         // Fixed palette (egui 0.29's `Color32` has no HSV constructor):
         let palette: [egui::Color32; 6] = [
             egui::Color32::from_rgb(255, 214, 90),
@@ -257,17 +291,12 @@ impl App {
             egui::Color32::from_rgb(235, 235, 245),
         ];
         let side = 16.0_f32 + 26.0_f32 * self.next_float(); // 16..42 SVG units
-        let half = side / 2.0_f32;
-        let min = half + 4.0; // stay a bit inside the canvas edge
-        let max = IMG_SIZE - half - 4.0;
-        let range = (max - min).max(0.0);
-        let cx = min + range * self.next_float();
-        let cy = min + range * self.next_float();
         self.squares.push(Square {
             id: self.next_id,
-            center: egui::pos2(cx, cy),
+            center,
             // New squares start as true squares (equal width and height);
-            // an edge/corner drag can stretch them into a rectangle.
+            // an edge/corner drag (Select tool) can stretch them into a
+            // rectangle.
             size: egui::vec2(side, side),
             color: palette[(self.next_id as usize) % palette.len()],
         });
@@ -288,7 +317,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // The Save label depends on `save_feedback` + the current time;
         // compute it before the panel closure (which borrows `self` mutably
-        // for `show_svg` / `add_square`).
+        // for `show_svg` / `add_square_at`).
         let (save_label, save_hover) = {
             let now = ctx.input(|i| i.time);
             match &self.save_feedback {
@@ -337,8 +366,9 @@ impl eframe::App for App {
             // window interactions below, so the hit tests and the rendering
             // share one source of truth.
             let img_rect = image_rect(panel.width(), panel.height());
-            let (save_rect, load_rect, add_rect, close_rect) = button_row(panel.width());
-            let buttons = [save_rect, load_rect, add_rect, close_rect];
+            let (save_rect, load_rect, add_rect, select_rect, close_rect) =
+                button_row(panel.width());
+            let buttons = [save_rect, load_rect, add_rect, select_rect, close_rect];
 
             // Whole-window move + edge/corner resize, driven from the
             // **raw primary-pointer state** (like `update_pan` /
@@ -387,18 +417,32 @@ impl eframe::App for App {
                 ui.ctx().set_cursor_icon(cursor_for_dir(dir));
             }
 
+            // Add-tool cursor (a plain position test — no claim, so it
+            // cannot leave a stale interaction): a crosshair over the image,
+            // outside the buttons and the resize bands, tells the user a
+            // left click places a new square at the cursor position.
+            if self.tool == Tool::Add
+                && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                && img_rect.contains(pos)
+                && !buttons.iter().any(|b| b.contains(pos))
+                && resize_dir_at(panel, pos).is_none()
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+
             // The SVG image with its movable squares (positioned below the
             // top button row, so it does not overlap the buttons).
             self.show_svg(ui, img_rect);
 
-            // Top row (40 px gaps at the default 360 px width, shrinking to
-            // 8 px at the minimum width): Save, Load, Add, Close — all
-            // y 10–38 (see `button_row`).
+            // Top row (14 px gaps at the default 360 px width, shrinking to
+            // 8 px at the minimum width): Save, Load, Add, Select, Close —
+            // all y 10–38 (see `button_row`).
 
-            // "Add" button (top row, between Load and Close, same style as
-            // them): adds a square to the SVG image with a random position,
-            // size, and color.
-            let add = round_button(ui, "add_button", add_rect, |p, c, fg| {
+            // "Add" tool button (top row, between Load and Select): selects
+            // the Add tool — while it is the active tool (rendered in the
+            // "selected" state), a left click on the image places a new
+            // square at the cursor position (see `update_add`).
+            let add = round_button(ui, "add_button", add_rect, self.tool == Tool::Add, |p, c, fg| {
                 p.text(
                     c,
                     egui::Align2::CENTER_CENTER,
@@ -408,14 +452,33 @@ impl eframe::App for App {
                 );
             });
             if add.clicked() {
-                self.add_square();
+                self.tool = Tool::Add;
             }
-            add.on_hover_text("Add a square to the image");
+            add.on_hover_text("Add tool: left-click on the image to place a new square");
+
+            // "Select" tool button (top row, between Add and Close): selects
+            // the Select tool — the default; while it is the active tool,
+            // a left press on a square moves it (center) or resizes it
+            // (outline band) — grab-and-hold (see `update_square_drag`).
+            let select =
+                round_button(ui, "select_button", select_rect, self.tool == Tool::Select, |p, c, fg| {
+                    p.text(
+                        c,
+                        egui::Align2::CENTER_CENTER,
+                        "Select",
+                        egui::FontId::proportional(14.0_f32),
+                        fg,
+                    );
+                });
+            if select.clicked() {
+                self.tool = Tool::Select;
+            }
+            select.on_hover_text("Select tool: left-drag a square's center to move it, its edge to resize it");
 
             // "Save" button (top left, mirrors the close button): saves the
             // current image (all squares, no grid, current viewBox) via a
             // native save dialog (rfd).
-            let save = round_button(ui, "save_button", save_rect, |p, c, fg| {
+            let save = round_button(ui, "save_button", save_rect, false, |p, c, fg| {
                 p.text(
                     c,
                     egui::Align2::CENTER_CENTER,
@@ -434,7 +497,7 @@ impl eframe::App for App {
             // extracts the JSON reconstruction metadata from the chosen
             // SVG, and replaces the current image with it (the current
             // squares are discarded, the saved viewBox is restored).
-            let load = round_button(ui, "load_button", load_rect, |p, c, fg| {
+            let load = round_button(ui, "load_button", load_rect, false, |p, c, fg| {
                 p.text(
                     c,
                     egui::Align2::CENTER_CENTER,
@@ -454,7 +517,7 @@ impl eframe::App for App {
             // font metrics. The rect is pinned to the panel's full `max_rect`
             // (a `with_layout` child ui starts at the parent's *current* layout
             // cursor and would be pushed down by earlier widgets).
-            let close = round_button(ui, "close_button", close_rect, |p, c, fg| {
+            let close = round_button(ui, "close_button", close_rect, false, |p, c, fg| {
                 let half = 6.0; // half the × size
                 let stroke = egui::Stroke::new(2.0_f32, fg);
                 // Two diagonals of the × (egui Y grows downward):
@@ -476,29 +539,31 @@ impl eframe::App for App {
 }
 
 /// Top-row button layout for a window of the given width (panel-relative
-/// x, all y 10–38): three 64 px text buttons (Save, Load, Add) plus the
-/// 28 px Close button, 10 px outer margins, equal gaps — the gap is
-/// computed from the width and shrinks to 8 px at the minimum window
-/// width (`WIN_MIN_WIDTH`). At the default 360 px width this reproduces
-/// the legacy layout exactly: Save 10–74, Load 114–178, Add 218–282,
-/// Close 322–350.
-fn button_row(width: f32) -> (egui::Rect, egui::Rect, egui::Rect, egui::Rect) {
+/// x, all y 10–38): four 64 px text buttons (Save, Load, Add, Select)
+/// plus the 28 px Close button, 10 px outer margins, equal gaps — the
+/// gap is computed from the width and shrinks to 8 px at the minimum
+/// window width (`WIN_MIN_WIDTH`). At the default 360 px width this is
+/// Save 10–74, Load 88–152, Add 166–230, Select 244–308, Close 322–350
+/// (14 px gaps).
+fn button_row(width: f32) -> (egui::Rect, egui::Rect, egui::Rect, egui::Rect, egui::Rect) {
     const BTN: f32 = 64.0_f32;
     const CLOSE: f32 = 28.0_f32;
     const MARGIN: f32 = 10.0_f32;
     const MIN_GAP: f32 = 8.0_f32;
-    let gap = ((width - 2.0_f32 * MARGIN - (3.0_f32 * BTN + CLOSE)) / 3.0_f32).max(MIN_GAP);
+    let gap = ((width - 2.0_f32 * MARGIN - (4.0_f32 * BTN + CLOSE)) / 4.0_f32).max(MIN_GAP);
     let rect = |x: f32, w: f32| {
         egui::Rect::from_min_max(egui::pos2(x, 10.0_f32), egui::pos2(x + w, 38.0_f32))
     };
     let x_save = MARGIN;
     let x_load = x_save + BTN + gap;
     let x_add = x_load + BTN + gap;
+    let x_select = x_add + BTN + gap;
     let x_close = width - MARGIN - CLOSE;
     (
         rect(x_save, BTN),
         rect(x_load, BTN),
         rect(x_add, BTN),
+        rect(x_select, BTN),
         rect(x_close, CLOSE),
     )
 }
@@ -709,8 +774,14 @@ fn cursor_for_dir(dir: egui::ResizeDirection) -> egui::CursorIcon {
     }
 }
 
-/// Draw a round button (the style shared by Add / Save / Close) and return
-/// its response.
+/// Draw a round button (the style shared by Save / Load / Add / Select /
+/// Close) and return its response.
+///
+/// `active` renders the "selected" state (used by the Add / Select tool
+/// buttons so the active tool stays visibly selected): a solid accent
+/// background (slightly brighter on hover) with white text — distinct
+/// from the plain hover highlight (gray → light blue) the other buttons
+/// use.
 ///
 /// The buttons are `ui.interact` claims over fixed rects — not layout
 /// widgets — so nothing shifts when they are used. The sense is
@@ -723,6 +794,7 @@ fn round_button(
     ui: &mut egui::Ui,
     id: &str,
     rect: egui::Rect,
+    active: bool,
     draw: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
 ) -> egui::Response {
     let response = ui.interact(rect, egui::Id::new(id), egui::Sense::click_and_drag());
@@ -737,13 +809,21 @@ fn round_button(
     // button, so it is immune to the stale state. Clicks still work via
     // `response.clicked()`, which is driven by the click event, not hover.
     let hovered = response.contains_pointer();
-    // Same palette as before: gray, light blue on hover.
-    let bg = if hovered {
+    // Palette: the active (selected) tool button gets a solid accent
+    // background (slightly brighter on hover) with white text; the other
+    // buttons are gray with a light-blue hover highlight (white on hover).
+    let bg = if active {
+        if hovered {
+            egui::Color32::from_rgb(56, 130, 240)
+        } else {
+            egui::Color32::from_rgb(37, 99, 235)
+        }
+    } else if hovered {
         egui::Color32::from_rgb(100, 160, 255)
     } else {
         egui::Color32::from_gray(70)
     };
-    let fg = if hovered {
+    let fg = if active || hovered {
         egui::Color32::WHITE
     } else {
         egui::Color32::from_gray(230)
@@ -755,7 +835,7 @@ fn round_button(
 
 impl App {
     /// Show the dynamically generated SVG image, below the top button row
-    /// (Save / Load / Add / Close):
+    /// (Save / Load / Add / Select / Close):
     ///
     /// - **left-drag** on a square's *center* moves that square; on its
     ///   *outline band* resizes it (a square is a `<rect>` inside the SVG —
@@ -786,7 +866,7 @@ impl App {
     /// the hover highlight changed (`content_dirty`), or the window size
     /// changes.
     fn show_svg(&mut self, ui: &mut egui::Ui, img: egui::Rect) {
-        // The top button row (Save / Load / Add / Close) spans y 10–38, so
+        // The top button row (Save / Load / Add / Select / Close) spans y 10–38, so
         // the image starts 10 px below it (y 48) and never overlaps the
         // buttons. The image is rectangular and follows the window's
         // shape (`image_rect`): at the default 360×396 window it is
@@ -933,15 +1013,20 @@ impl App {
                     }
 
                     // Reset: double-click shows the whole canvas at the
-                    // image's aspect (see `reset_view`).
-                    if canvas.double_clicked() {
+                    // image's aspect (see `reset_view`) — Select tool only:
+                    // in the Add tool a double-click would place two
+                    // squares, so it must not also reset the view.
+                    if self.tool == Tool::Select && canvas.double_clicked() {
                         self.view = reset_view(aspect);
                     }
 
-                    // Squares: left-drag on the center moves them, on the
-                    // outline band resizes them; hovering highlights them
-                    // (see `update_square_drag`).
+                    // Squares (left mouse): the Select tool moves them
+                    // (center) or resizes them (outline band) and
+                    // highlights them on hover (see `update_square_drag`);
+                    // the Add tool places a new square at the cursor
+                    // position (see `update_add`).
                     self.update_square_drag(ui, img_rect);
+                    self.update_add(ui, img_rect);
                 }
                 None => {
                     ui.colored_label(
@@ -1026,6 +1111,21 @@ impl App {
     ///   edge);
     /// - on release the grab is dropped.
     fn update_square_drag(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
+        // The Select tool owns the left-drag move/resize: in the Add tool a
+        // left click places a new square instead (`update_add`), so drop any
+        // in-flight grab and the hover hint (they would keep a misleading
+        // highlight). Defensive — a tool switch needs a button click, which
+        // needs the button released first.
+        if self.tool != Tool::Select {
+            self.dragged = None;
+            self.resize_anchor = None;
+            self.resize_dir = None;
+            if self.hint.is_some() {
+                self.hint = None;
+                self.content_dirty = true;
+            }
+            return;
+        }
         let (pressed, released, pos, delta) = ui.input(|i| {
             let p = &i.pointer;
             (
@@ -1140,6 +1240,37 @@ impl App {
         if hint != self.hint {
             self.hint = hint;
             self.content_dirty = true;
+        }
+    }
+
+    /// Interact with the image with the **left** mouse button while the
+    /// **Add** tool is active: a click on the image places a new square
+    /// centered at the cursor position (the cursor's screen point
+    /// converted to SVG units with the current view; the square is a new
+    /// `<rect>` inside the SVG — see `add_square_at`, nothing is drawn
+    /// with egui).
+    ///
+    /// Driven from the raw primary-pointer state, exactly like the
+    /// Select-tool drag in [`update_square_drag`] and the right-drag pan
+    /// in [`update_pan`] — one-shot on the press frame, no egui claim —
+    /// so it cannot leave a stale interaction behind.
+    fn update_add(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
+        if self.tool != Tool::Add {
+            return;
+        }
+        let (pressed, pos) = ui.input(|i| {
+            let p = &i.pointer;
+            (p.primary_pressed(), p.interact_pos())
+        });
+        if pressed && let Some(pos) = pos && img_rect.contains(pos) {
+            // Cursor screen point → SVG units at the current view (the
+            // same mapping `update_square_drag` uses for its hit test).
+            let scale = img_rect.width() / self.view[2];
+            let center = egui::pos2(
+                self.view[0] + (pos.x - img_rect.min.x) / scale,
+                self.view[1] + (pos.y - img_rect.min.y) / scale,
+            );
+            self.add_square_at(center);
         }
     }
 
@@ -2066,23 +2197,25 @@ mod tests {
     }
 
     #[test]
-    fn button_row_reproduces_the_legacy_layout_at_360() {
-        let (save, load, add, close) = button_row(360.0_f32);
+    fn button_row_layout_at_360() {
+        let (save, load, add, select, close) = button_row(360.0_f32);
         let at = |x: f32, w: f32| egui::Rect::from_min_max(egui::pos2(x, 10.0), egui::pos2(x + w, 38.0));
         assert_eq!(save, at(10.0, 64.0));
-        assert_eq!(load, at(114.0, 64.0));
-        assert_eq!(add, at(218.0, 64.0));
+        assert_eq!(load, at(88.0, 64.0));
+        assert_eq!(add, at(166.0, 64.0));
+        assert_eq!(select, at(244.0, 64.0));
         assert_eq!(close, at(322.0, 28.0));
     }
 
     #[test]
     fn button_row_stays_inside_and_ordered_at_any_width() {
-        for width in [264.0_f32, 280.0_f32, 360.0_f32, 800.0_f32] {
-            let (save, load, add, close) = button_row(width);
+        for width in [336.0_f32, 400.0_f32, 800.0_f32] {
+            let (save, load, add, select, close) = button_row(width);
             assert!(save.min.x >= 0.0_f32);
             assert!(save.max.x <= load.min.x + 1e-6);
             assert!(load.max.x <= add.min.x + 1e-6);
-            assert!(add.max.x <= close.min.x + 1e-6);
+            assert!(add.max.x <= select.min.x + 1e-6);
+            assert!(select.max.x <= close.min.x + 1e-6);
             assert!(close.max.x <= width + 1e-6);
         }
     }
@@ -2267,14 +2400,15 @@ mod tests {
     fn window_action_at_maps_buttons_bands_image_and_empty_space() {
         let panel = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(360.0, 396.0));
         let img = image_rect(panel.width(), panel.height());
-        let (save, load, add, close) = button_row(panel.width());
-        let buttons = [save, load, add, close];
+        let (save, load, add, select, close) = button_row(panel.width());
+        let buttons = [save, load, add, select, close];
 
         // Outside the panel: no window action.
         assert_eq!(window_action_at(panel, egui::pos2(400.0, 200.0), img, &buttons), None);
 
         // Over a button: the button handles it (its egui claim), not the window.
         assert_eq!(window_action_at(panel, egui::pos2(40.0, 24.0), img, &buttons), None); // Save
+        assert_eq!(window_action_at(panel, egui::pos2(276.0, 24.0), img, &buttons), None); // Select
         assert_eq!(window_action_at(panel, egui::pos2(336.0, 24.0), img, &buttons), None); // Close
 
         // Edge bands: a native resize in that direction.
@@ -2305,9 +2439,10 @@ mod tests {
         assert_eq!(window_action_at(panel, egui::pos2(180.0, 200.0), img, &buttons), None);
 
         // Empty top-row gap (between Save and Load, above the image): the only
-        // place a left press still moves the whole window.
+        // place a left press still moves the whole window. (81, 24) sits in
+        // that 74–88 gap at the default width.
         assert_eq!(
-            window_action_at(panel, egui::pos2(90.0, 24.0), img, &buttons),
+            window_action_at(panel, egui::pos2(81.0, 24.0), img, &buttons),
             Some(WindowAction::StartDrag)
         );
     }

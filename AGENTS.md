@@ -23,7 +23,7 @@ intentional for binary size — keep it.
 
 ## Do NOT regress (user-confirmed)
 
-- Borderless **resizable** window (initial 360×396, minimum 264×160 via
+- Borderless **resizable** window (initial 360×396, minimum 336×160 via
   `with_min_inner_size` in `main`), rounded corners (`Rounding::same(24.0)`),
   true transparency (clear color `[0,0,0,0]`). Edge (8 px, `RESIZE_EDGE_PX`)
   and corner (16 px, `RESIZE_CORNER_PX`) resize bands are **claim-free**: a
@@ -42,13 +42,14 @@ intentional for binary size — keep it.
   swallowed — the "must click once after a window drag/resize" bug. A raw
   primary-pointer trigger registers no claim, so nothing goes stale (the same
   reason square move/resize was never affected). Button row and image rect are
-  width/height-adaptive: `button_row(width)` (3×64 px + 28 px Close, 10 px
-  margins, equal gaps clamped to 8 px; at 360 px: Save 10–74, Load 114–178,
-  Add 218–282, Close 322–350) and `image_rect(w, h)` = the rect
+  width/height-adaptive: `button_row(width)` (4×64 px + 28 px Close, 10 px
+  margins, equal gaps clamped to 8 px; at 360 px: Save 10–74, Load 88–152,
+  Add 166–230, Select 244–308, Close 322–350) and `image_rect(w, h)` = the
+  rect
   `(10, 48)–(w−10, h−8)` with each dimension floored at 10 px
   (340×340 at the default 360×396 window — the image follows the window's
   shape, a square only at the default size). Tests:
-  `button_row_reproduces_the_legacy_layout_at_360`,
+  `button_row_layout_at_360`,
   `button_row_stays_inside_and_ordered_at_any_width`,
   `image_rect_fits_the_window_with_margins`,
   `resize_dir_at_maps_edges_corners_and_interior`,
@@ -75,8 +76,8 @@ intentional for binary size — keep it.
   never carries it).
 - **Load button (top row, right of Save):** button rects are the output
   of `button_row(panel.width())` — at the default 360 px width that is
-  `Save 10–74, Load 114–178, Add 218–282, Close 322–350` (all y 10–38,
-  40 px gaps; the gaps shrink to 8 px at the minimum width). `App::load_svg` opens a native open dialog (rfd
+  `Save 10–74, Load 88–152, Add 166–230, Select 244–308, Close 322–350`
+  (all y 10–38, 14 px gaps; the gaps shrink to 8 px at the minimum width). `App::load_svg` opens a native open dialog (rfd
   `pick_file()`, cancel = no-op), reads the file, and parses the
   `<metadata>` JSON via `parse_saved_svg` (helpers `metadata_text`,
   `MetaDoc`/`MetaRect` serde structs, `color_from_hex`; deps
@@ -98,12 +99,13 @@ intentional for binary size — keep it.
   (`image_rect(width, height)`, 340×340 px at the default 360×396 window;
   rectangular — it follows the window's shape) starts 10 px below the
   buttons (top edge y 48) and must **not** overlap the top-row buttons
-  (Save / Load / Add / Close at y 10–38); it keeps an 8 px bottom margin
-  at the default size.
+  (Save / Load / Add / Select / Close at y 10–38); it keeps an 8 px bottom
+  margin at the default size.
 - **Dynamic SVG image, SVG-only squares (user-requested, stated twice):**
   the image starts empty (grid lines on a transparent background — the grid
-  is a screen aid only and is **not** saved); the **Add** button
-  (top row, between Load and Close) appends squares; squares are drawn **only** as `<rect>`
+  is a screen aid only and is **not** saved); squares are added with the
+  **Add** tool (top row, between Load and Select — see the tool-model
+  bullet below); squares are drawn **only** as `<rect>`
   elements inside the dynamically built SVG string
   (`build_svg` → resvg texture via
   `egui_extras::image::load_svg_bytes_with_size`) — *no egui widgets and
@@ -111,7 +113,25 @@ intentional for binary size — keep it.
   with squares is a raw primary-pointer hit-test (center vs. outline-band
   zone test against `interact_pos()`) with grab-and-hold semantics — no
   egui claims either.
-- **Left-drag moves or resizes a square** (press hit-tests the frontmost
+- **Tool model — Add vs. Select (user-requested):** `enum Tool {
+  Select, Add }` + `App::tool` (default `Tool::Select`). The top-row
+  **Add** and **Select** buttons are *tool* buttons: the active one renders
+  in a solid "selected" state (accent background, brighter on hover, white
+  label) via the `active` flag of `round_button`; inactive keeps the usual
+  gray/light-blue hover styling. While **Add** is active, a left click on
+  the image places a new square **centered at the cursor position** (the
+  cursor's screen point converted to SVG units at the current view;
+  `update_add` — raw `primary_pressed()` one-shot over the image rect,
+  claim-free like the drag — random side 16–42 + palette color; the square
+  is a new `<rect>` inside the SVG, never an egui widget/painter shape);
+  the cursor over the image is a crosshair (plain position test, suppressed
+  over the buttons and the resize bands). While **Select** is active, the
+  left mouse has the existing move/resize behavior —
+  `update_square_drag` returns early (dropping any in-flight grab/hint) in
+  the Add tool. Double-click view-reset is **gated to the Select tool**
+  (in the Add tool a double-click would place two squares instead).
+- **Left-drag moves or resizes a square** (with the **Select** tool
+  active; press hit-tests the frontmost
   square: its **center** grabs it for a move, its **outline band** (6 px,
   capped per axis at a quarter of its on-screen size) grabs it for a
   resize — anchored per axis at the side opposite the grab point
@@ -143,7 +163,8 @@ intentional for binary size — keep it.
   **both** view dimensions stay inside `MIN_VIEW`–`MAX_VIEW` = 20–640,
   and `clamp_view` keeps the view inside the same placeable region);
   double-click = `reset_view(a)` — the whole 160×160 canvas, centered,
-  at the image aspect (`0 0 160 160` for a square image).
+  at the image aspect (`0 0 160 160` for a square image), **Select tool
+  only** (see the tool-model bullet above).
 - **Aspect invariant — the image follows the window's shape
   (user-requested: the displayed image was always a square; adjust it to
   the window size):** the view always keeps the image area's aspect
@@ -171,8 +192,8 @@ intentional for binary size — keep it.
   `egui::Vec2` (both raster dimensions); the raster is 2× the image size
   (both dimensions).
 - Registration order per frame: only the canvas
-  (`Sense::click_and_drag()` — hover-zoom + double-click reset) and the 4
-  buttons register egui claims. Window-drag, the resize bands, and the band
+  (`Sense::click_and_drag()` — hover-zoom + double-click reset, Select tool
+  only) and the 5 buttons register egui claims. Window-drag, the resize bands, and the band
   hover cursor are **claim-free** — driven from raw primary-pointer state /
   plain position tests (like the square move/resize and the right-drag
   pan), so they register no claim and cannot go stale after a native WM
