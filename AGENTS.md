@@ -23,7 +23,7 @@ intentional for binary size — keep it.
 
 ## Do NOT regress (user-confirmed)
 
-- Borderless **resizable** window (initial 360×396, minimum 336×160 via
+- Borderless **resizable** window (initial 428×464, minimum 408×160 via
   `with_min_inner_size` in `main`), rounded corners (`Rounding::same(24.0)`),
   true transparency (clear color `[0,0,0,0]`). Edge (8 px, `RESIZE_EDGE_PX`)
   and corner (16 px, `RESIZE_CORNER_PX`) resize bands are **claim-free**: a
@@ -42,14 +42,15 @@ intentional for binary size — keep it.
   swallowed — the "must click once after a window drag/resize" bug. A raw
   primary-pointer trigger registers no claim, so nothing goes stale (the same
   reason square move/resize was never affected). Button row and image rect are
-  width/height-adaptive: `button_row(width)` (4×64 px + 28 px Close, 10 px
-  margins, equal gaps clamped to 8 px; at 360 px: Save 10–74, Load 88–152,
-  Add 166–230, Select 244–308, Close 322–350) and `image_rect(w, h)` = the
+  width/height-adaptive: `button_row(width)` (5×64 px + 28 px Close, 10 px
+  margins, equal gaps clamped to 8 px; at 428 px: Save 10–74, Load 86–150,
+  Add 162–226, Select 238–302, Delete 314–378, Close 390–418) and
+  `image_rect(w, h)` = the
   rect
   `(10, 48)–(w−10, h−8)` with each dimension floored at 10 px
-  (340×340 at the default 360×396 window — the image follows the window's
+  (408×408 at the default 428×464 window — the image follows the window's
   shape, a square only at the default size). Tests:
-  `button_row_layout_at_360`,
+  `button_row_layout_at_428`,
   `button_row_stays_inside_and_ordered_at_any_width`,
   `image_rect_fits_the_window_with_margins`,
   `resize_dir_at_maps_edges_corners_and_interior`,
@@ -75,9 +76,10 @@ intentional for binary size — keep it.
   `saved_svg_metadata_reconstructs_all_rectangles`; the on-screen build
   never carries it).
 - **Load button (top row, right of Save):** button rects are the output
-  of `button_row(panel.width())` — at the default 360 px width that is
-  `Save 10–74, Load 88–152, Add 166–230, Select 244–308, Close 322–350`
-  (all y 10–38, 14 px gaps; the gaps shrink to 8 px at the minimum width). `App::load_svg` opens a native open dialog (rfd
+  of `button_row(panel.width())` — at the default 428 px width that is
+  `Save 10–74, Load 86–150, Add 162–226, Select 238–302, Delete 314–378,
+  Close 390–418`
+  (all y 10–38, 12 px gaps; the gaps shrink to 8 px at the minimum width). `App::load_svg` opens a native open dialog (rfd
   `pick_file()`, cancel = no-op), reads the file, and parses the
   `<metadata>` JSON via `parse_saved_svg` (helpers `metadata_text`,
   `MetaDoc`/`MetaRect` serde structs, `color_from_hex`; deps
@@ -96,11 +98,11 @@ intentional for binary size — keep it.
   `load_clamps_an_out_of_range_saved_view`,
   `color_from_hex_parses_short_and_long_forms`.
 - **Image below the button row (user-confirmed):** the image
-  (`image_rect(width, height)`, 340×340 px at the default 360×396 window;
+  (`image_rect(width, height)`, 408×408 px at the default 428×464 window;
   rectangular — it follows the window's shape) starts 10 px below the
   buttons (top edge y 48) and must **not** overlap the top-row buttons
-  (Save / Load / Add / Select / Close at y 10–38); it keeps an 8 px bottom
-  margin at the default size.
+  (Save / Load / Add / Select / Delete / Close at y 10–38); it keeps an
+  8 px bottom margin at the default size.
 - **Dynamic SVG image, SVG-only squares (user-requested, stated twice):**
   the image starts empty (grid lines on a transparent background — the grid
   is a screen aid only and is **not** saved); squares are added with the
@@ -113,9 +115,10 @@ intentional for binary size — keep it.
   with squares is a raw primary-pointer hit-test (center vs. outline-band
   zone test against `interact_pos()`) with grab-and-hold semantics — no
   egui claims either.
-- **Tool model — Add vs. Select (user-requested):** `enum Tool {
-  Select, Add }` + `App::tool` (default `Tool::Select`). The top-row
-  **Add** and **Select** buttons are *tool* buttons: the active one renders
+- **Tool model — Add / Select / Delete (user-requested):** `enum Tool {
+  Select, Add, Delete }` + `App::tool` (default `Tool::Select`). The
+  top-row **Add**, **Select** and **Delete** buttons are *tool* buttons:
+  the active one renders
   in a solid "selected" state (accent background, brighter on hover, white
   label) via the `active` flag of `round_button`; inactive keeps the usual
   gray/light-blue hover styling. While **Add** is active, a left click on
@@ -123,13 +126,22 @@ intentional for binary size — keep it.
   cursor's screen point converted to SVG units at the current view;
   `update_add` — raw `primary_pressed()` one-shot over the image rect,
   claim-free like the drag — random side 16–42 + palette color; the square
-  is a new `<rect>` inside the SVG, never an egui widget/painter shape);
-  the cursor over the image is a crosshair (plain position test, suppressed
-  over the buttons and the resize bands). While **Select** is active, the
+  is a new `<rect>` inside the SVG, never an egui widget/painter shape).
+  While **Delete** is active, a left click on the image removes the
+  highlighted (frontmost) square under the cursor — the hover hint is the
+  same SVG screen aid as the Select tool (`App::hint`), so the user sees
+  which square a click would remove; `update_delete` — raw
+  `primary_pressed()` one-shot over the image rect, claim-free, the same
+  raw-pointer idiom as `update_add` (a click on empty image space is a
+  no-op; the hint is cleared after a successful delete). The cursor over
+  the image is a crosshair while **Add** or **Delete** is active (plain
+  position test, suppressed over the buttons and the resize bands). While
+  **Select** is active, the
   left mouse has the existing move/resize behavior —
   `update_square_drag` returns early (dropping any in-flight grab/hint) in
-  the Add tool. Double-click view-reset is **gated to the Select tool**
-  (in the Add tool a double-click would place two squares instead).
+  the Add and Delete tools. Double-click view-reset is **gated to the Select tool**
+  (in the Add tool a double-click would place two squares instead; in the
+  Delete tool the first click already removed the square under the cursor).
 - **Left-drag moves or resizes a square** (with the **Select** tool
   active; press hit-tests the frontmost
   square: its **center** grabs it for a move, its **outline band** (6 px,
@@ -193,7 +205,7 @@ intentional for binary size — keep it.
   (both dimensions).
 - Registration order per frame: only the canvas
   (`Sense::click_and_drag()` — hover-zoom + double-click reset, Select tool
-  only) and the 5 buttons register egui claims. Window-drag, the resize bands, and the band
+  only) and the 6 buttons register egui claims. Window-drag, the resize bands, and the band
   hover cursor are **claim-free** — driven from raw primary-pointer state /
   plain position tests (like the square move/resize and the right-drag
   pan), so they register no claim and cannot go stale after a native WM
