@@ -1,7 +1,13 @@
 # gui-example
 
 A small Rust GUI demo with [eframe](https://github.com/emilk/egui) 0.29.
-The whole app is one file: [src/main.rs](../src/main.rs)
+The app is split into small modules: [src/main.rs](../src/main.rs) (app
+shell: `App` state, frame loop, interaction, save/load),
+[src/model.rs](../src/model.rs) (shapes, tools, hit-testing, resize math,
+domain consts), [src/view.rs](../src/view.rs) (view/zoom/pan/aspect math),
+[src/svg.rs](../src/svg.rs) (SVG build + metadata save/load),
+[src/layout.rs](../src/layout.rs) (button row, image rect, round button),
+[src/window.rs](../src/window.rs) (window drag/resize bands)
 (deps: `eframe` 0.29, `egui_extras` 0.29 with the `svg` feature, `rfd` 0.15
 for the native file dialogs, `serde` + `serde_json` for parsing the
 saved-file metadata).

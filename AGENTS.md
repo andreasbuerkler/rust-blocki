@@ -1,6 +1,12 @@
 # AGENTS.md
 
-One-file egui/eframe app: [gui-example/src/main.rs](gui-example/src/main.rs).
+egui/eframe app, split into modules under [gui-example/src/](gui-example/src/):
+`main.rs` (app shell: `App` state, frame loop, square/pan interaction, save/load),
+`model.rs` (`Square`/`Zone`/`Tool`, hit-testing, resize math, domain consts),
+`view.rs` (view/zoom/pan/aspect math), `svg.rs` (SVG build + metadata save/load),
+`layout.rs` (button row, image rect, round button), `window.rs` (window
+drag/resize bands). Cross-module helpers are `pub(crate)`; unit tests live in
+a `#[cfg(test)] mod tests` inside each file.
 Full docs: [gui-example/doc/README.md](gui-example/doc/README.md).
 
 ## Build & run
@@ -167,7 +173,7 @@ intentional for binary size — keep it.
   never leave the region where squares can be placed (at maximum
   zoom-out the view is pinned to exactly that region, making panning a
   no-op); new consts `MIN_VIEW`/`MAX_VIEW`/`WORLD_MIN`/`WORLD_MAX`
-  (top of `main.rs`), free fn `clamp_view` (unit-tested:
+  (in `model.rs`), free fn `clamp_view` in `view.rs` (unit-tested:
   `pan_and_zoom_are_limited_to_the_placeable_region`); the on-screen
   grid spans the
   whole visible view, so it stays visible wherever the view is); wheel =
