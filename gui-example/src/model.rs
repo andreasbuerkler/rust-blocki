@@ -35,6 +35,7 @@ pub(crate) const WORLD_MAX: f32 = IMG_SIZE / 2.0 + MAX_VIEW / 2.0; // 400
 /// layout space) so — with the Select tool active — a left press on the
 /// center moves it and a left press on the outline band resizes it (see
 /// [`hit_zone`]).
+#[derive(Clone, Copy)]
 pub(crate) struct Square {
     /// Stable id (identifies the square while it is being dragged).
     pub(crate) id: u32,
@@ -144,6 +145,21 @@ pub(crate) fn sq_screen_rect(view: [f32; 4], sq: &Square, img_rect: egui::Rect) 
     egui::Rect::from_min_max(min, min + egui::vec2(r.width() * scale, r.height() * scale))
 }
 
+/// The SVG point under a screen point `pos` at the current view: the
+/// inverse of `sq_screen_rect`'s mapping — per axis,
+/// `view.xy + (pos − img.min) · (view.size / img.size)`. (The view keeps
+/// the image's aspect — see `fit_view_aspect` — so both axes use the same
+/// scale.)
+///
+/// The one shared screen→SVG conversion: the wheel-zoom anchor, the
+/// resize grab point, and the Add tool's cursor position all use it.
+pub(crate) fn screen_to_svg(view: [f32; 4], img_rect: egui::Rect, pos: egui::Pos2) -> egui::Pos2 {
+    egui::pos2(
+        view[0] + (pos.x - img_rect.min.x) * (view[2] / img_rect.width()),
+        view[1] + (pos.y - img_rect.min.y) * (view[3] / img_rect.height()),
+    )
+}
+
 /// Which zone of `rect` (screen space) contains `pos`, or `None` when the
 /// pointer is outside the square: the center (a left press moves the
 /// square) or the band of `band.x` px around the left/right outline and
@@ -160,6 +176,34 @@ pub(crate) fn hit_zone(rect: egui::Rect, pos: egui::Pos2, band: egui::Vec2) -> O
         (true, true) => Zone::Corner,
         (true, false) => Zone::EdgeX,
         (false, true) => Zone::EdgeY,
+    })
+}
+
+/// The frontmost square under a screen point `pos`, with the zone the
+/// pointer is in, or `None` when the pointer is over no square: the
+/// squares in *reverse* document order (later squares paint over earlier
+/// ones in the SVG, so the last one covering the point is the frontmost
+/// one), each mapped to its on-screen rect (`sq_screen_rect`) and tested
+/// with `hit_zone` — the outline band being the per-axis capped
+/// `EDGE_BAND_PX` (see that const).
+///
+/// The shared hit test for everything the left button does over a square:
+/// the Select tool's press (grab to move or resize) and hover highlight,
+/// and the Delete tool's click target — so all three agree on which
+/// square a pointer over the image means.
+pub(crate) fn frontmost_hit(
+    view: [f32; 4],
+    squares: &[Square],
+    pos: egui::Pos2,
+    img_rect: egui::Rect,
+) -> Option<(u32, Zone)> {
+    squares.iter().rev().find_map(|sq| {
+        let sq_rect = sq_screen_rect(view, sq, img_rect);
+        let band = egui::vec2(
+            EDGE_BAND_PX.min(sq_rect.width() * 0.25_f32),
+            EDGE_BAND_PX.min(sq_rect.height() * 0.25_f32),
+        );
+        hit_zone(sq_rect, pos, band).map(|zone| (sq.id, zone))
     })
 }
 
@@ -274,6 +318,118 @@ mod tests {
         assert_eq!(hit_zone(rrect, egui::pos2(120.0, 115.0), rband), Some(Zone::EdgeY));
         assert_eq!(hit_zone(rrect, egui::pos2(120.0, 125.0), rband), Some(Zone::EdgeY));
         assert_eq!(hit_zone(rrect, egui::pos2(105.5, 115.0), rband), Some(Zone::Corner));
+    }
+
+    #[test]
+    fn frontmost_hit_picks_the_topmost_square_and_zone() {
+        // view = the 160×160 canvas over the default 408×408 image
+        // (2.55 px per SVG unit):
+        let view = [0.0_f32, 0.0_f32, 160.0_f32, 160.0_f32];
+        let img = egui::Rect::from_min_max(egui::pos2(10.0, 48.0), egui::pos2(418.0, 456.0));
+        // sq1 (center 80,80, 20×20) → screen (188.5,226.5)–(239.5,277.5),
+        // outline band 6 px (51·0.25 > 6):
+        let sq1 = sample_square(1);
+        assert_eq!(
+            frontmost_hit(view, &[sq1], egui::pos2(214.0, 252.0), img),
+            Some((1, Zone::Center))
+        );
+        assert_eq!(
+            frontmost_hit(view, &[sq1], egui::pos2(192.0, 252.0), img),
+            Some((1, Zone::EdgeX))
+        );
+        assert_eq!(
+            frontmost_hit(view, &[sq1], egui::pos2(214.0, 230.0), img),
+            Some((1, Zone::EdgeY))
+        );
+        assert_eq!(
+            frontmost_hit(view, &[sq1], egui::pos2(192.0, 230.0), img),
+            Some((1, Zone::Corner))
+        );
+        // outside the square → no hit at all:
+        assert_eq!(frontmost_hit(view, &[sq1], egui::pos2(250.0, 252.0), img), None);
+        // a small square (center 40,40, 8×8) → screen (101.8,139.8)–
+        // (122.2,160.2): the band is capped at ¼ of its on-screen size
+        // (5.1 px, not 6), so (107.0,150.0) is still the center — without
+        // the cap it would be the left outline band:
+        let small = Square {
+            id: 2,
+            center: egui::pos2(40.0, 40.0),
+            size: egui::vec2(8.0, 8.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        };
+        assert_eq!(
+            frontmost_hit(view, &[small], egui::pos2(107.0, 150.0), img),
+            Some((2, Zone::Center))
+        );
+        assert_eq!(
+            frontmost_hit(view, &[small], egui::pos2(104.0, 150.0), img),
+            Some((2, Zone::EdgeX))
+        );
+        // two overlapping squares (sq3 painted over sq1): the frontmost
+        // (last in document order) one wins wherever both cover the
+        // pointer, and it is the only one hit where they do not — sq3
+        // (center 90,90, 20×20) → screen (214,252)–(265,303):
+        let sq3 = Square {
+            id: 3,
+            center: egui::pos2(90.0, 90.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        };
+        let both = [sq1, sq3];
+        // (230,260) is inside both → the frontmost sq3 is reported (its
+        // own zone):
+        assert_eq!(
+            frontmost_hit(view, &both, egui::pos2(230.0, 260.0), img),
+            Some((3, Zone::Center))
+        );
+        // (260,260) is only over sq3, near its right outline → EdgeX:
+        assert_eq!(
+            frontmost_hit(view, &both, egui::pos2(260.0, 260.0), img),
+            Some((3, Zone::EdgeX))
+        );
+        // (200,250) is only over sq1 (sq3 does not cover it):
+        assert_eq!(
+            frontmost_hit(view, &both, egui::pos2(200.0, 250.0), img),
+            Some((1, Zone::Center))
+        );
+    }
+
+    #[test]
+    fn screen_to_svg_maps_the_image_into_the_view() {
+        // f32 rounding: compare with a tolerance, not `assert_eq`:
+        let near = |a: egui::Pos2, b: egui::Pos2| a.distance(b) < 1e-3_f32;
+        // The default 408×408 image over the 160×160 canvas (scale
+        // 160/408): the image corners and center map to the view corners
+        // and center:
+        let view = [0.0_f32, 0.0_f32, 160.0_f32, 160.0_f32];
+        let img = egui::Rect::from_min_max(egui::pos2(10.0, 48.0), egui::pos2(418.0, 456.0));
+        assert!(near(screen_to_svg(view, img, egui::pos2(10.0, 48.0)), egui::pos2(0.0, 0.0)));
+        assert!(near(
+            screen_to_svg(view, img, egui::pos2(418.0, 456.0)),
+            egui::pos2(160.0, 160.0)
+        ));
+        assert!(near(
+            screen_to_svg(view, img, egui::pos2(214.0, 252.0)),
+            egui::pos2(80.0, 80.0)
+        ));
+        // A panned/zoomed view over a 200×200 image at the origin (2 px
+        // per SVG unit): the screen center of the image maps into the
+        // middle of the view:
+        let view = [10.0_f32, 20.0_f32, 80.0_f32, 80.0_f32];
+        let img = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 200.0));
+        assert!(near(
+            screen_to_svg(view, img, egui::pos2(100.0, 100.0)),
+            egui::pos2(50.0, 60.0)
+        ));
+        // The inverse of `sq_screen_rect`: the screen center of a square
+        // maps back to its SVG center:
+        let view = [5.0_f32, 8.0_f32, 100.0_f32, 50.0_f32];
+        let img = egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(410.0, 210.0));
+        let sq = sample_square(1); // center (80,80)
+        assert!(near(
+            screen_to_svg(view, img, sq_screen_rect(view, &sq, img).center()),
+            egui::pos2(80.0, 80.0)
+        ));
     }
 
     #[test]

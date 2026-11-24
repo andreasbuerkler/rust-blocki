@@ -6,10 +6,9 @@ mod svg;
 mod view;
 mod window;
 
-use crate::layout::{button_row, image_rect, round_button};
+use crate::layout::{button_row, image_rect, round_button, text_button};
 use crate::model::{
-    anchor_and_dir, hit_zone, resize_square, sq_screen_rect, EDGE_BAND_PX, IMG_SIZE, Square,
-    Tool, Zone,
+    anchor_and_dir, frontmost_hit, resize_square, screen_to_svg, IMG_SIZE, Square, Tool, Zone,
 };
 use crate::svg::{build_svg, parse_saved_svg};
 use crate::view::{
@@ -341,15 +340,7 @@ impl eframe::App for App {
             // the Add tool — while it is the active tool (rendered in the
             // "selected" state), a left click on the image places a new
             // square at the cursor position (see `update_add`).
-            let add = round_button(ui, "add_button", add_rect, self.tool == Tool::Add, |p, c, fg| {
-                p.text(
-                    c,
-                    egui::Align2::CENTER_CENTER,
-                    "Add",
-                    egui::FontId::proportional(14.0_f32),
-                    fg,
-                );
-            });
+            let add = text_button(ui, "add_button", add_rect, self.tool == Tool::Add, "Add");
             if add.clicked() {
                 self.tool = Tool::Add;
             }
@@ -360,15 +351,7 @@ impl eframe::App for App {
             // a left press on a square moves it (center) or resizes it
             // (outline band) — grab-and-hold (see `update_square_drag`).
             let select =
-                round_button(ui, "select_button", select_rect, self.tool == Tool::Select, |p, c, fg| {
-                    p.text(
-                        c,
-                        egui::Align2::CENTER_CENTER,
-                        "Select",
-                        egui::FontId::proportional(14.0_f32),
-                        fg,
-                    );
-                });
+                text_button(ui, "select_button", select_rect, self.tool == Tool::Select, "Select");
             if select.clicked() {
                 self.tool = Tool::Select;
             }
@@ -378,15 +361,8 @@ impl eframe::App for App {
             // selects the Delete tool — while it is the active tool, the
             // highlighted (frontmost) square under the cursor is removed
             // by a left click (see `update_delete`).
-            let delete = round_button(ui, "delete_button", delete_rect, self.tool == Tool::Delete, |p, c, fg| {
-                p.text(
-                    c,
-                    egui::Align2::CENTER_CENTER,
-                    "Delete",
-                    egui::FontId::proportional(14.0_f32),
-                    fg,
-                );
-            });
+            let delete =
+                text_button(ui, "delete_button", delete_rect, self.tool == Tool::Delete, "Delete");
             if delete.clicked() {
                 self.tool = Tool::Delete;
             }
@@ -395,15 +371,7 @@ impl eframe::App for App {
             // "Save" button (top left, mirrors the close button): saves the
             // current image (all squares, no grid, current viewBox) via a
             // native save dialog (rfd).
-            let save = round_button(ui, "save_button", save_rect, false, |p, c, fg| {
-                p.text(
-                    c,
-                    egui::Align2::CENTER_CENTER,
-                    &save_label,
-                    egui::FontId::proportional(14.0_f32),
-                    fg,
-                );
-            });
+            let save = text_button(ui, "save_button", save_rect, false, save_label.as_str());
             if save.clicked() {
                 self.save_svg(ctx);
             }
@@ -414,15 +382,7 @@ impl eframe::App for App {
             // extracts the JSON reconstruction metadata from the chosen
             // SVG, and replaces the current image with it (the current
             // squares are discarded, the saved viewBox is restored).
-            let load = round_button(ui, "load_button", load_rect, false, |p, c, fg| {
-                p.text(
-                    c,
-                    egui::Align2::CENTER_CENTER,
-                    &load_label,
-                    egui::FontId::proportional(14.0_f32),
-                    fg,
-                );
-            });
+            let load = text_button(ui, "load_button", load_rect, false, load_label.as_str());
             if load.clicked() {
                 self.load_svg(ctx);
             }
@@ -601,8 +561,6 @@ impl App {
                         if scroll.y != 0.0_f32 {
                             // Wheel up (scroll.y > 0) zooms in (smaller view).
                             let zoom = (-0.001_f32 * scroll.y).exp();
-                            let scale_x = img_rect.width() / self.view[2];
-                            let scale_y = img_rect.height() / self.view[3];
                             // Anchor on the raw pointer position, which is
                             // available even while the primary button is stuck
                             // "held" (`canvas.hover_pos()` needs `hovered()`).
@@ -610,10 +568,7 @@ impl App {
                                 .input(|i| i.pointer.interact_pos())
                                 .unwrap_or(img_rect.center());
                             // The SVG point under the cursor must stay under it:
-                            let anchor_view = egui::pos2(
-                                self.view[0] + (anchor.x - img_rect.min.x) / scale_x,
-                                self.view[1] + (anchor.y - img_rect.min.y) / scale_y,
-                            );
+                            let anchor_view = screen_to_svg(self.view, img_rect, anchor);
                             // The zoom limits are per image aspect, so that
                             // *both* view dimensions stay inside
                             // MIN_VIEW..=MAX_VIEW (see `view_width_limits`):
@@ -770,15 +725,11 @@ impl App {
             if zone.is_edge() && !released {
                 // Resize: the shape anchored at the fixed side(s) extends
                 // in its grab direction to the pointer's SVG position
-                // (points per SVG unit at the current zoom).
+                // (`screen_to_svg` at the current view).
                 if let (Some(anchor), Some(dir), Some(pos)) =
                     (self.resize_anchor, self.resize_dir, pos)
                 {
-                    let scale = img_rect.width() / self.view[2];
-                    let grab = egui::pos2(
-                        self.view[0] + (pos.x - img_rect.min.x) / scale,
-                        self.view[1] + (pos.y - img_rect.min.y) / scale,
-                    );
+                    let grab = screen_to_svg(self.view, img_rect, pos);
                     if let Some(sq) = self.squares.iter_mut().find(|s| s.id == id) {
                         resize_square(sq, anchor, dir, zone, grab, self.view);
                     }
@@ -815,33 +766,23 @@ impl App {
         }
 
         // A left press grabs the frontmost square under the pointer — its
-        // center (move) or outline band (resize).
-        if pressed && let Some(pos) = pos {
-            for sq in self.squares.iter().rev() {
-                let sq_rect = sq_screen_rect(self.view, sq, img_rect);
-                let band = egui::vec2(
-                    EDGE_BAND_PX.min(sq_rect.width() * 0.25_f32),
-                    EDGE_BAND_PX.min(sq_rect.height() * 0.25_f32),
-                );
-                if let Some(zone) = hit_zone(sq_rect, pos, band) {
-                    self.dragged = Some((sq.id, zone));
-                    if zone.is_edge() {
-                        // Per axis, the side opposite the grab point stays
-                        // fixed; the grabbed edge extends from it.
-                        let scale = img_rect.width() / self.view[2]; // points per SVG unit
-                        let grab = egui::pos2(
-                            self.view[0] + (pos.x - img_rect.min.x) / scale,
-                            self.view[1] + (pos.y - img_rect.min.y) / scale,
-                        );
-                        let (anchor, dir) = anchor_and_dir(sq, grab);
-                        self.resize_anchor = Some(anchor);
-                        self.resize_dir = Some(dir);
-                    } else {
-                        self.resize_anchor = None;
-                        self.resize_dir = None;
-                    }
-                    break;
-                }
+        // center (move) or outline band (resize) — the shared hit test
+        // (see `frontmost_hit`).
+        if pressed && let Some(pos) = pos
+            && let Some((id, zone)) = frontmost_hit(self.view, &self.squares, pos, img_rect)
+            && let Some(sq) = self.squares.iter().find(|s| s.id == id)
+        {
+            self.dragged = Some((id, zone));
+            if zone.is_edge() {
+                // Per axis, the side opposite the grab point stays
+                // fixed; the grabbed edge extends from it.
+                let grab = screen_to_svg(self.view, img_rect, pos);
+                let (anchor, dir) = anchor_and_dir(sq, grab);
+                self.resize_anchor = Some(anchor);
+                self.resize_dir = Some(dir);
+            } else {
+                self.resize_anchor = None;
+                self.resize_dir = None;
             }
         }
 
@@ -850,21 +791,9 @@ impl App {
         // highlight stays on it while a drag is held. Only the SVG changes
         // (the hint is passed to `build_svg`); the re-raster happens only
         // when the hint actually changes.
-        let hint = self.dragged.or_else(|| {
-            pos.and_then(|pos| {
-                for sq in self.squares.iter().rev() {
-                    let sq_rect = sq_screen_rect(self.view, sq, img_rect);
-                    let band = egui::vec2(
-                        EDGE_BAND_PX.min(sq_rect.width() * 0.25_f32),
-                        EDGE_BAND_PX.min(sq_rect.height() * 0.25_f32),
-                    );
-                    if let Some(zone) = hit_zone(sq_rect, pos, band) {
-                        return Some((sq.id, zone));
-                    }
-                }
-                None
-            })
-        });
+        let hint = self
+            .dragged
+            .or_else(|| pos.and_then(|pos| frontmost_hit(self.view, &self.squares, pos, img_rect)));
         if hint != self.hint {
             self.hint = hint;
             self.content_dirty = true;
@@ -893,11 +822,7 @@ impl App {
         if pressed && let Some(pos) = pos && img_rect.contains(pos) {
             // Cursor screen point → SVG units at the current view (the
             // same mapping `update_square_drag` uses for its hit test).
-            let scale = img_rect.width() / self.view[2];
-            let center = egui::pos2(
-                self.view[0] + (pos.x - img_rect.min.x) / scale,
-                self.view[1] + (pos.y - img_rect.min.y) / scale,
-            );
+            let center = screen_to_svg(self.view, img_rect, pos);
             self.add_square_at(center);
         }
     }
@@ -923,25 +848,13 @@ impl App {
             (p.primary_pressed(), p.interact_pos())
         });
         // The square under the pointer (frontmost first) and its zone — the
-        // same hit test the Select tool's drag uses; only the id matters
-        // for a delete. Guarded to the image rect (a square partly outside
-        // the view would otherwise highlight invisibly).
-        let hit = pos.and_then(|pos| {
-            if !img_rect.contains(pos) {
-                return None;
-            }
-            for sq in self.squares.iter().rev() {
-                let sq_rect = sq_screen_rect(self.view, sq, img_rect);
-                let band = egui::vec2(
-                    EDGE_BAND_PX.min(sq_rect.width() * 0.25_f32),
-                    EDGE_BAND_PX.min(sq_rect.height() * 0.25_f32),
-                );
-                if let Some(zone) = hit_zone(sq_rect, pos, band) {
-                    return Some((sq.id, zone));
-                }
-            }
-            None
-        });
+        // shared hit test (see `frontmost_hit`); only the id matters for a
+        // delete. Guarded to the image rect (a square partly outside the
+        // view would otherwise highlight invisibly) — `frontmost_hit`
+        // itself is unguarded.
+        let hit = pos
+            .filter(|pos| img_rect.contains(*pos))
+            .and_then(|pos| frontmost_hit(self.view, &self.squares, pos, img_rect));
         if hit != self.hint {
             self.hint = hit;
             self.content_dirty = true;

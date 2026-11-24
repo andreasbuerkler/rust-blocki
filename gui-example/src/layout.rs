@@ -110,6 +110,28 @@ pub(crate) fn round_button(
     response
 }
 
+/// A labeled round button — the style of Save / Load / Add / Select /
+/// Delete: [`round_button`] with `label` centered in a 14 pt proportional
+/// font. The Close button keeps its custom draw (the × is two line
+/// segments, never a glyph) and calls `round_button` directly.
+pub(crate) fn text_button(
+    ui: &mut egui::Ui,
+    id: &str,
+    rect: egui::Rect,
+    active: bool,
+    label: &str,
+) -> egui::Response {
+    round_button(ui, id, rect, active, |p, c, fg| {
+        p.text(
+            c,
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(14.0_f32),
+            fg,
+        );
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

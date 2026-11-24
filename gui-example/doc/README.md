@@ -17,7 +17,7 @@ image**: it starts empty (just grid lines on a transparent
 background) and the user can
 add squares with the **Add** tool (select it, then left-click on the image
 at the desired position), move or resize them with the **Select** tool
-(the default), and save or load the whole image
+(the default), delete them with the **Delete** tool, and save or load the whole image
 (Save / Load buttons). Each square is a plain `<rect>` inside
 the SVG string — the app draws **no** GUI elements or painter shapes for
 them; the only pixels come from the SVG being rasterized (resvg) into the
@@ -26,8 +26,8 @@ shared texture.
 ## Features
 
 - **Borderless window** with client-side rounded corners and true
-  transparency. **Resizable:** initial size 360×396 px, minimum
-  336×160 px (WM-enforced) — drag any window **edge** (8 px band) or
+  transparency. **Resizable:** initial size 428×464 px, minimum
+  408×160 px (WM-enforced) — drag any window **edge** (8 px band) or
   **corner** (16 px band) with the left button to resize it natively in
   that direction (native `ViewportCommand::BeginResize`, the same WM
   mechanism as the whole-window drag; the matching resize cursor is shown
@@ -35,15 +35,16 @@ shared texture.
   gaps shrink toward an 8 px minimum; the image rect follows the
   window's shape — `image_rect` keeps 10 px margins on the left and
   right, 48 px below the button row and 8 px above the bottom border,
-  340×340 px at the default 360×396 window).
+  408×408 px at the default 428×464 window).
 - **Whole-window dragging** from empty space (native
   `ViewportCommand::StartDrag`; works on X11 and KDE Wayland).
 - **Round close button** top-right (inset ~10 px): gray → light blue on
   hover, click closes; the × is drawn as two line segments (not a glyph).
-- **Tool model (top row: Save / Load / Add / Select / Close):** **Add**
-  and **Select** are *tool* buttons; the active one stays rendered in a
-  solid “selected” state (accent background, brighter on hover), the
-  other in the usual gray (light-blue hover).
+- **Tool model (top row: Save / Load / Add / Select / Delete / Close):**
+  **Add**, **Select** and **Delete** are *tool* buttons; the active one
+  stays rendered in a solid “selected” state (accent background, brighter
+  on hover, white label), the inactive ones in the usual gray (light-blue
+  hover).
   - **Add** (between Load and Select): a left click on the image places a
     new square **centered at the cursor position** (the cursor point
     converted to SVG units at the current view), with a random side
@@ -51,8 +52,14 @@ shared texture.
     appears as a new `<rect>` inside the re-rasterized image (one resvg
     pass), never as an egui widget or painter shape. While Add is active,
     the cursor over the image is a crosshair.
-  - **Select** (between Add and Close; the default tool): the left mouse
+  - **Select** (between Add and Delete; the default tool): the left mouse
     on the image gets the usual move/resize behavior (below).
+  - **Delete** (between Select and Close): a left click on the image
+    removes the highlighted (frontmost) square under the cursor — the
+    hover hint (the same screen aid as the Select tool) shows which square
+    a click would remove; a click on empty image space does nothing, and
+    the hint is cleared after a successful delete. While Delete is active,
+    the cursor over the image is a crosshair (as with Add).
 - **Move & resize squares (Select tool):** left-drag a square's
   **center** to move it; left-drag its **outline** (a 6 px band around the
   edge, per axis capped
@@ -72,8 +79,9 @@ shared texture.
   its **fill** (blue), hovering its outline highlights the **outline**
   (darker and thicker) — both applied *inside the SVG* (the hovered
   `<rect>` is restyled in place), telling the user what a left press will
-  do (move vs. resize). The highlight is a screen aid only: it is **not**
-  saved with the file.
+  do (move vs. resize); the **Delete** tool shows the same hint — the
+  square a click would remove. The highlight is a screen aid only: it is
+  **not** saved with the file.
 - **Pan the image:** right-drag anywhere over the image moves the whole
   view (viewBox). **The pan is limited to the placeable region** — the
   640×640 SVG-unit square centered on the 160×160 canvas (`[-240, 400]²`):
@@ -113,8 +121,9 @@ shared texture.
   to the image area's aspect, so one axis never exceeds them); the view
   is kept inside the placeable region (the 640×640 square centered on
   the canvas, `[-240, 400]²`), so zooming can never push it out of the
-  region where squares can be placed. **Double-click** (Select tool — in
-  the Add tool a double-click places two squares instead) resets the view
+  region where squares can be placed. **Double-click** (Select tool — in the Add tool a double-click
+  places two squares instead; in the Delete tool the first click already
+  removed the square under the cursor) resets the view
   to the whole 160×160 canvas, centered, at the image area's aspect
   (exactly `0 0 160 160` for a square image).
 - **Unit tests** (`cargo test`) cover the SVG builder (grid-only render,
@@ -131,8 +140,8 @@ shared texture.
   dimensions inside 20–640, `fit_view_aspect` keeps the zoom level and
   the center across window resizes and fits a foreign aspect without
   changing the zoom, `reset_view` shows the whole canvas centered), and
-  the window-resize geometry (`button_row` reproduces the legacy layout
-  at 360 px and stays ordered and inside the window at any width,
+  the window-resize geometry (`button_row` reproduces the layout
+  at 428 px and stays ordered and inside the window at any width,
   `resize_dir_at` maps edges/corners/interior).
 
 ## Interaction model
@@ -146,7 +155,7 @@ fix, only two widgets register claims each frame:
 1. canvas claim (image rect, `Sense::click_and_drag()` — hover, zoom,
    double-click reset — Select tool only; left-drag on the background is a
    no-op),
-2. Save, Load, Add, Select, Close buttons (`Sense::click_and_drag()`,
+2. Save, Load, Add, Select, Delete, Close buttons (`Sense::click_and_drag()`,
    `clicked()`).
 
 **Whole-window dragging and the edge/corner resize bands are claim-free** —
@@ -205,10 +214,13 @@ The squares register **no** claims at all: they are hit-tested against
 the raw primary-pointer state (`update_square_drag`, Select tool),
 exactly like the right-drag pan (`update_pan`) uses the raw
 secondary-pointer state. The **Add** tool's click-to-place
-(`update_add`) uses the same raw-pointer idiom — a one-shot
-`primary_pressed()` inside the image rect on the press frame. Both drags
-read `pressed`/`released` + `interact_pos()` + `delta()` from
-`InputState::pointer`, so:
+(`update_add`) and the **Delete** tool's click-to-remove
+(`update_delete`) use the same raw-pointer idiom — a one-shot
+`primary_pressed()` inside the image rect on the press frame (Delete
+removes the frontmost square under the cursor — the one the hover hint
+highlights — and clears the hint on success; a click on empty space is a
+no-op). Both drags read `pressed`/`released` + `interact_pos()` +
+`delta()` from `InputState::pointer`, so:
 
 - a left press over a square grabs it (frontmost wins — later squares paint
   over earlier ones in the SVG): a press in the square's **center** grabs
@@ -251,20 +263,23 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `with_transparent(true)`, `eframe::App::clear_color` → `[0,0,0,0]`; the
   dark rounded background is painted client-side with
   `rect_filled(..., Rounding::same(24.0), ...)`.
-- **Buttons:** Save / Load / Add / Select / Close are all `ui.interact`
+- **Buttons:** Save / Load / Add / Select / Delete / Close are all
+  `ui.interact`
   claims over fixed rects (no layout space), drawn with the shared
   `round_button` helper (gray → light blue when the pointer is over it — a
   `contains_pointer()` hit test, *not* `hovered()`, so the highlight
-  survives a native window move/resize; Save/Load/Add/Select with a
-  centered label, Close with two `line_segment` diagonals for the ×). The
-  Add / Select *tool* buttons pass an `active` flag so the active tool
+  survives a native window move/resize; Save/Load/Add/Select/Delete with
+  a centered label, Close with two `line_segment` diagonals for the ×).
+  The Add / Select / Delete *tool* buttons pass an `active` flag so the
+  active tool
   renders in a solid “selected” state (accent `#2563eb`, brighter on
   hover, white label), distinct from the plain hover highlight. The rects
-  come from the pure `button_row(width)` helper — four 64 px buttons plus
+  come from the pure `button_row(width)` helper — five 64 px buttons plus
   the 28 px Close, 10 px outer margins, equal gaps computed from the
-  current window width (shrinking to an 8 px minimum at the 336 px
-  minimum width); at the default 360 px it is Save 10–74, Load 88–152,
-  Add 166–230, Select 244–308, Close 322–350 (all y 10–38, 14 px gaps). They sit in the top row *above* the image (the image starts
+  current window width (shrinking to an 8 px minimum at the 408 px
+  minimum width); at the default 428 px it is Save 10–74, Load 86–150,
+  Add 162–226, Select 238–302, Delete 314–378, Close 390–418 (all y
+  10–38, 12 px gaps). They sit in the top row *above* the image (the image starts
   10 px below them); a click on a button can never fall through to a window
   drag or a resize, because `window_action_at` returns no window action over
   a button and the button's own `click_and_drag` claim handles the click.
@@ -297,14 +312,15 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   **position is the cursor position** (Add tool click, converted to SVG
   units at the current view), not random.
 - **Top-row buttons:** width-adaptive — `button_row(width)` (see
-  *Buttons* above): at the default 360 px width, Save x 10–74,
-  Load x 88–152, Add x 166–230, Select x 244–308 (64×28), Close x
-  322–350 (28×28), all y 10–38, 14 px gaps, in the strip above the image
+  *Buttons* above): at the default 428 px width, Save x 10–74,
+  Load x 86–150, Add x 162–226, Select x 238–302, Delete x 314–378
+  (64×28), Close x 390–418 (28×28), all y 10–38, 12 px gaps, in the
+  strip above the image
   (the image starts at y 48).
 - **Sizing & position:** `image_rect(width, height)` — 10 px margin on
   the left and right, 48 px below the button row, 8 px above the bottom
-  border, each dimension floored at 10 px (340×340 px at the default
-  360×396 window). The image is *rectangular* and follows the window's
+  border, each dimension floored at 10 px (408×408 px at the default
+  428×464 window). The image is *rectangular* and follows the window's
   shape (a square only at the default size). The image starts 10 px
   below the top button row (top edge y 48) and ends 8 px above the
   bottom border — so it never overlaps the buttons. The
@@ -333,7 +349,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   pure `resize_dir_at(panel, pos)` (corners win the overlap; the same
   function the tests exercise — one source of truth for band geometry).
   `main()` sets
-  `with_min_inner_size([336.0, 160.0])` so the window manager clamps
+  `with_min_inner_size([408.0, 160.0])` so the window manager clamps
   native resizes (and any future manual resize) to a size where the
   button row still fits (8 px minimum gap) and the image keeps 104 px.
   The image rect and button row are width/height-adaptive
@@ -396,7 +412,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   state directly.)
 - **Square move & resize (left-drag, Select tool):** raw `PointerState`
   in `update_square_drag` (which returns early — dropping any in-flight
-  grab and the hover hint — while the Add tool is active). On
+  grab and the hover hint — in the Add and Delete tools). On
   `primary_pressed()`, `hit_zone` against
   `interact_pos()` (frontmost square first — reverse document order;
   band = 6 px, capped per axis at a quarter of the on-screen width/height)
@@ -426,14 +442,17 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   color, stroke `#475569` @ 0.8). Nothing is drawn with egui, and the
   re-raster happens **only** when the hint changes (a square or zone
   transition), not per frame. The save path passes `hint = None` — the
-  cues are never saved.
+  cues are never saved. The **Delete** tool computes the same hint (its
+  `update_delete` sets it from the frontmost square under the pointer), so
+  the user sees which square a click would remove.
 - **Add tool (click-to-place):** `App::update_add` — while `Tool::Add` is
   active, a raw `primary_pressed()` one-shot inside the image rect (the
   press frame, no egui claim — the same idiom as the Select-tool drag and
   the right-drag pan) converts the cursor's screen point to SVG units at
   the current view (`view.xy + (pos − img.min) / (img.w / view.w)`) and
-  calls `add_square_at(center)`. While Add is active, the cursor over the
-  image is a crosshair (a plain position test, suppressed over the buttons
+  calls `add_square_at(center)`. While Add or Delete is active, the
+  cursor over the image is a crosshair (a plain position test, suppressed
+  over the buttons
   and the resize bands — set in `update`).
 - **Zoom:** `raw_scroll_delta.y` (wheel up → y > 0 → zoom in), the point
   under the cursor stays fixed, size clamped to the per-aspect limits
