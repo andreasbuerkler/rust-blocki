@@ -143,10 +143,18 @@ shared texture.
   the other modules' tests can reuse its `sample_square` fixture. They
   cover the SVG builder (grid-only render,
   grid-free save, one `<rect>` per square, custom viewBox/raster size,
-  hover-hint restyle, saved-file metadata — the JSON reconstruction data
+  hover-hint restyle, Add-preview ghost — 50%-opacity, on top of the
+  squares, never saved, saved-file metadata — the JSON reconstruction data
   with every rectangle's position/size/style, saved-file metadata parsing
   — round-trip load, rejection of files without or with invalid metadata,
-  out-of-range saved-view clamping, hex-color parsing) and the interaction math
+  out-of-range saved-view clamping, hex-color parsing) and the Add tool's
+  pre-rolled placement side (the placed square is exactly the size the
+  preview showed; a fresh side is rolled for the next placement), the
+  Add tool's "really held" ghost gate (`primary_really_held`: a real
+  hold hides the ghost on the commit frame, the phantom hold left by
+  the WM's eaten release after a native move/resize does not, and the
+  phantom ends on a recovered down state or a fresh press over the
+  image), the interaction math
   (zone hit-test, per-axis anchor, per-axis anchored resize) plus the
   view-inside check and the view clamp that keeps pan/zoom inside the
   placeable region (`[-240, 400]²`), the image-area and view-aspect
@@ -309,7 +317,13 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `<rect x y width height rx="3" fill="#rrggbb" stroke="#475569"
   stroke-width="0.8"/>` per square after the grid background (render only
   — see the grid note below; later squares paint over earlier ones — SVG
-  document order). The square's *screen* rect is computed as
+  document order). With the Add tool active, a placement preview is
+  emitted after the squares — on top: a 50%-opacity (`PREVIEW_OPACITY`)
+  dashed ghost `<rect>` (side `next_square_side` — the exact size the
+  click will place: pre-rolled, consumed and re-rolled by
+  `add_square_at`) in the exact color the click will place, guiding where the
+  click will land before it happens — a screen aid only, never saved
+  (see the Add-tool bullet below). The square's *screen* rect is computed as
   `img_rect.min + (sq.rect().min − view.min) × (img_width / view.width())` and
   used only for the left-press hit-test (`hit_zone` against
   `interact_pos()` — center vs. a 6 px outline band — no egui claim, no
@@ -392,7 +406,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   crop would upsample the texture and blur the image: the classic
   zoom-out → zoom-in blur), when the squares change (`content_dirty` —
   set by the Add tool, by moving/resizing a square (Select tool), or by
-  a hover-hint change), when the
+  a hover-hint or Add-preview change), when the
   raster size changes (window resize), after an error, or on the first
   frame — never otherwise per frame. A zoom-in within that headroom and
   a pan inside the rendered region do not re-raster: the UV sub-rect
@@ -479,7 +493,26 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   press frame, no egui claim — the same idiom as the Select-tool drag and
   the right-drag pan) converts the cursor's screen point to SVG units at
   the current view (`view.min + (pos − img.min) / (img.width() / view.width())`) and
-  calls `add_square_at(center)`. While Add or Delete is active, the
+  calls `add_square_at(center)`. Before the click, while the pointer is
+  over the image and no button is held, `App::preview` holds the ghost of
+  the square the click would place — centered on the cursor, side
+  `next_square_side`, the exact next palette color (`next_square_color`,
+  shared with `add_square_at`): `add_square_at` places exactly
+  `next_square_side` and rolls a fresh one; `build_screen_svg` draws it as a
+  50%-opacity dashed `<rect>` *inside the SVG*, after the squares (on
+  top) — nothing is drawn with egui, and `build_save_svg` takes no
+  preview, so it is never saved. A preview change sets `content_dirty`
+  (one re-raster, the hover-hint idiom); the ghost is hidden while the
+  button is really held (the commit frame and real holds) — the
+  *phantom* hold left when the WM eats the terminating release of a
+  native move/resize we started is not one: `native_grab_release_lost`
+  is set by `window_move_or_resize` and the pure gate
+  `primary_really_held` (unit-tested in
+  [tests/unit/interaction_tests.rs](../tests/unit/interaction_tests.rs))
+  clears it once the down state recovers or a fresh press lands over the
+  image — a press that cannot have initiated the native op — so the
+  ghost is not dead after a window drag/resize — and it is cleared when
+  the tool switches away. While Add or Delete is active, the
   cursor over the image is a crosshair (a plain position test, suppressed
   over the buttons
   and the resize bands — set in `update`).

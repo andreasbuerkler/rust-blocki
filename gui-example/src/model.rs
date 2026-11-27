@@ -35,7 +35,11 @@ pub(crate) const WORLD_MAX: f32 = IMG_SIZE / 2.0 + MAX_VIEW / 2.0; // 400
 /// layout space) so — with the Select tool active — a left press on the
 /// center moves it and a left press on the outline band resizes it (see
 /// [`hit_zone`]).
-#[derive(Clone, Copy)]
+///
+/// `PartialEq` is derived so the Add tool's placement preview (a ghost
+/// `Square` in `App::preview`) can be change-detected against the stored
+/// one — the same idiom as `SquareHint`.
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Square {
     /// Stable id (identifies the square while it is being dragged).
     pub(crate) id: u32,
@@ -180,6 +184,18 @@ pub(crate) const RX: f32 = 3.0_f32;
 
 /// Default outline width of a square (SVG units).
 pub(crate) const STROKE_WIDTH: f32 = 0.8_f32;
+
+/// Side of a new square (SVG units): a random draw from this range when
+/// a square is placed (`App::add_square_at`) — new objects start as
+/// true squares.
+pub(crate) const SQ_SIDE_MIN: f32 = 16.0_f32;
+
+pub(crate) const SQ_SIDE_MAX: f32 = 42.0_f32;
+
+/// Opacity of the Add tool's placement preview (a screen aid restyled
+/// *inside the SVG* — see `build_screen_svg`): a 50% ghost — never
+/// drawn with egui, never saved (`build_save_svg` takes no preview).
+pub(crate) const PREVIEW_OPACITY: f32 = 0.5_f32;
 
 /// The palette of new squares (cycled by id, see `App::add_square_at`):
 /// fixed colors — egui 0.29's `Color32` has no HSV constructor.

@@ -469,3 +469,5 @@ fn resize_keeps_min_side_when_the_view_edge_is_closer() {
     // the anchored (bottom-right) corner stays put:
     assert_eq!(sq.rect().max, egui::pos2(14.0, 74.0));
 }
+
+

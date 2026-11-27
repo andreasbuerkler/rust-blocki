@@ -65,19 +65,35 @@ struct App {
     /// Last SVG render error (if any).
     svg_error: Option<String>,
     /// `true` after a square was added, moved, or resized, or the hover
-    /// highlight changed: the SVG content changed, so the texture must be
-    /// re-rasterized on the next frame.
+    /// highlight or the Add-tool placement preview changed: the SVG
+    /// content changed, so the texture must be re-rasterized on the next
+    /// frame.
     content_dirty: bool,
     /// Squares drawn inside the SVG (SVG units, image space `0..160`).
     /// Empty at startup — the image starts with just the background.
     squares: Vec<Square>,
     /// Id for the next square to add.
     next_id: u32,
-    /// xorshift64* RNG state (no extra dependency): the random size when
-    /// a square is added (the position is the cursor position and the
-    /// color is the next of a fixed palette cycle — see
-    /// `add_square_at`).
+    /// Side (SVG units) the next **Add** click will place: pre-rolled
+    /// from the `SQ_SIDE_MIN`–`SQ_SIDE_MAX` range (see
+    /// `roll_square_side`) so the placement preview shows the exact size
+    /// the click will place; `add_square_at` consumes it and rolls a
+    /// fresh one (the same idiom as `next_square_color`).
+    next_square_side: f32,
+    /// xorshift64* RNG state (no extra dependency): the random side of
+    /// the squares added (pre-rolled into `next_square_side`; the
+    /// position is the cursor position and the color is the next of a
+    /// fixed palette cycle — see `add_square_at`).
     rng: u64,
+    /// Set while the terminating release of a native window move/resize
+    /// we started is lost (the WM eats it during the pointer grab, so
+    /// egui's `primary_down()` stays stuck `true` until the user's next
+    /// real click): that "hold" is a *phantom* and must not hide the
+    /// Add tool's placement ghost. Set by `window_move_or_resize`;
+    /// cleared by the `primary_really_held` gate (in `interaction.rs`)
+    /// once the down state recovers or a fresh press lands over the
+    /// image — a press that cannot have initiated the native op.
+    native_grab_release_lost: bool,
     /// The active left-mouse tool over the image (selected with the Add /
     /// Select / Delete buttons in the top row): `Select` (the default)
     /// makes a left press on a square move it (center) or resize it
@@ -107,6 +123,21 @@ struct App {
     /// is drawn with egui, and the saved file (`build_save_svg`) never
     /// carries a hint.
     hint: Option<SquareHint>,
+    /// Placement preview (screen aid): the ghost of the square a click
+    /// with the **Add** tool would place — centered on the cursor, side
+    /// `next_square_side` (the exact size the click will place —
+    /// pre-rolled, consumed and re-rolled by `add_square_at`), the exact
+    /// next palette color (`next_square_color`, shared with
+    /// `add_square_at`); `None`
+    /// when the Add tool is inactive, the pointer is off the image, or
+    /// the button is really held (the commit frame and real holds — the
+    /// phantom hold left by the eaten release of a native move/resize is
+    /// not one; see `native_grab_release_lost`).
+    /// Passed to [`crate::svg::build_screen_svg`], which draws it
+    /// *inside the SVG* as a 50%-opacity (`PREVIEW_OPACITY`) dashed
+    /// `<rect>` after the squares (on top): nothing is drawn with egui,
+    /// and the saved file (`build_save_svg`) never carries a preview.
+    preview: Option<Square>,
 
     /// Last save attempt: (time, success, detail message). Shown on the Save
     /// button for a couple of seconds, then the label reverts to "Save".
@@ -126,7 +157,15 @@ impl App {
             .map(|d| d.as_secs() ^ (d.subsec_nanos() as u64))
             .unwrap_or(0x9E37_79B9_7F4A_7C15_u64)
             | 1_u64;
-        Self {
+        Self::from_seed(seed)
+    }
+
+    /// Construct the app from a fixed RNG seed: `new` seeds from the
+    /// system time (so "Add" differs between runs); the unit tests use a
+    /// constant (`eframe::CreationContext` has no public constructor, so
+    /// the tests can't call `new`).
+    fn from_seed(seed: u64) -> Self {
+        let mut app = Self {
             view: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(IMG_SIZE, IMG_SIZE)),
             rendered: egui::Rect::NOTHING,
             tex_size: egui::vec2(0.0_f32, 0.0_f32),
@@ -136,14 +175,22 @@ impl App {
             content_dirty: false,
             squares: Vec::new(),
             next_id: 1,
+            next_square_side: 0.0,
             rng: seed,
+            native_grab_release_lost: false,
             tool: Tool::Select,
             panning: false,
             drag_state: None,
             hint: None,
+            preview: None,
             save_feedback: None,
             load_feedback: None,
-        }
+        };
+        // Pre-roll the side the first Add click will place: the placement
+        // preview shows exactly that size (`add_square_at` consumes it
+        // and rolls the next):
+        app.next_square_side = app.roll_square_side();
+        app
     }
 }
 

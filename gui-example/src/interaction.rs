@@ -9,7 +9,8 @@ use eframe::egui;
 
 use crate::App;
 use crate::model::{
-    anchor_and_dir, frontmost_hit, resize_square, screen_to_svg, DragState, SquareHint, Tool,
+    anchor_and_dir, frontmost_hit, resize_square, screen_to_svg, DragState, Square, SquareHint,
+    Tool,
 };
 use crate::view::clamp_view;
 use crate::window::{cursor_for_dir, resize_dir_at, window_action_at, WindowAction};
@@ -31,8 +32,15 @@ impl App {
     /// affected. One-shot on the press frame while the button is still
     /// held — the same semantics `drag_started()` had. Hit test:
     /// `window_action_at` (unit-tested).
+    ///
+    /// Starting one of these native operations also sets
+    /// `native_grab_release_lost`: the WM eats the terminating button
+    /// release during the pointer grab, so egui's `primary_down()` stays
+    /// stuck `true` until the next real click — and that phantom hold
+    /// must not hide the Add tool's placement ghost (the gate is
+    /// `primary_really_held` in `update_add`).
     pub(crate) fn window_move_or_resize(
-        &self,
+        &mut self,
         ctx: &egui::Context,
         ui: &mut egui::Ui,
         panel: egui::Rect,
@@ -47,6 +55,10 @@ impl App {
             && let Some(pos) = pos
             && let Some(action) = window_action_at(panel, pos, img_rect, buttons)
         {
+            // The native operation that is about to start will lose its
+            // terminating release to the WM (see above) — flag the hold
+            // as a phantom so the Add tool's ghost is not left dead.
+            self.native_grab_release_lost = true;
             match action {
                 WindowAction::StartDrag => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -282,23 +294,86 @@ impl App {
     /// `<rect>` inside the SVG — see `add_square_at`, nothing is drawn
     /// with egui).
     ///
+    /// Before the click, a **placement preview** guides the position:
+    /// while the pointer is over the image (the same gate the click
+    /// uses) and the primary button is not *really* held, `App::preview`
+    /// holds the ghost of the square the click would place — centered on
+    /// the cursor, side `next_square_side` (the exact size the click will
+    /// place — pre-rolled, consumed and re-rolled by `add_square_at`),
+    /// and the exact color the click will get (`next_square_color`).
+    /// "Really held" is the pure gate `primary_really_held`
+    /// (unit-tested in `interaction_tests.rs`): a real hold hides the
+    /// ghost (the commit frame), but the *phantom* hold left when the WM
+    /// eats the terminating release of a native move/resize we started
+    /// does not — `window_move_or_resize` sets
+    /// `native_grab_release_lost`, and the gate clears it once the down
+    /// state recovers or a fresh press lands over the image (a press
+    /// that cannot have initiated the native op), so the ghost is not
+    /// dead after a window drag/resize.
+    /// [`crate::svg::build_screen_svg`] draws it as a 50%-opacity
+    /// (`PREVIEW_OPACITY`) dashed `<rect>` *inside the SVG*, after the
+    /// squares (on top): nothing is drawn with egui, and the saved file
+    /// (`build_save_svg`) never carries a preview. A preview change sets
+    /// `content_dirty` → one re-raster (the hover-hint idiom).
+    ///
     /// Driven from the raw primary-pointer state, exactly like the
     /// Select-tool drag in [`crate::App::update_square_drag`] and the right-drag pan
     /// in [`crate::App::update_pan`] — one-shot on the press frame, no egui claim —
     /// so it cannot leave a stale interaction behind.
     pub(crate) fn update_add(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
         if self.tool != Tool::Add {
+            // A stale preview (switched away from the Add tool) is a
+            // screen aid like the Select-tool hint: clear it — the same
+            // invariant `update_square_drag` applies to the hint.
+            if self.preview.is_some() {
+                self.preview = None;
+                self.content_dirty = true;
+            }
             return;
         }
-        let (pressed, pos) = ui.input(|i| {
+        let (pressed, down, pos) = ui.input(|i| {
             let p = &i.pointer;
-            (p.primary_pressed(), p.interact_pos())
+            (
+                p.primary_pressed(),
+                p.primary_down(),
+                p.interact_pos(),
+            )
         });
         if pressed && let Some(pos) = pos && img_rect.contains(pos) {
             // Cursor screen point → SVG units at the current view (the
             // same mapping `update_square_drag` uses for its hit test).
             let center = screen_to_svg(self.view, img_rect, pos);
             self.add_square_at(center);
+        }
+        // Is the primary button *really* held? A real hold hides the
+        // ghost (on the press frame the click commits — the ghost would
+        // sit on top of the fresh square). A *phantom* hold must not:
+        // after the native move/resize we started, the WM ate the
+        // terminating release, so `primary_down()` is stuck `true` until
+        // the next real click — treating that as a hold would keep the
+        // ghost dead until then. The pure gate `primary_really_held`
+        // (unit-tested) applies the `native_grab_release_lost` flag
+        // (`window_move_or_resize` set it) and clears it when the down
+        // state recovers or a fresh press lands over the image (a press
+        // that cannot have initiated the native op —
+        // `window_action_at` never fires over the image).
+        let pressed_over_image = pressed && pos.is_some_and(|p| img_rect.contains(p));
+        let (held, release_lost) =
+            primary_really_held(down, pressed_over_image, self.native_grab_release_lost);
+        self.native_grab_release_lost = release_lost;
+        let preview = if held {
+            None
+        } else {
+            pos.filter(|p| img_rect.contains(*p)).map(|p| Square {
+                id: 0, // a ghost, not a real square — the id is unused
+                center: screen_to_svg(self.view, img_rect, p),
+                size: egui::vec2(self.next_square_side, self.next_square_side),
+                color: self.next_square_color(),
+            })
+        };
+        if preview != self.preview {
+            self.preview = preview;
+            self.content_dirty = true;
         }
     }
 
@@ -340,3 +415,38 @@ impl App {
         }
     }
 }
+
+/// Is the primary button *really* held — i.e. does its hold hide the
+/// Add tool's placement ghost (the commit frame and any real hold)?
+///
+/// A *phantom* hold must not hide it: after a native window move/resize
+/// we started, the window manager eats the terminating button release
+/// during the pointer grab, so egui's `primary_down()` stays stuck
+/// `true` until the user's next real click — and while it is stuck, a
+/// plain "is the button held?" test keeps the ghost dead until then
+/// (the "preview ghost stays dead after a window move/resize" bug).
+///
+/// `release_lost` ([`crate::App::native_grab_release_lost`]) is set by
+/// [`crate::App::window_move_or_resize`] when it starts such a native
+/// op. The phantom ends when the down state recovers (`!down`) or when
+/// a fresh primary press lands **over the image** — a press that cannot
+/// have initiated the native op (`window_action_at` never fires over
+/// the image), so the down state is real again — in which case the hold
+/// is honored and the flag cleared. A press elsewhere (the initiating
+/// press itself, a button, empty space) is too ambiguous to end the
+/// phantom, so the flag is kept — it self-heals on the next recovery or
+/// image press. Returns `(really_held, release_lost')`.
+///
+/// Pure, so the state machine is unit-tested (`interaction_tests.rs`).
+pub(crate) fn primary_really_held(
+    down: bool,
+    pressed_over_image: bool,
+    release_lost: bool,
+) -> (bool, bool) {
+    let release_lost = release_lost && down && !pressed_over_image;
+    (down && !release_lost, release_lost)
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/interaction_tests.rs"]
+mod tests;

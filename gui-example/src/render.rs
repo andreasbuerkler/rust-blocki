@@ -6,7 +6,7 @@
 use eframe::egui;
 
 use crate::App;
-use crate::model::{screen_to_svg, PALETTE, Square, Tool};
+use crate::model::{screen_to_svg, PALETTE, Square, SQ_SIDE_MAX, SQ_SIDE_MIN, Tool};
 use crate::svg::build_screen_svg;
 use crate::view::{
     clamp_view, clampf, fit_view_aspect, needs_refit, RASTER_OVERSAMPLE, reset_view, view_inside,
@@ -25,13 +25,35 @@ impl App {
         (n as f32) / (u32::MAX as f32)
     }
 
-    /// Add a new square centered at `center` (SVG units) with a random
-    /// size (side 16–42) and a cycling `PALETTE` color. Marks the SVG content dirty
+    /// The color of the next square to be added: the fixed `PALETTE`
+    /// cycled by id — shared by `add_square_at` and the Add tool's
+    /// placement preview (`update_add`), so the preview shows the exact
+    /// color the click will place.
+    pub(crate) fn next_square_color(&self) -> egui::Color32 {
+        PALETTE[(self.next_id as usize) % PALETTE.len()]
+    }
+
+    /// A fresh random side (`SQ_SIDE_MIN`–`SQ_SIDE_MAX`, SVG units) from
+    /// the app RNG. `App::new` rolls the first one and `add_square_at`
+    /// rolls the next after placing: the pre-rolled side is exactly what
+    /// the placement preview shows, so the preview and the placed square
+    /// match in size (the same idiom as `next_square_color`).
+    pub(crate) fn roll_square_side(&mut self) -> f32 {
+        SQ_SIDE_MIN + (SQ_SIDE_MAX - SQ_SIDE_MIN) * self.next_float()
+    }
+
+    /// Add a new square centered at `center` (SVG units) with the
+    /// pre-rolled side `next_square_side` — the exact size the Add
+    /// tool's placement preview showed (the preview and the placed square
+    /// match) — and the next `PALETTE` color (see
+    /// `next_square_color`); a fresh side is rolled for the next
+    /// placement (see `roll_square_side`). Marks the SVG content dirty
     /// so the texture is re-rasterized on the next frame (the square
     /// appears as a new `<rect>` inside the image — no egui widget is
     /// involved).
     pub(crate) fn add_square_at(&mut self, center: egui::Pos2) {
-        let side = 16.0_f32 + 26.0_f32 * self.next_float(); // 16..=42 SVG units
+        let side = self.next_square_side;
+        self.next_square_side = self.roll_square_side();
         self.squares.push(Square {
             id: self.next_id,
             center,
@@ -39,7 +61,7 @@ impl App {
             // an edge/corner drag (Select tool) can stretch them into a
             // rectangle.
             size: egui::vec2(side, side),
-            color: PALETTE[(self.next_id as usize) % PALETTE.len()],
+            color: self.next_square_color(),
         });
         self.next_id += 1;
         self.content_dirty = true;
@@ -139,7 +161,7 @@ impl App {
         if needs_render {
             // Free the old GPU texture before uploading the new one.
             self.svg_texture = None;
-            let svg = build_screen_svg(&self.squares, region, raster, self.hint); // grid + hover hint, no metadata
+            let svg = build_screen_svg(&self.squares, region, raster, self.hint, self.preview); // grid + hover hint + add preview, no metadata
             let size_hint = egui::SizeHint::Size(raster.x as u32, raster.y as u32);
             match egui_extras::image::load_svg_bytes_with_size(svg.as_bytes(), Some(size_hint)) {
                 Ok(image) => {
@@ -269,3 +291,7 @@ impl App {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/render_tests.rs"]
+mod tests;

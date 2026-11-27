@@ -16,6 +16,7 @@ fn empty_svg_render_has_grid_only() {
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(1280.0, 1280.0),
         None,
+        None,
     );
     assert!(svg.starts_with(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"1280\" viewBox=\"0.00 0.00 160.00 160.00\">"
@@ -30,6 +31,7 @@ fn empty_svg_render_has_grid_only() {
         &[],
         egui::Rect::from_min_size(egui::pos2(200.0, 200.0), egui::vec2(100.0, 100.0)),
         egui::vec2(640.0, 640.0),
+        None,
         None,
     );
     assert!(svg.contains("M210.00 200.00L210.00 300.00"));
@@ -71,7 +73,7 @@ fn svg_hint_changes_fill_and_stroke() {
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     let base = r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#475569" stroke-width="0.8"/>"##;
     // no hint → the square's own color + the subtle default outline:
-    let svg = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None);
+    let svg = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None, None);
     assert!(svg.contains(base));
     // a hint on the *other* square leaves this one untouched:
     let svg = build_screen_svg(
@@ -82,6 +84,7 @@ fn svg_hint_changes_fill_and_stroke() {
             id: 2,
             zone: Zone::Center,
         }),
+        None,
     );
     assert!(svg.contains(base));
     // center hover → the fill changes to the hover color, outline stays:
@@ -93,6 +96,7 @@ fn svg_hint_changes_fill_and_stroke() {
             id: 1,
             zone: Zone::Center,
         }),
+        None,
     );
     assert!(svg.contains(
         r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#475569" stroke-width="0.8"/>"##
@@ -106,6 +110,7 @@ fn svg_hint_changes_fill_and_stroke() {
             id: 1,
             zone: Zone::EdgeX,
         }),
+        None,
     );
     assert!(svg.contains(
         r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#0f172a" stroke-width="1.6"/>"##
@@ -119,10 +124,47 @@ fn svg_hint_changes_fill_and_stroke() {
             id: 1,
             zone: Zone::Corner,
         }),
+        None,
     );
     assert!(svg.contains(
         r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#0f172a" stroke-width="1.6"/>"##
     ));
+}
+
+#[test]
+fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
+    let squares = [sample_square(1)];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // The ghost of the square a click would place: centered at
+    // (40, 60), side 24.0 (any concrete side — the ghost draws exactly
+    // the side it is given; the app passes the pre-rolled
+    // `next_square_side`, the same size the click will place), in the
+    // color the click will get:
+    let side: f32 = 24.0;
+    let preview = Square {
+        id: 0,
+        center: egui::pos2(40.0, 60.0),
+        size: egui::vec2(side, side),
+        color: egui::Color32::from_rgb(125, 185, 255),
+    };
+    let svg = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None, Some(preview));
+    // the ghost: the same rx/outline as a real square, but 50% fill +
+    // stroke opacity and a dashed outline — 40 − 12 = 28.00 etc.:
+    assert!(svg.contains(
+        r##"<rect x="28.00" y="48.00" width="24.00" height="24.00" rx="3" fill="#7db9ff" fill-opacity="0.50" stroke="#7db9ff" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
+    ));
+    // the ghost renders *after* the squares (on top):
+    assert!(svg
+        .find(r##"fill="#ff7a59"##)
+        .is_some_and(|i| i < svg.find("fill-opacity").unwrap()));
+    // no preview → no ghost:
+    let svg = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None, None);
+    assert!(!svg.contains("fill-opacity"));
+    assert!(!svg.contains("stroke-dasharray"));
+    // the saved file never carries the preview (a screen aid):
+    let saved = build_save_svg(&squares, view, egui::vec2(640.0, 640.0));
+    assert!(!saved.contains("fill-opacity"));
+    assert!(!saved.contains("stroke-dasharray"));
 }
 
 #[test]
@@ -176,7 +218,7 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
         serde_json::from_str(metadata_text(&saved_empty).unwrap()).unwrap();
     assert!(json_empty["rectangles"].as_array().unwrap().is_empty());
     // the on-screen build never carries the metadata:
-    let screen = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None);
+    let screen = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None, None);
     assert!(!screen.contains("<metadata>"));
 }
 
@@ -213,6 +255,7 @@ fn load_rejects_files_without_usable_metadata() {
         &[sample_square(1)],
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(640.0, 640.0),
+        None,
         None,
     );
     assert!(parse_saved_svg(&screen).is_err());

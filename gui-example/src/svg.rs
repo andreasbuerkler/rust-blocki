@@ -1,8 +1,8 @@
 use eframe::egui;
 
 use crate::model::{
-    FILL_CENTER_HOVER, IMG_SIZE, MAX_VIEW, MIN_VIEW, PALETTE, RX, STROKE_DEFAULT,
-    STROKE_EDGE_HOVER, STROKE_WIDTH, Square, SquareHint, Zone,
+    FILL_CENTER_HOVER, IMG_SIZE, MAX_VIEW, MIN_VIEW, PALETTE, PREVIEW_OPACITY, RX,
+    STROKE_DEFAULT, STROKE_EDGE_HOVER, STROKE_WIDTH, Square, SquareHint, Zone,
 };
 use crate::view::clamp_view;
 
@@ -89,27 +89,31 @@ pub(crate) fn svg_metadata(squares: &[Square], view: egui::Rect) -> String {
 /// Build the on-screen SVG: the grid background (a screen aid) plus one
 /// `<rect>` per square, with the current `view` as `viewBox` and
 /// `pixel_size` as the raster size (see [`build_svg`]). `hint` restyles
-/// the hovered square in place as a press cue. No metadata — the
-/// on-screen build never carries it.
+/// the hovered square in place as a press cue; `preview` (the Add
+/// tool's placement ghost, a screen aid — never passed by the save
+/// path) is drawn as a 50%-opacity dashed `<rect>` after the squares
+/// (on top). No metadata — the on-screen build never carries it.
 pub(crate) fn build_screen_svg(
     squares: &[Square],
     view: egui::Rect,
     pixel_size: egui::Vec2,
     hint: Option<SquareHint>,
+    preview: Option<Square>,
 ) -> String {
-    build_svg(squares, view, pixel_size, true, hint, false)
+    build_svg(squares, view, pixel_size, true, hint, preview, false)
 }
 
 /// Build the saved-file SVG: the squares on a transparent background — no
 /// grid — plus the `<metadata>` element carrying the JSON reconstruction
 /// data (see [`svg_metadata`]), so the image can be rebuilt from the file
-/// alone. The hover hint is a screen aid and is never saved.
+/// alone. The hover hint and the placement preview are screen aids and
+/// are never saved.
 pub(crate) fn build_save_svg(
     squares: &[Square],
     view: egui::Rect,
     pixel_size: egui::Vec2,
 ) -> String {
-    build_svg(squares, view, pixel_size, false, None, true)
+    build_svg(squares, view, pixel_size, false, None, None, true)
 }
 
 /// The single SVG builder behind [`build_screen_svg`] and
@@ -129,7 +133,11 @@ pub(crate) fn build_save_svg(
 /// (the hovered square + zone, a screen aid — never passed by the save
 /// path) restyles that one square *inside the SVG* as a press cue:
 /// center → hover fill (`FILL_CENTER_HOVER`), outline band → hover stroke
-/// (`STROKE_EDGE_HOVER`, wider).
+/// (`STROKE_EDGE_HOVER`, wider). `preview` (the Add tool's placement
+/// ghost, a screen aid — never passed by the save path) is drawn *after*
+/// the squares (on top): a 50%-opacity (`PREVIEW_OPACITY`) dashed
+/// `<rect>` in the color the click will place, guiding where the square
+/// will land before the click.
 ///
 /// The squares are plain SVG elements — the app draws nothing itself; the
 /// only pixels come from this string being rasterized by resvg.
@@ -139,6 +147,7 @@ fn build_svg(
     pixel_size: egui::Vec2,
     with_grid: bool,
     hint: Option<SquareHint>,
+    preview: Option<Square>,
     with_metadata: bool,
 ) -> String {
     let mut svg = String::with_capacity(1024 + 112 * squares.len());
@@ -201,6 +210,26 @@ fn build_svg(
             fill,
             stroke,
             stroke_width
+        ));
+    }
+    // Add-tool placement preview (a screen aid — never saved): drawn
+    // after the squares, i.e. on top — a 50%-opacity dashed ghost in the
+    // color the click will place.
+    if let Some(sq) = preview {
+        let r = sq.rect();
+        let c = hex_color(sq.color);
+        svg.push_str(&format!(
+            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" fill-opacity="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
+            r.min.x,
+            r.min.y,
+            r.width(),
+            r.height(),
+            RX,
+            c,
+            PREVIEW_OPACITY,
+            c,
+            PREVIEW_OPACITY,
+            STROKE_WIDTH
         ));
     }
     svg.push_str("</svg>");

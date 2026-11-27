@@ -144,7 +144,27 @@ intentional for binary size — keep it.
   `update_add` — raw `primary_pressed()` one-shot over the image rect,
   claim-free like the drag — random side 16–42 + palette color; the square
   is a new `<rect>` inside the SVG, never an egui widget/painter shape).
-  While **Delete** is active, a left click on the image removes the
+  Before the click, a **placement preview** guides the position: while
+  the pointer is over the image and no button is held, `App::preview`
+  holds the ghost of the square the click would place (centered on the
+  cursor, side `next_square_side` — the exact size the click will place:
+  pre-rolled from the 16–42 range, consumed and re-rolled by
+  `add_square_at` — the click's own palette color via
+  `next_square_color`);
+  `build_screen_svg` draws it as a 50%-opacity (`PREVIEW_OPACITY`) dashed
+  `<rect>` *inside the SVG*, after the squares (on top) — `Square`
+  derives `PartialEq` so the ghost is change-detected (a change sets
+  `content_dirty` — one re-raster, the hover-hint idiom), the ghost is
+  hidden while the button is *really* held (the commit frame and real
+  holds — the pure gate `primary_really_held`, unit-tested in
+  `interaction_tests.rs`; the *phantom* hold left when the WM eats the
+  terminating release of a native move/resize we started is not a real
+  hold — `native_grab_release_lost` is set by `window_move_or_resize`
+  and cleared by the gate once the down state recovers or a fresh press
+  lands over the image — a press that cannot have initiated the native
+  op — so the ghost is not dead after a window drag/resize) and cleared
+  when the tool switches away, and `build_save_svg` takes no preview
+  (never saved). While **Delete** is active, a left click on the image removes the
   highlighted (frontmost) square under the cursor — the hover hint is the
   same SVG screen aid as the Select tool (`App::hint`), so the user sees
   which square a click would remove; `update_delete` — raw
@@ -223,7 +243,7 @@ intentional for binary size — keep it.
   the rendered region, when it zooms in past the raster's 2× headroom
   (`view_past_zoom_in_headroom` in `view.rs` — a deeper crop would
   upsample the texture and blur the image: the zoom-out → zoom-in bug),
-  when the content/hint changes, or when the raster size changes.
+  when the content/hint/preview changes, or when the raster size changes.
 - Registration order per frame: only the canvas
   (`Sense::click_and_drag()` — hover-zoom + double-click reset, Select tool
   only) and the 6 buttons register egui claims. Window-drag, the resize bands, and the band
