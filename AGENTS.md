@@ -41,7 +41,7 @@ intentional for binary size — keep it.
 
 ## Do NOT regress (user-confirmed)
 
-- Borderless **resizable** window (initial 468×464, minimum 444×160 via
+- Borderless **resizable** window (initial 508×464, minimum 480×160 via
   `with_min_inner_size` in `main`), rounded corners (`Rounding::same(24.0)`),
   true transparency (clear color `[0,0,0,0]`). Edge (8 px, `RESIZE_EDGE_PX`)
   and corner (16 px, `RESIZE_CORNER_PX`) resize bands are **claim-free**: a
@@ -67,16 +67,16 @@ intentional for binary size — keep it.
   swallowed — the "must click once after a window drag/resize" bug. A raw
   primary-pointer trigger registers no claim, so nothing goes stale (the same
   reason square move/resize was never affected). Button row and image rect are
-  width/height-adaptive: `button_row(width)` (5×64 px + 2×28 px, 10 px
-  margins, equal gaps clamped to 8 px; at 468 px: Save 10–74, Load 86–150,
-  Add 162–226, Select 238–302, Delete 314–378, Fullscreen 390–418,
-  Close 430–458) and
+  width/height-adaptive: `button_row(width)` (5×64 px + 3×28 px, 10 px
+  margins, equal gaps clamped to 8 px; at 508 px: Save 10–74, Load 86–150,
+  Add 162–226, Select 238–302, Delete 314–378, Minimize 390–418,
+  Fullscreen 430–458, Close 470–498) and
   `image_rect(w, h)` = the
   rect
   `(10, 48)–(w−10, h−8)` with each dimension floored at 10 px
-  (448×408 at the default 468×464 window — the image follows the window's
+  (488×408 at the default 508×464 window — the image follows the window's
   shape). Tests:
-  `button_row_layout_at_468`,
+  `button_row_layout_at_508`,
   `button_row_stays_inside_and_ordered_at_any_width`,
   `image_rect_fits_the_window_with_margins`,
   `resize_dir_at_maps_edges_corners_and_interior`,
@@ -103,9 +103,9 @@ intentional for binary size — keep it.
   `saved_svg_metadata_reconstructs_all_rectangles`; the on-screen build
   never carries it).
 - **Load button (top row, right of Save):** button rects are the output
-  of `button_row(panel.width())` — at the default 468 px width that is
+  of `button_row(panel.width())` — at the default 508 px width that is
   `Save 10–74, Load 86–150, Add 162–226, Select 238–302, Delete 314–378,
-  Fullscreen 390–418, Close 430–458`
+  Minimize 390–418, Fullscreen 430–458, Close 470–498`
   (all y 10–38, 12 px gaps; the gaps shrink to 8 px at the minimum width).
   `App::load_svg` opens a native open dialog (rfd `pick_file()`,
   cancel = no-op), reads the file, and parses the `<metadata>` JSON via
@@ -144,11 +144,19 @@ intentional for binary size — keep it.
   resize cursor at the screen edges, no `BeginResize`/`StartDrag` on
   press) and the Add/Delete crosshair covers the whole image — see the
   resize-band bullet above.
+- **Minimize button (top row, between Delete and Fullscreen):** a 28 px
+  round button, its icon a short horizontal line slightly below center
+  (the standard minimize glyph) drawn as one line segment — never a text
+  glyph (the same idiom as the Close ×). Clicking it sends the native
+  `ViewportCommand::Minimized(true)`: the window manager iconifies the
+  window; restoring is the WM's job (e.g. the taskbar) — the app cannot
+  un-minimize itself, so the button is one-way (no `active` state).
 - **Image below the button row (user-confirmed):** the image
-  (`image_rect(width, height)`, 448×408 px at the default 468×464 window;
+  (`image_rect(width, height)`, 488×408 px at the default 508×464 window;
   rectangular — it follows the window's shape) starts 10 px below the
   buttons (top edge y 48) and must **not** overlap the top-row buttons
-  (Save / Load / Add / Select / Delete / Fullscreen / Close at y 10–38);
+  (Save / Load / Add / Select / Delete / Minimize / Fullscreen / Close at
+  y 10–38);
   it keeps an 8 px bottom margin at the default size.
 - **Dynamic SVG image, SVG-only squares (user-requested, stated twice):**
   the image starts empty (grid lines on a transparent background — the grid
@@ -278,7 +286,7 @@ intentional for binary size — keep it.
   when the content/hint/preview changes, or when the raster size changes.
 - Registration order per frame: only the canvas
   (`Sense::click_and_drag()` — hover-zoom + double-click reset, Select tool
-  only) and the 7 buttons register egui claims. Window-drag, the resize bands, and the band
+  only) and the 8 buttons register egui claims. Window-drag, the resize bands, and the band
   hover cursor are **claim-free** — driven from raw primary-pointer state /
   plain position tests (like the square move/resize and the right-drag
   pan), so they register no claim and cannot go stale after a native WM

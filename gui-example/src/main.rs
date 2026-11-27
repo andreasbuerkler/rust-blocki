@@ -246,11 +246,19 @@ impl eframe::App for App {
                 add_rect,
                 select_rect,
                 delete_rect,
+                min_rect,
                 full_rect,
                 close_rect,
             ) = button_row(panel.width());
             let buttons = [
-                save_rect, load_rect, add_rect, select_rect, delete_rect, full_rect, close_rect
+                save_rect,
+                load_rect,
+                add_rect,
+                select_rect,
+                delete_rect,
+                min_rect,
+                full_rect,
+                close_rect
             ];
 
             // Window move/resize, the resize-band cursor, and the
@@ -273,9 +281,9 @@ impl eframe::App for App {
             // top button row, so it does not overlap the buttons).
             self.show_svg(ui, img_rect);
 
-            // Top row (12 px gaps at the default 468 px width, shrinking to
+            // Top row (12 px gaps at the default 508 px width, shrinking to
             // 8 px at the minimum width): Save, Load, Add, Select, Delete,
-            // Fullscreen, Close — all y 10–38 (see `button_row`).
+            // Minimize, Fullscreen, Close — all y 10–38 (see `button_row`).
             self.tool_buttons(ui, add_rect, select_rect, delete_rect);
             self.save_load_buttons(
                 ctx,
@@ -283,6 +291,7 @@ impl eframe::App for App {
                 (save_rect, &save_label, &save_hover),
                 (load_rect, &load_label, &load_hover),
             );
+            self.minimize_button(ctx, ui, min_rect);
             self.full_screen_button(ctx, ui, full_rect);
             self.close_button(ctx, ui, close_rect);
         });
@@ -397,6 +406,31 @@ impl App {
         close.on_hover_text("Close");
     }
 
+    /// Round "Minimize" button (top row, between Delete and Fullscreen):
+    /// sends the native `ViewportCommand::Minimized(true)` — the window
+    /// manager iconifies the window (restoring is the WM's job, e.g. the
+    /// taskbar; the app cannot un-minimize itself, so the button is
+    /// one-way and has no "selected" state). The icon is a short
+    /// horizontal line — the standard minimize glyph — drawn as a shape,
+    /// never a text glyph (the same idiom as the Close × and the
+    /// Fullscreen rect outline).
+    fn minimize_button(&self, ctx: &egui::Context, ui: &mut egui::Ui, min_rect: egui::Rect) {
+        let min = round_button(ui, "minimize_button", min_rect, false, |p, c, fg| {
+            // One short horizontal line, slightly below the center (the
+            // standard minimize position) — never a glyph.
+            let half = 5.0;
+            let stroke = egui::Stroke::new(2.0_f32, fg);
+            p.line_segment(
+                [c + egui::vec2(-half, 4.0), c + egui::vec2(half, 4.0)],
+                stroke,
+            );
+        });
+        if min.clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        min.on_hover_text("Minimize");
+    }
+
     /// Round full-screen toggle button (top row, left of Close). Clicking
     /// it toggles **real** full screen via the native
     /// `ViewportCommand::Fullscreen` (the winit backend enters borderless
@@ -456,7 +490,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false) // borderless window (no title bar)
             .with_transparent(true) // transparent pixels for the rounded corners
-            .with_inner_size([468.0, 464.0])
+            .with_inner_size([508.0, 464.0])
             .with_min_inner_size([WIN_MIN_WIDTH, WIN_MIN_HEIGHT]), // WM-enforced lower bound during the edge-resize
         ..Default::default()
     };

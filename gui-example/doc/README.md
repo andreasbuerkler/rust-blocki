@@ -32,8 +32,8 @@ shared texture.
 ## Features
 
 - **Borderless window** with client-side rounded corners and true
-  transparency. **Resizable:** initial size 468×464 px, minimum
-  444×160 px (WM-enforced) — drag any window **edge** (8 px band) or
+  transparency. **Resizable:** initial size 508×464 px, minimum
+  480×160 px (WM-enforced) — drag any window **edge** (8 px band) or
   **corner** (16 px band) with the left button to resize it natively in
   that direction (native `ViewportCommand::BeginResize`, the same WM
   mechanism as the whole-window drag; the matching resize cursor is shown
@@ -44,7 +44,7 @@ shared texture.
   gaps shrink toward an 8 px minimum; the image rect follows the
   window's shape — `image_rect` keeps 10 px margins on the left and
   right, 48 px below the button row and 8 px above the bottom border,
-  448×408 px at the default 468×464 window).
+  488×408 px at the default 508×464 window).
 - **Whole-window dragging** from empty space (native
   `ViewportCommand::StartDrag`; works on X11 and KDE Wayland).
 - **Round close button** top-right (inset ~10 px): gray → light blue on
@@ -61,8 +61,14 @@ shared texture.
   whole-window drag are inert — no resize cursor at the screen edges, no
   `BeginResize`/`StartDrag` on press (the window can't be moved or
   resized) — and the Add/Delete crosshair covers the whole image.
-- **Tool model (top row: Save / Load / Add / Select / Delete / Fullscreen
-  / Close):**
+- **Minimize button** in the top row, immediately left of Fullscreen
+  (same 28×28 round style; its icon is a short horizontal line slightly
+  below center — drawn as a shape, not a glyph): a click sends the native
+  `ViewportCommand::Minimized(true)` — the window manager iconifies the
+  window; restoring it is the WM's job (e.g. from the taskbar), so the
+  button is one-way (no “selected” state).
+- **Tool model (top row: Save / Load / Add / Select / Delete / Minimize
+  / Fullscreen / Close):**
   **Add**, **Select** and **Delete** are *tool* buttons; the active one
   stays rendered in a solid “selected” state (accent background, brighter
   on hover, white label), the inactive ones in the usual gray (light-blue
@@ -180,7 +186,7 @@ shared texture.
   the center across window resizes and fits a foreign aspect without
   changing the zoom, `reset_view` shows the whole canvas centered), and
   the window-resize geometry (`button_row` reproduces the layout
-  at 468 px and stays ordered and inside the window at any width,
+  at 508 px and stays ordered and inside the window at any width,
   `resize_dir_at` maps edges/corners/interior).
 
 ## Interaction model
@@ -194,7 +200,7 @@ fix, only two widgets register claims each frame:
 1. canvas claim (image rect, `Sense::click_and_drag()` — hover, zoom,
    double-click reset — Select tool only; left-drag on the background is a
    no-op),
-2. Save, Load, Add, Select, Delete, Fullscreen, Close buttons
+2. Save, Load, Add, Select, Delete, Minimize, Fullscreen, Close buttons
    (`Sense::click_and_drag()`, `clicked()`).
 
 **Whole-window dragging and the edge/corner resize bands are claim-free** —
@@ -311,25 +317,28 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `with_transparent(true)`, `eframe::App::clear_color` → `[0,0,0,0]`; the
   dark rounded background is painted client-side with
   `rect_filled(..., Rounding::same(24.0), ...)`.
-- **Buttons:** Save / Load / Add / Select / Delete / Fullscreen / Close are
+- **Buttons:** Save / Load / Add / Select / Delete / Minimize / Fullscreen
+  / Close are
   all
   `ui.interact`
   claims over fixed rects (no layout space), drawn with the shared
   `round_button` helper (gray → light blue when the pointer is over it — a
   `contains_pointer()` hit test, *not* `hovered()`, so the highlight
   survives a native window move/resize; Save/Load/Add/Select/Delete with
-  a centered label, Fullscreen with one `rect_stroke` outline, Close with
+  a centered label, Minimize with one short horizontal `line_segment`,
+  Fullscreen with one `rect_stroke` outline, Close with
   two `line_segment` diagonals for the ×).
   The Add / Select / Delete *tool* buttons pass an `active` flag so the
   active tool
   renders in a solid “selected” state (accent `#2563eb`, brighter on
   hover, white label), distinct from the plain hover highlight. The rects
   come from the pure `button_row(width)` helper — five 64 px buttons plus
-  the 28 px Fullscreen and the 28 px Close, 10 px outer margins, equal
+  the 28 px Minimize, Fullscreen and Close, 10 px outer margins, equal
   gaps computed from the current window width (shrinking to an 8 px
-  minimum at the 444 px minimum width); at the default 468 px it is Save
+  minimum at the 480 px minimum width); at the default 508 px it is Save
   10–74, Load 86–150, Add 162–226, Select 238–302, Delete 314–378,
-  Fullscreen 390–418, Close 430–458 (all y 10–38, 12 px gaps). They sit in the top row *above* the image (the image starts
+  Minimize 390–418, Fullscreen 430–458, Close 470–498 (all y 10–38, 12
+  px gaps). They sit in the top row *above* the image (the image starts
   10 px below them); a click on a button can never fall through to a window
   drag or a resize, because `window_action_at` returns no window action over
   a button and the button's own `click_and_drag` claim handles the click.
@@ -369,21 +378,22 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   position** (Add tool click, converted to SVG units at the current view),
   not random.
 - **Top-row buttons:** width-adaptive — `button_row(width)` (see
-  *Buttons* above): at the default 468 px width, Save x 10–74,
+  *Buttons* above): at the default 508 px width, Save x 10–74,
   Load x 86–150, Add x 162–226, Select x 238–302, Delete x 314–378
-  (64×28), Fullscreen x 390–418 (28×28), Close x 430–458 (28×28), all
-  y 10–38, 12 px gaps, in the strip above the image
+  (64×28), Minimize x 390–418 (28×28), Fullscreen x 430–458 (28×28),
+  Close x 470–498 (28×28), all y 10–38, 12 px gaps, in the strip above
+  the image
   (the image starts at y 48).
 - **Sizing & position:** `image_rect(width, height)` — 10 px margin on
   the left and right, 48 px below the button row, 8 px above the bottom
-  border, each dimension floored at 10 px (448×408 px at the default
-  468×464 window). The image is *rectangular* and follows the window's
+  border, each dimension floored at 10 px (488×408 px at the default
+  508×464 window). The image is *rectangular* and follows the window's
   shape. The image starts 10 px
   below the top button row (top edge y 48) and ends 8 px above the
   bottom border — so it never overlaps the buttons. The
   SVG region rasterized is exactly the current view (no pan margin — resvg
   renders at the SVG `width`/`height`): always at `2 ×` the image size
-  (896×816 px at the default window — a 2× supersample, one ~1.5 ms resvg
+  (976×816 px at the default window — a 2× supersample, one ~1.5 ms resvg
   pass in a release build; ~46 ms in the unoptimized dev profile, so
   **run `cargo run --release`** for smooth drags), in every state — at
   rest and while a square is being dragged or the image is panned — so
@@ -408,7 +418,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   pos)` (corners win the overlap; the same
   function the tests exercise — one source of truth for band geometry).
   `main()` sets
-  `with_min_inner_size([444.0, 160.0])` so the window manager clamps
+  `with_min_inner_size([480.0, 160.0])` so the window manager clamps
   native resizes (and any future manual resize) to a size where the
   button row still fits (8 px minimum gap) and the image keeps 104 px.
   The image rect and button row are width/height-adaptive

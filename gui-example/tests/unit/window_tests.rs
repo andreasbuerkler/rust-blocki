@@ -52,14 +52,14 @@ fn resize_dir_at_maps_edges_corners_and_interior() {
 
 #[test]
 fn window_action_at_maps_buttons_bands_image_and_empty_space() {
-    let panel = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(468.0, 464.0));
+    let panel = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(508.0, 464.0));
     let img = image_rect(panel.width(), panel.height());
-    let (save, load, add, select, delete, full, close) = button_row(panel.width());
-    let buttons = [save, load, add, select, delete, full, close];
+    let (save, load, add, select, delete, min, full, close) = button_row(panel.width());
+    let buttons = [save, load, add, select, delete, min, full, close];
 
     // Outside the panel: no window action.
     assert_eq!(
-        window_action_at(panel, egui::pos2(500.0, 200.0), img, &buttons),
+        window_action_at(panel, egui::pos2(520.0, 200.0), img, &buttons),
         None
     );
 
@@ -79,9 +79,13 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
     assert_eq!(
         window_action_at(panel, egui::pos2(404.0, 24.0), img, &buttons),
         None
-    ); // Fullscreen
+    ); // Minimize
     assert_eq!(
         window_action_at(panel, egui::pos2(444.0, 24.0), img, &buttons),
+        None
+    ); // Fullscreen
+    assert_eq!(
+        window_action_at(panel, egui::pos2(484.0, 24.0), img, &buttons),
         None
     ); // Close
 
@@ -91,7 +95,7 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
         Some(WindowAction::BeginResize(egui::ResizeDirection::West))
     );
     assert_eq!(
-        window_action_at(panel, egui::pos2(464.0, 200.0), img, &buttons),
+        window_action_at(panel, egui::pos2(504.0, 200.0), img, &buttons),
         Some(WindowAction::BeginResize(egui::ResizeDirection::East))
     );
 
