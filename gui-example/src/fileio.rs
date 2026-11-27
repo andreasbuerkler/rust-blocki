@@ -11,6 +11,28 @@ use crate::svg::{build_save_svg, parse_saved_svg};
 /// feedback label before reverting to the default (see `feedback_label`).
 const FEEDBACK_SECS: f64 = 2.5;
 
+/// The outcome of a Save/Load attempt, reported briefly on the button
+/// (see `feedback_label`): `time` is the `InputState::time` of the
+/// attempt, `ok` whether it succeeded (drives the "Saved"/"Loaded" vs.
+/// "Failed" label), `detail` the hover message shown while the attempt
+/// is still fresh (< `FEEDBACK_SECS` old).
+#[derive(Debug, PartialEq)]
+pub(crate) struct Feedback {
+    pub(crate) time: f64,
+    pub(crate) ok: bool,
+    pub(crate) detail: String,
+}
+
+impl Feedback {
+    pub(crate) fn success(time: f64, detail: impl Into<String>) -> Self {
+        Self { time, ok: true, detail: detail.into() }
+    }
+
+    pub(crate) fn failure(time: f64, detail: impl Into<String>) -> Self {
+        Self { time, ok: false, detail: detail.into() }
+    }
+}
+
 impl App {
     /// The Save/Load button label + hover text for a (possibly stale)
     /// feedback entry: while the last attempt is fresh (< `FEEDBACK_SECS`) the
@@ -18,16 +40,16 @@ impl App {
     /// the attempt's detail message; once stale it reverts to
     /// `default_label` with its plain hover text.
     pub(crate) fn feedback_label(
-        feedback: &Option<(f64, bool, String)>,
+        feedback: &Option<Feedback>,
         now: f64,
         default_label: &str,
         success_label: &str,
         default_hover: &str,
     ) -> (String, String) {
         match feedback {
-            Some((t, ok, detail)) if now - *t < FEEDBACK_SECS => (
-                if *ok { success_label } else { "Failed" }.to_owned(),
-                detail.clone(),
+            Some(fb) if now - fb.time < FEEDBACK_SECS => (
+                if fb.ok { success_label } else { "Failed" }.to_owned(),
+                fb.detail.clone(),
             ),
             _ => (default_label.to_owned(), default_hover.to_owned()),
         }
@@ -50,12 +72,12 @@ impl App {
         // The raster size is the displayed image's raster size
         // (`tex_size` — always 2× the image rect, set by `show_svg`), so
         // the saved file uses exactly the same convention as the screen.
-        let pixel_size = self.tex_size;
+        let pixel_size = self.render.tex_size;
         // No grid and no hover hint in the saved file — both are screen
         // aids — but with the reconstruction metadata:
         // the position/size/style of every rectangle, as JSON in a
         // `<metadata>` element (see [`crate::svg::svg_metadata`]).
-        let svg = build_save_svg(&self.squares, self.view, pixel_size);
+        let svg = build_save_svg(&self.doc.squares, self.doc.view, pixel_size);
 
         // Native "Save as" dialog (blocks until the user picks a path or
         // cancels; `None` = cancelled → nothing to do).
@@ -69,9 +91,11 @@ impl App {
         };
 
         match std::fs::write(&path, svg) {
-            Ok(()) => self.save_feedback =
-                Some((now, true, format!("Saved to {}", path.display()))),
-            Err(err) => self.save_feedback = Some((now, false, format!("Save failed: {err}"))),
+            Ok(()) => self.feedback.save =
+                Some(Feedback::success(now, format!("Saved to {}", path.display()))),
+            Err(err) => {
+                self.feedback.save = Some(Feedback::failure(now, format!("Save failed: {err}")))
+            }
         }
     }
 
@@ -110,27 +134,26 @@ impl App {
                 // Replace the current image wholesale (the old squares are
                 // discarded) and restore the saved view; the texture is
                 // rebuilt on the next frame.
-                self.squares = squares;
-                self.view = view;
-                self.next_id = self.squares.len() as u32 + 1;
+                self.doc.squares = squares;
+                self.doc.view = view;
+                self.doc.next_id = self.doc.squares.len() as u32 + 1;
                 // Drop any in-flight interaction (the ids changed) and the
                 // stale hover hint — including a right-drag pan that was
                 // started before the load.
-                self.drag_state = None;
-                self.panning = false;
-                self.hint = None;
-                self.content_dirty = true;
-                self.load_feedback = Some((
+                self.interaction.drag_state = None;
+                self.interaction.panning = false;
+                self.interaction.hint = None;
+                self.render.content_dirty = true;
+                self.feedback.load = Some(Feedback::success(
                     now,
-                    true,
                     format!(
                         "Loaded {} rectangle(s) from {}",
-                        self.squares.len(),
+                        self.doc.squares.len(),
                         path.display()
                     ),
                 ));
             }
-            Err(err) => self.load_feedback = Some((now, false, err)),
+            Err(err) => self.feedback.load = Some(Feedback::failure(now, err)),
         }
     }
 }

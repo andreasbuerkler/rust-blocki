@@ -26,23 +26,23 @@ fn the_initial_placement_side_is_inside_the_range() {
     // the first Add click's side is already rolled (so the preview can
     // show it before the first click) and lies in the placement range:
     let app = app();
-    assert!(SQ_SIDE_MIN <= app.next_square_side && app.next_square_side <= SQ_SIDE_MAX);
+    assert!(SQ_SIDE_MIN <= app.doc.next_square_side && app.doc.next_square_side <= SQ_SIDE_MAX);
 }
 
 #[test]
 fn add_square_at_places_the_pre_rolled_side_and_rolls_the_next() {
     let mut app = app();
     // the placed square is exactly the size the preview showed:
-    let side1 = app.next_square_side;
+    let side1 = app.doc.next_square_side;
     app.add_square_at(egui::pos2(50.0, 50.0));
-    assert_eq!(app.squares.len(), 1);
-    assert_eq!(app.squares[0].size, egui::vec2(side1, side1));
+    assert_eq!(app.doc.squares.len(), 1);
+    assert_eq!(app.doc.squares[0].size, egui::vec2(side1, side1));
     // and a fresh in-range side is already rolled for the next
     // placement (and thus for the next preview):
-    assert!(SQ_SIDE_MIN <= app.next_square_side && app.next_square_side <= SQ_SIDE_MAX);
-    let side2 = app.next_square_side;
+    assert!(SQ_SIDE_MIN <= app.doc.next_square_side && app.doc.next_square_side <= SQ_SIDE_MAX);
+    let side2 = app.doc.next_square_side;
     app.add_square_at(egui::pos2(60.0, 60.0));
-    assert_eq!(app.squares.len(), 2);
-    assert_eq!(app.squares[1].size, egui::vec2(side2, side2));
-    assert!(SQ_SIDE_MIN <= app.next_square_side && app.next_square_side <= SQ_SIDE_MAX);
+    assert_eq!(app.doc.squares.len(), 2);
+    assert_eq!(app.doc.squares[1].size, egui::vec2(side2, side2));
+    assert!(SQ_SIDE_MIN <= app.doc.next_square_side && app.doc.next_square_side <= SQ_SIDE_MAX);
 }

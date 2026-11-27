@@ -223,6 +223,48 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
 }
 
 #[test]
+fn saved_svg_metadata_numbers_use_at_most_two_decimals() {
+    // The f32 → f64 conversion in the metadata used to leak the full
+    // 15-digit tail of every number; the saved file keeps the same
+    // 2-decimal precision as the `{:.2}` <rect> attributes:
+    let squares = [
+        Square {
+            id: 1,
+            center: egui::pos2(10.1267, 20.4567),
+            size: egui::vec2(30.5, 15.25),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        }, // rect (-5.1233, 12.8317, 30.5, 15.25)
+    ];
+    let view =
+        egui::Rect::from_min_size(egui::pos2(0.1234, 0.6543), egui::vec2(100.1267, 99.7534));
+    let saved = build_save_svg(&squares, view, egui::vec2(640.0, 640.0));
+    let text = metadata_text(&saved).unwrap();
+    // no number in the JSON may carry a third (or further) decimal:
+    let mut seen_dot = false;
+    let mut decimals = 0usize;
+    for b in text.bytes() {
+        if b == b'.' {
+            seen_dot = true;
+            decimals = 0;
+        } else if seen_dot && b.is_ascii_digit() {
+            decimals += 1;
+            assert!(decimals <= 2, "more than 2 decimals in metadata: {text}");
+        } else {
+            seen_dot = false; // a non-digit ends the decimal run
+        }
+    }
+    // and the rounding itself is the expected one (none of these values
+    // sits on a .005 half-boundary):
+    let json: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(json["viewBox"], serde_json::json!([0.12, 0.65, 100.13, 99.75]));
+    let rect = &json["rectangles"][0];
+    assert_eq!(rect["x"], serde_json::json!(-5.12));
+    assert_eq!(rect["y"], serde_json::json!(12.83));
+    assert_eq!(rect["width"], serde_json::json!(30.5));
+    assert_eq!(rect["height"], serde_json::json!(15.25));
+}
+
+#[test]
 fn load_roundtrip_restores_squares_and_view() {
     let squares = [
         sample_square(1), // rect (70, 70, 20, 20), #ff7a59

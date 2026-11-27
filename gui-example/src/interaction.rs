@@ -47,18 +47,15 @@ impl App {
         img_rect: egui::Rect,
         buttons: &[egui::Rect],
     ) {
-        let (pressed, pos) = ui.input(|i| {
-            let p = &i.pointer;
-            (p.primary_pressed(), p.interact_pos())
-        });
-        if pressed
-            && let Some(pos) = pos
+        let frame = PointerFrame::snapshot(ui);
+        if frame.primary_pressed
+            && let Some(pos) = frame.pos
             && let Some(action) = window_action_at(panel, pos, img_rect, buttons)
         {
             // The native operation that is about to start will lose its
             // terminating release to the WM (see above) — flag the hold
             // as a phantom so the Add tool's ghost is not left dead.
-            self.native_grab_release_lost = true;
+            self.interaction.native_grab_release_lost = true;
             match action {
                 WindowAction::StartDrag => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -79,7 +76,8 @@ impl App {
     /// cannot be moved or resized, so the bands are inert and the
     /// cursor is left unchanged at the screen edges.
     pub(crate) fn update_band_cursor(&self, ui: &mut egui::Ui, panel: egui::Rect, buttons: &[egui::Rect]) {
-        if let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        let frame = PointerFrame::snapshot(ui);
+        if let Some(pos) = frame.pos
             && !buttons.iter().any(|b| b.contains(pos))
             && let Some(dir) = resize_dir_at(panel, pos)
         {
@@ -103,8 +101,9 @@ impl App {
         buttons: &[egui::Rect],
         bands_active: bool,
     ) {
-        if (self.tool == Tool::Add || self.tool == Tool::Delete)
-            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        let frame = PointerFrame::snapshot(ui);
+        if (self.interaction.tool == Tool::Add || self.interaction.tool == Tool::Delete)
+            && let Some(pos) = frame.pos
             && img_rect.contains(pos)
             && !buttons.iter().any(|b| b.contains(pos))
             && (!bands_active || resize_dir_at(panel, pos).is_none())
@@ -131,28 +130,21 @@ impl App {
     /// where squares can be placed — at maximum zoom-out the whole region is
     /// visible and panning is a no-op.
     pub(crate) fn update_pan(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
-        let (pressed, released, pos, delta) = ui.input(|i| {
-            let p = &i.pointer;
-            (
-                p.secondary_pressed(),
-                p.secondary_released(),
-                p.interact_pos(),
-                p.delta(),
-            )
-        });
-        if pressed && pos.is_some_and(|p| img_rect.contains(p)) {
-            self.panning = true;
+        let frame = PointerFrame::snapshot(ui);
+        if frame.secondary_pressed && frame.pos.is_some_and(|p| img_rect.contains(p)) {
+            self.interaction.panning = true;
         }
-        if released {
-            self.panning = false;
+        if frame.secondary_released {
+            self.interaction.panning = false;
         }
-        if self.panning {
+        if self.interaction.panning {
             // Points per SVG unit at the current zoom; move the viewBox
             // against the pointer.
-            let scale = img_rect.width() / self.view.width();
-            self.view = self.view.translate(egui::vec2(-delta.x / scale, -delta.y / scale));
+            let scale = img_rect.width() / self.doc.view.width();
+            self.doc.view =
+                self.doc.view.translate(egui::vec2(-frame.delta.x / scale, -frame.delta.y / scale));
             // The pan is limited to the placeable region (see `clamp_view`).
-            self.view = clamp_view(self.view);
+            self.doc.view = clamp_view(self.doc.view);
         }
     }
 
@@ -196,85 +188,79 @@ impl App {
         // tool switch can actually carry a grab over: after a native
         // window move/resize the terminating release is lost (the WM eats
         // it), so a held grab persists until the next real click.
-        if self.tool != Tool::Select {
-            self.drag_state = None;
-            if self.hint.is_some() {
-                self.hint = None;
-                self.content_dirty = true;
+        if self.interaction.tool != Tool::Select {
+            self.interaction.drag_state = None;
+            if self.interaction.hint.is_some() {
+                self.interaction.hint = None;
+                self.render.content_dirty = true;
             }
             return;
         }
-        let (pressed, released, pos, delta) = ui.input(|i| {
-            let p = &i.pointer;
-            (
-                p.primary_pressed(),
-                p.primary_released(),
-                p.interact_pos(),
-                p.delta(),
-            )
-        });
+        let frame = PointerFrame::snapshot(ui);
 
         // A held grab follows the pointer (even if the pointer leaves the
         // square or the image — like egui's drag capture).
-        if let Some(state) = self.drag_state {
+        if let Some(state) = self.interaction.drag_state {
             match state {
                 // Move: the grabbed square follows the pointer delta
                 // (points per SVG unit at the current zoom). Applied on the
                 // release frame too, if that frame still has a delta — the
                 // grab is dropped only after this (below).
                 DragState::Move { id }
-                    if (delta.x != 0.0_f32 || delta.y != 0.0_f32)
-                        && let Some(sq) = self.squares.iter_mut().find(|s| s.id == id) =>
+                    if (frame.delta.x != 0.0_f32 || frame.delta.y != 0.0_f32)
+                        && let Some(sq) = self.doc.squares.iter_mut().find(|s| s.id == id) =>
                 {
-                    let scale = img_rect.width() / self.view.width();
-                    sq.center += delta / scale;
+                    let scale = img_rect.width() / self.doc.view.width();
+                    sq.center += frame.delta / scale;
                     // Keep the square inside the visible image (the current
                     // view); if it is larger than the view on an axis it
                     // stays flush with that view edge. `max`/`min` instead of
                     // `clamp` (which would panic when the rect is bigger than
                     // the view).
-                    let view = self.view;
+                    let view = self.doc.view;
                     let half = egui::vec2(sq.size.x, sq.size.y) / 2.0_f32;
                     sq.center.x = sq.center.x.max(view.min.x + half.x).min(view.max.x - half.x);
                     sq.center.y = sq.center.y.max(view.min.y + half.y).min(view.max.y - half.y);
                     // The SVG content changed → re-rasterize on the next frame.
-                    self.content_dirty = true;
+                    self.render.content_dirty = true;
                 }
                 // Resize: the shape anchored at the fixed side(s) extends
                 // in its grab direction to the pointer's SVG position
                 // (`screen_to_svg` at the current view).
-                DragState::Resize { id, zone, anchor, dir } if !released && let Some(pos) = pos => {
-                    let grab = screen_to_svg(self.view, img_rect, pos);
-                    if let Some(sq) = self.squares.iter_mut().find(|s| s.id == id) {
-                        resize_square(sq, anchor, dir, zone, grab, self.view);
+                DragState::Resize { id, zone, anchor, dir }
+                    if !frame.primary_released && let Some(pos) = frame.pos =>
+                {
+                    let grab = screen_to_svg(self.doc.view, img_rect, pos);
+                    if let Some(sq) = self.doc.squares.iter_mut().find(|s| s.id == id) {
+                        resize_square(sq, anchor, dir, zone, grab, self.doc.view);
                     }
                     // The SVG content changed → re-rasterize on the next frame.
-                    self.content_dirty = true;
+                    self.render.content_dirty = true;
                 }
                 _ => {}
             }
         }
 
         // Release drops the grab (after the final state above was applied).
-        if released {
-            self.drag_state = None;
+        if frame.primary_released {
+            self.interaction.drag_state = None;
         }
 
         // A left press grabs the frontmost square under the pointer — its
         // center (move) or outline band (resize) — the shared hit test
         // (see `frontmost_hit`), which only hits inside the image rect.
-        if pressed && let Some(pos) = pos
-            && let Some(SquareHint { id, zone }) = frontmost_hit(self.view, &self.squares, pos, img_rect)
-            && let Some(sq) = self.squares.iter().find(|s| s.id == id)
+        if frame.primary_pressed && let Some(pos) = frame.pos
+            && let Some(SquareHint { id, zone }) = frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect)
+            && let Some(sq) = self.doc.squares.iter().find(|s| s.id == id)
         {
             if zone.is_edge() {
                 // Per axis, the side opposite the grab point stays
                 // fixed; the grabbed edge extends from it.
-                let grab = screen_to_svg(self.view, img_rect, pos);
+                let grab = screen_to_svg(self.doc.view, img_rect, pos);
                 let (anchor, dir) = anchor_and_dir(sq, grab);
-                self.drag_state = Some(DragState::Resize { id, zone, anchor, dir });
+                self.interaction.drag_state = Some(DragState::Resize { id, zone, anchor, dir });
             } else {
-                self.drag_state = Some(DragState::Move { id });
+                self.interaction.drag_state = Some(DragState::Move { id });
             }
         }
 
@@ -284,12 +270,17 @@ impl App {
         // (the hint is passed to `build_screen_svg`); the re-raster happens only
         // when the hint actually changes.
         let hint = self
+            .interaction
             .drag_state
             .map(DragState::hint)
-            .or_else(|| pos.and_then(|pos| frontmost_hit(self.view, &self.squares, pos, img_rect)));
-        if hint != self.hint {
-            self.hint = hint;
-            self.content_dirty = true;
+            .or_else(|| {
+                frame
+                    .pos
+                    .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect))
+            });
+        if hint != self.interaction.hint {
+            self.interaction.hint = hint;
+            self.render.content_dirty = true;
         }
     }
 
@@ -327,28 +318,21 @@ impl App {
     /// in [`crate::App::update_pan`] — one-shot on the press frame, no egui claim —
     /// so it cannot leave a stale interaction behind.
     pub(crate) fn update_add(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
-        if self.tool != Tool::Add {
+        if self.interaction.tool != Tool::Add {
             // A stale preview (switched away from the Add tool) is a
             // screen aid like the Select-tool hint: clear it — the same
             // invariant `update_square_drag` applies to the hint.
-            if self.preview.is_some() {
-                self.preview = None;
-                self.content_dirty = true;
+            if self.interaction.preview.is_some() {
+                self.interaction.preview = None;
+                self.render.content_dirty = true;
             }
             return;
         }
-        let (pressed, down, pos) = ui.input(|i| {
-            let p = &i.pointer;
-            (
-                p.primary_pressed(),
-                p.primary_down(),
-                p.interact_pos(),
-            )
-        });
-        if pressed && let Some(pos) = pos && img_rect.contains(pos) {
+        let frame = PointerFrame::snapshot(ui);
+        if frame.primary_pressed && let Some(pos) = frame.pos && img_rect.contains(pos) {
             // Cursor screen point → SVG units at the current view (the
             // same mapping `update_square_drag` uses for its hit test).
-            let center = screen_to_svg(self.view, img_rect, pos);
+            let center = screen_to_svg(self.doc.view, img_rect, pos);
             self.add_square_at(center);
         }
         // Is the primary button *really* held? A real hold hides the
@@ -363,23 +347,27 @@ impl App {
         // state recovers or a fresh press lands over the image (a press
         // that cannot have initiated the native op —
         // `window_action_at` never fires over the image).
-        let pressed_over_image = pressed && pos.is_some_and(|p| img_rect.contains(p));
-        let (held, release_lost) =
-            primary_really_held(down, pressed_over_image, self.native_grab_release_lost);
-        self.native_grab_release_lost = release_lost;
+        let pressed_over_image =
+            frame.primary_pressed && frame.pos.is_some_and(|p| img_rect.contains(p));
+        let (held, release_lost) = primary_really_held(
+            frame.primary_down,
+            pressed_over_image,
+            self.interaction.native_grab_release_lost,
+        );
+        self.interaction.native_grab_release_lost = release_lost;
         let preview = if held {
             None
         } else {
-            pos.filter(|p| img_rect.contains(*p)).map(|p| Square {
+            frame.pos.filter(|p| img_rect.contains(*p)).map(|p| Square {
                 id: 0, // a ghost, not a real square — the id is unused
-                center: screen_to_svg(self.view, img_rect, p),
-                size: egui::vec2(self.next_square_side, self.next_square_side),
+                center: screen_to_svg(self.doc.view, img_rect, p),
+                size: egui::vec2(self.doc.next_square_side, self.doc.next_square_side),
                 color: self.next_square_color(),
             })
         };
-        if preview != self.preview {
-            self.preview = preview;
-            self.content_dirty = true;
+        if preview != self.interaction.preview {
+            self.interaction.preview = preview;
+            self.render.content_dirty = true;
         }
     }
 
@@ -396,29 +384,63 @@ impl App {
     /// the Select tool (`App::hint`), so the user sees which square a left
     /// click would remove; the hint is cleared after a successful delete.
     pub(crate) fn update_delete(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
-        if self.tool != Tool::Delete {
+        if self.interaction.tool != Tool::Delete {
             return;
         }
-        let (pressed, pos) = ui.input(|i| {
-            let p = &i.pointer;
-            (p.primary_pressed(), p.interact_pos())
-        });
+        let frame = PointerFrame::snapshot(ui);
         // The square under the pointer (frontmost first) and its zone — the
         // shared hit test (see `frontmost_hit`), which only hits inside the
         // image rect, so a square bigger than the current view cannot be
         // highlighted or removed from over the button row or the margins;
         // only the id matters for a delete.
-        let hit = pos
-            .and_then(|pos| frontmost_hit(self.view, &self.squares, pos, img_rect));
-        if hit != self.hint {
-            self.hint = hit;
-            self.content_dirty = true;
+        let hit = frame
+            .pos
+            .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect));
+        if hit != self.interaction.hint {
+            self.interaction.hint = hit;
+            self.render.content_dirty = true;
         }
-        if pressed && let Some(SquareHint { id, .. }) = hit {
-            self.squares.retain(|s| s.id != id);
-            self.hint = None;
-            self.content_dirty = true;
+        if frame.primary_pressed && let Some(SquareHint { id, .. }) = hit {
+            self.doc.squares.retain(|s| s.id != id);
+            self.interaction.hint = None;
+            self.render.content_dirty = true;
         }
+    }
+}
+
+/// The per-frame slice of the pointer state the interaction layer needs:
+/// both buttons' press / release / down flags, the pointer position, and
+/// the frame delta. One [`PointerFrame::snapshot`] replaces the seven
+/// near-identical `ui.input` tuple extractions the `update_*` methods
+/// used to repeat; every field is `Copy`, so the struct is built
+/// entirely inside the `ui.input` closure (no borrowed egui state escapes
+/// it) and snapshotting is cheap even where a method only uses one or two
+/// fields.
+#[derive(Clone, Copy)]
+struct PointerFrame {
+    primary_pressed: bool,
+    primary_released: bool,
+    primary_down: bool,
+    secondary_pressed: bool,
+    secondary_released: bool,
+    pos: Option<egui::Pos2>,
+    delta: egui::Vec2,
+}
+
+impl PointerFrame {
+    fn snapshot(ui: &egui::Ui) -> Self {
+        ui.input(|i| {
+            let p = &i.pointer;
+            Self {
+                primary_pressed: p.primary_pressed(),
+                primary_released: p.primary_released(),
+                primary_down: p.primary_down(),
+                secondary_pressed: p.secondary_pressed(),
+                secondary_released: p.secondary_released(),
+                pos: p.interact_pos(),
+                delta: p.delta(),
+            }
+        })
     }
 }
 

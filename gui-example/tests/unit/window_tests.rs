@@ -54,8 +54,8 @@ fn resize_dir_at_maps_edges_corners_and_interior() {
 fn window_action_at_maps_buttons_bands_image_and_empty_space() {
     let panel = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(508.0, 464.0));
     let img = image_rect(panel.width(), panel.height());
-    let (save, load, add, select, delete, min, full, close) = button_row(panel.width());
-    let buttons = [save, load, add, select, delete, min, full, close];
+    let row = button_row(panel.width());
+    let buttons = row.all();
 
     // Outside the panel: no window action.
     assert_eq!(

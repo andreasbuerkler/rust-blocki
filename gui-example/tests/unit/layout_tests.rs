@@ -10,7 +10,16 @@ use super::*;
 
 #[test]
 fn button_row_layout_at_508() {
-    let (save, load, add, select, delete, min, full, close) = button_row(508.0_f32);
+    let ButtonRects {
+        save,
+        load,
+        add,
+        select,
+        delete,
+        minimize: min,
+        fullscreen: full,
+        close,
+    } = button_row(508.0_f32);
     let at =
         |x: f32, w: f32| egui::Rect::from_min_max(egui::pos2(x, 10.0), egui::pos2(x + w, 38.0));
     assert_eq!(save, at(10.0, 64.0));
@@ -26,7 +35,16 @@ fn button_row_layout_at_508() {
 #[test]
 fn button_row_stays_inside_and_ordered_at_any_width() {
     for width in [480.0_f32, 508.0_f32, 800.0_f32] {
-        let (save, load, add, select, delete, min, full, close) = button_row(width);
+        let ButtonRects {
+            save,
+            load,
+            add,
+            select,
+            delete,
+            minimize: min,
+            fullscreen: full,
+            close,
+        } = button_row(width);
         assert!(save.min.x >= 0.0_f32);
         assert!(save.max.x <= load.min.x + 1e-6);
         assert!(load.max.x <= add.min.x + 1e-6);

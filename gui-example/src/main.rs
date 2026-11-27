@@ -9,11 +9,43 @@ mod svg;
 mod view;
 mod window;
 
+use crate::fileio::Feedback;
 use crate::layout::{
-    button_row, image_rect, round_button, text_button, WIN_MIN_HEIGHT, WIN_MIN_WIDTH,
+    button_row, image_rect, round_button, text_button, WIN_MIN_HEIGHT, WIN_MIN_WIDTH, WIN_RADIUS,
 };
 use crate::model::{DragState, IMG_SIZE, Square, SquareHint, Tool};
 
+/// The document being edited: the squares, the current view, and the
+/// roll for the next **Add** (its id and pre-rolled side), plus the RNG
+/// state behind the random sides.
+struct Document {
+    /// Squares drawn inside the SVG (SVG units, image space `0..160`).
+    /// Empty at startup — the image starts with just the background.
+    squares: Vec<Square>,
+    /// Id for the next square to add.
+    next_id: u32,
+    /// Side (SVG units) the next **Add** click will place: pre-rolled
+    /// from the `SQ_SIDE_MIN`–`SQ_SIDE_MAX` range (see
+    /// `roll_square_side`) so the placement preview shows the exact size
+    /// the click will place; `add_square_at` consumes it and rolls a
+    /// fresh one (the same idiom as `next_square_color`).
+    next_square_side: f32,
+    /// Current visible viewBox of the SVG: top-left `min` + size, in SVG
+    /// units. The view always keeps the image area's aspect ratio
+    /// (uniform scale, no distortion — see `fit_view_aspect`); a window
+    /// resize keeps the zoom level (SVG units per pixel) constant — the
+    /// view scales with the image size instead.
+    /// Right-dragging over the image pans it, the scroll wheel zooms it,
+    /// and a double-click resets it to the view showing the whole 160×160
+    /// canvas at the image's aspect (`reset_view`; exactly `0 0 160 160`
+    /// for a square image).
+    view: egui::Rect,
+    /// xorshift64* RNG state (no extra dependency): the random side of
+    /// the squares added (pre-rolled into `next_square_side`; the
+    /// position is the cursor position and the color is the next of a
+    /// fixed palette cycle — see `add_square_at`).
+    rng: u64,
+}
 
 // Texture raster strategy. Raster pass cost (resvg, measured 2026-11-21
 // on this machine, 0–25 squares): dev profile 340² ≈ 21 ms, 680² ≈ 46 ms;
@@ -32,17 +64,9 @@ use crate::model::{DragState, IMG_SIZE, Square, SquareHint, Tool};
 // 200 ms per re-raster in the dev profile: the square drag ran at ~5 fps
 // and kept dropping.
 
-struct App {
-    /// Current visible viewBox of the SVG: top-left `min` + size, in SVG
-    /// units. The view always keeps the image area's aspect ratio
-    /// (uniform scale, no distortion — see `fit_view_aspect`); a window
-    /// resize keeps the zoom level (SVG units per pixel) constant — the
-    /// view scales with the image size instead.
-    /// Right-dragging over the image pans it, the scroll wheel zooms it,
-    /// and a double-click resets it to the view showing the whole 160×160
-    /// canvas at the image's aspect (`reset_view`; exactly `0 0 160 160`
-    /// for a square image).
-    view: egui::Rect,
+/// The render state: the rasterized SVG texture and the bookkeeping
+/// that decides when it must be rebuilt.
+struct RenderState {
     /// Region of the SVG (top-left + size) that the current texture covers
     /// — always exactly the view at the moment of the last rasterization.
     rendered: egui::Rect,
@@ -69,31 +93,13 @@ struct App {
     /// content changed, so the texture must be re-rasterized on the next
     /// frame.
     content_dirty: bool,
-    /// Squares drawn inside the SVG (SVG units, image space `0..160`).
-    /// Empty at startup — the image starts with just the background.
-    squares: Vec<Square>,
-    /// Id for the next square to add.
-    next_id: u32,
-    /// Side (SVG units) the next **Add** click will place: pre-rolled
-    /// from the `SQ_SIDE_MIN`–`SQ_SIDE_MAX` range (see
-    /// `roll_square_side`) so the placement preview shows the exact size
-    /// the click will place; `add_square_at` consumes it and rolls a
-    /// fresh one (the same idiom as `next_square_color`).
-    next_square_side: f32,
-    /// xorshift64* RNG state (no extra dependency): the random side of
-    /// the squares added (pre-rolled into `next_square_side`; the
-    /// position is the cursor position and the color is the next of a
-    /// fixed palette cycle — see `add_square_at`).
-    rng: u64,
-    /// Set while the terminating release of a native window move/resize
-    /// we started is lost (the WM eats it during the pointer grab, so
-    /// egui's `primary_down()` stays stuck `true` until the user's next
-    /// real click): that "hold" is a *phantom* and must not hide the
-    /// Add tool's placement ghost. Set by `window_move_or_resize`;
-    /// cleared by the `primary_really_held` gate (in `interaction.rs`)
-    /// once the down state recovers or a fresh press lands over the
-    /// image — a press that cannot have initiated the native op.
-    native_grab_release_lost: bool,
+}
+
+/// The interaction state: the active tool and the live pointer state —
+/// an in-flight pan or square drag, the hover hint, the Add-tool
+/// placement preview, and the phantom-hold flag after a native window
+/// move/resize.
+struct InteractionState {
     /// The active left-mouse tool over the image (selected with the Add /
     /// Select / Delete buttons in the top row): `Select` (the default)
     /// makes a left press on a square move it (center) or resize it
@@ -138,14 +144,44 @@ struct App {
     /// `<rect>` after the squares (on top): nothing is drawn with egui,
     /// and the saved file (`build_save_svg`) never carries a preview.
     preview: Option<Square>,
+    /// Set while the terminating release of a native window move/resize
+    /// we started is lost (the WM eats it during the pointer grab, so
+    /// egui's `primary_down()` stays stuck `true` until the user's next
+    /// real click): that "hold" is a *phantom* and must not hide the
+    /// Add tool's placement ghost. Set by `window_move_or_resize`;
+    /// cleared by the `primary_really_held` gate (in `interaction.rs`)
+    /// once the down state recovers or a fresh press lands over the
+    /// image — a press that cannot have initiated the native op.
+    native_grab_release_lost: bool,
+}
 
-    /// Last save attempt: (time, success, detail message). Shown on the Save
-    /// button for a couple of seconds, then the label reverts to "Save".
-    save_feedback: Option<(f64, bool, String)>,
-    /// Last load attempt: (time, success, detail message). Shown on the
-    /// Load button for a couple of seconds, then the label reverts to
-    /// "Load".
-    load_feedback: Option<(f64, bool, String)>,
+/// The feedback of the last Save and Load attempt: each is shown on its
+/// button for a couple of seconds, then the label reverts.
+struct FeedbackState {
+    /// Last save attempt ([`Feedback`]: time, success, detail message).
+    /// Shown on the Save button for a couple of seconds, then the label
+    /// reverts to "Save".
+    save: Option<Feedback>,
+    /// Last load attempt ([`Feedback`]: time, success, detail message).
+    /// Shown on the Load button for a couple of seconds, then the label
+    /// reverts to "Load".
+    load: Option<Feedback>,
+}
+
+/// The app: the document being edited (`doc`), its rasterized texture
+/// and rebuild bookkeeping (`render`), the active tool and live pointer
+/// state (`interaction`), and the Save/Load feedback labels
+/// (`feedback`).
+struct App {
+    /// The document being edited: squares, view, the next-Add roll, RNG.
+    doc: Document,
+    /// The rasterized SVG texture and when it must be rebuilt.
+    render: RenderState,
+    /// The active tool and the live pointer state (pan, drag, hint,
+    /// preview, phantom hold).
+    interaction: InteractionState,
+    /// The last Save/Load feedback labels.
+    feedback: FeedbackState,
 }
 
 impl App {
@@ -166,30 +202,38 @@ impl App {
     /// the tests can't call `new`).
     fn from_seed(seed: u64) -> Self {
         let mut app = Self {
-            view: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(IMG_SIZE, IMG_SIZE)),
-            rendered: egui::Rect::NOTHING,
-            tex_size: egui::vec2(0.0_f32, 0.0_f32),
-            img_size: egui::vec2(0.0_f32, 0.0_f32),
-            svg_texture: None,
-            svg_error: None,
-            content_dirty: false,
-            squares: Vec::new(),
-            next_id: 1,
-            next_square_side: 0.0,
-            rng: seed,
-            native_grab_release_lost: false,
-            tool: Tool::Select,
-            panning: false,
-            drag_state: None,
-            hint: None,
-            preview: None,
-            save_feedback: None,
-            load_feedback: None,
+            doc: Document {
+                squares: Vec::new(),
+                next_id: 1,
+                next_square_side: 0.0,
+                view: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(IMG_SIZE, IMG_SIZE)),
+                rng: seed,
+            },
+            render: RenderState {
+                rendered: egui::Rect::NOTHING,
+                tex_size: egui::vec2(0.0_f32, 0.0_f32),
+                img_size: egui::vec2(0.0_f32, 0.0_f32),
+                svg_texture: None,
+                svg_error: None,
+                content_dirty: false,
+            },
+            interaction: InteractionState {
+                tool: Tool::Select,
+                panning: false,
+                drag_state: None,
+                hint: None,
+                preview: None,
+                native_grab_release_lost: false,
+            },
+            feedback: FeedbackState {
+                save: None,
+                load: None,
+            },
         };
         // Pre-roll the side the first Add click will place: the placement
         // preview shows exactly that size (`add_square_at` consumes it
         // and rolls the next):
-        app.next_square_side = app.roll_square_side();
+        app.doc.next_square_side = app.roll_square_side();
         app
     }
 }
@@ -204,19 +248,19 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // The Save/Load labels depend on `save_feedback` / `load_feedback`
+        // The Save/Load labels depend on `feedback.save` / `feedback.load`
         // + the current time; compute them before the panel closure (which
         // borrows `self` mutably for `show_svg` / `add_square_at`).
         let now = ctx.input(|i| i.time);
         let (save_label, save_hover) = Self::feedback_label(
-            &self.save_feedback,
+            &self.feedback.save,
             now,
             "Save",
             "Saved",
             "Save the current image as an SVG file",
         );
         let (load_label, load_hover) = Self::feedback_label(
-            &self.load_feedback,
+            &self.feedback.load,
             now,
             "Load",
             "Loaded",
@@ -230,7 +274,7 @@ impl eframe::App for App {
             // this rounded rect is visible and the four corners stay see-through.
             ui.painter().rect_filled(
                 ui.max_rect().shrink2(egui::vec2(1.0, 1.0)),
-                egui::Rounding::same(24.0),
+                egui::Rounding::same(WIN_RADIUS),
                 egui::Color32::from_gray(30),
             );
 
@@ -240,26 +284,8 @@ impl eframe::App for App {
             // window interactions below, so the hit tests and the rendering
             // share one source of truth.
             let img_rect = image_rect(panel.width(), panel.height());
-            let (
-                save_rect,
-                load_rect,
-                add_rect,
-                select_rect,
-                delete_rect,
-                min_rect,
-                full_rect,
-                close_rect,
-            ) = button_row(panel.width());
-            let buttons = [
-                save_rect,
-                load_rect,
-                add_rect,
-                select_rect,
-                delete_rect,
-                min_rect,
-                full_rect,
-                close_rect
-            ];
+            let row = button_row(panel.width());
+            let buttons = row.all();
 
             // Window move/resize, the resize-band cursor, and the
             // Add/Delete tool cursor — all claim-free (see the methods).
@@ -284,16 +310,16 @@ impl eframe::App for App {
             // Top row (12 px gaps at the default 508 px width, shrinking to
             // 8 px at the minimum width): Save, Load, Add, Select, Delete,
             // Minimize, Fullscreen, Close — all y 10–38 (see `button_row`).
-            self.tool_buttons(ui, add_rect, select_rect, delete_rect);
+            self.tool_buttons(ui, row.add, row.select, row.delete);
             self.save_load_buttons(
                 ctx,
                 ui,
-                (save_rect, &save_label, &save_hover),
-                (load_rect, &load_label, &load_hover),
+                (row.save, &save_label, &save_hover),
+                (row.load, &load_label, &load_hover),
             );
-            self.minimize_button(ctx, ui, min_rect);
-            self.full_screen_button(ctx, ui, full_rect);
-            self.close_button(ctx, ui, close_rect);
+            self.minimize_button(ctx, ui, row.minimize);
+            self.full_screen_button(ctx, ui, row.fullscreen);
+            self.close_button(ctx, ui, row.close);
         });
     }
 }
@@ -313,9 +339,9 @@ impl App {
         // the Add tool — while it is the active tool (rendered in the
         // "selected" state), a left click on the image places a new
         // square at the cursor position (see `update_add`).
-        let add = text_button(ui, "add_button", add_rect, self.tool == Tool::Add, "Add");
+        let add = text_button(ui, "add_button", add_rect, self.interaction.tool == Tool::Add, "Add");
         if add.clicked() {
-            self.tool = Tool::Add;
+            self.interaction.tool = Tool::Add;
         }
         add.on_hover_text("Add tool: left-click on the image to place a new square");
 
@@ -324,9 +350,9 @@ impl App {
         // a left press on a square moves it (center) or resizes it
         // (outline band) — grab-and-hold (see `update_square_drag`).
         let select =
-            text_button(ui, "select_button", select_rect, self.tool == Tool::Select, "Select");
+            text_button(ui, "select_button", select_rect, self.interaction.tool == Tool::Select, "Select");
         if select.clicked() {
-            self.tool = Tool::Select;
+            self.interaction.tool = Tool::Select;
         }
         select.on_hover_text("Select tool: left-drag a square's center to move it, its edge to resize it");
 
@@ -335,9 +361,9 @@ impl App {
         // highlighted (frontmost) square under the cursor is removed
         // by a left click (see `update_delete`).
         let delete =
-            text_button(ui, "delete_button", delete_rect, self.tool == Tool::Delete, "Delete");
+            text_button(ui, "delete_button", delete_rect, self.interaction.tool == Tool::Delete, "Delete");
         if delete.clicked() {
-            self.tool = Tool::Delete;
+            self.interaction.tool = Tool::Delete;
         }
         delete.on_hover_text("Delete tool: left-click a square to remove it");
     }

@@ -240,7 +240,7 @@ fn frontmost_hit_ignores_positions_outside_the_image_rect() {
 fn screen_to_svg_maps_the_image_into_the_view() {
     // f32 rounding: compare with a tolerance, not `assert_eq`:
     let near = |a: egui::Pos2, b: egui::Pos2| a.distance(b) < 1e-3_f32;
-    // The default 408×408 image over the 160×160 canvas (scale
+    // A 408×408 image over the 160×160 canvas (scale
     // 160/408): the image corners and center map to the view corners
     // and center:
     let view = egui::Rect::from_min_size(

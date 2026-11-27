@@ -185,6 +185,11 @@ pub(crate) const RX: f32 = 3.0_f32;
 /// Default outline width of a square (SVG units).
 pub(crate) const STROKE_WIDTH: f32 = 0.8_f32;
 
+/// Outline width when a square's outline band is hovered / being resized
+/// (SVG units): clearly wider than the default, so a left press there
+/// reads as "resize" (the restyle in `build_svg`).
+pub(crate) const STROKE_EDGE_HOVER_WIDTH: f32 = 1.6_f32;
+
 /// Side of a new square (SVG units): a random draw from this range when
 /// a square is placed (`App::add_square_at`) — new objects start as
 /// true squares.

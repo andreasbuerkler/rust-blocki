@@ -2,7 +2,8 @@ use eframe::egui;
 
 use crate::model::{
     FILL_CENTER_HOVER, IMG_SIZE, MAX_VIEW, MIN_VIEW, PALETTE, PREVIEW_OPACITY, RX,
-    STROKE_DEFAULT, STROKE_EDGE_HOVER, STROKE_WIDTH, Square, SquareHint, Zone,
+    STROKE_DEFAULT, STROKE_EDGE_HOVER, STROKE_EDGE_HOVER_WIDTH, STROKE_WIDTH,
+    Square, SquareHint, Zone,
 };
 use crate::view::clamp_view;
 
@@ -48,20 +49,27 @@ pub(crate) fn grid_line_d(view: egui::Rect, step: f32) -> String {
 /// the saved format has a single source. It contains no XML-special
 /// characters (`<`, `>`, `&`), so it can be embedded as plain text in
 /// the SVG's `<metadata>` element.
+///
+/// Every number is rounded to at most 2 decimals ([`round2`]) — the same
+/// precision the `{:.2}` `<rect>` attributes use. Without it, the
+/// `f32 → f64` conversion leaks a 15-digit tail into the JSON (e.g.
+/// `12.831699371337891`).
+///
+/// Test: `saved_svg_metadata_numbers_use_at_most_two_decimals`.
 pub(crate) fn svg_metadata(squares: &[Square], view: egui::Rect) -> String {
     let doc = MetaDoc {
         format: "squares-svg".into(),
         version: 1,
         generator: "gui-example".into(),
         view_box: Some([
-            view.min.x as f64,
-            view.min.y as f64,
-            view.width() as f64,
-            view.height() as f64,
+            round2(view.min.x as f64),
+            round2(view.min.y as f64),
+            round2(view.width() as f64),
+            round2(view.height() as f64),
         ]),
         canvas: Some(MetaCanvas {
-            width: IMG_SIZE as f64,
-            height: IMG_SIZE as f64,
+            width: round2(IMG_SIZE as f64),
+            height: round2(IMG_SIZE as f64),
         }),
         rectangles: squares
             .iter()
@@ -70,20 +78,27 @@ pub(crate) fn svg_metadata(squares: &[Square], view: egui::Rect) -> String {
                 MetaRect {
                     id: Some(sq.id),
                     shape: Some("rect".into()),
-                    x: r.min.x as f64,
-                    y: r.min.y as f64,
-                    width: r.width() as f64,
-                    height: r.height() as f64,
-                    rx: Some(RX as f64),
+                    x: round2(r.min.x as f64),
+                    y: round2(r.min.y as f64),
+                    width: round2(r.width() as f64),
+                    height: round2(r.height() as f64),
+                    rx: Some(round2(RX as f64)),
                     fill: Some(hex_color(sq.color)),
                     stroke: Some(hex_rgb(STROKE_DEFAULT)),
-                    stroke_width: Some(STROKE_WIDTH as f64),
+                    stroke_width: Some(round2(STROKE_WIDTH as f64)),
                 }
             })
             .collect(),
     };
     // Only strings and numbers — serialization cannot fail.
     serde_json::to_string(&doc).expect("metadata is plain strings and numbers")
+}
+
+/// Round to 2 decimals: the saved file's number precision (the `<rect>`
+/// attributes are formatted with `{:.2}`; the metadata JSON matches it —
+/// see [`svg_metadata`]).
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
 }
 
 /// Build the on-screen SVG: the grid background (a screen aid) plus one
@@ -100,7 +115,7 @@ pub(crate) fn build_screen_svg(
     hint: Option<SquareHint>,
     preview: Option<Square>,
 ) -> String {
-    build_svg(squares, view, pixel_size, true, hint, preview, false)
+    build_svg(squares, view, pixel_size, BuildOptions::screen(hint, preview))
 }
 
 /// Build the saved-file SVG: the squares on a transparent background — no
@@ -113,7 +128,44 @@ pub(crate) fn build_save_svg(
     view: egui::Rect,
     pixel_size: egui::Vec2,
 ) -> String {
-    build_svg(squares, view, pixel_size, false, None, None, true)
+    build_svg(squares, view, pixel_size, BuildOptions::save())
+}
+
+/// What to include in an SVG build (see [`build_svg`]): named options
+/// instead of a positional run of booleans and `Option`s — the two build
+/// flavors (on-screen vs. saved file) each set a small, self-describing
+/// subset via the [`BuildOptions::screen`] / [`BuildOptions::save`] constructors.
+struct BuildOptions {
+    /// Graph-paper grid background (a screen aid — on-screen builds only).
+    with_grid: bool,
+    /// The `<metadata>` reconstruction element (saved files only).
+    with_metadata: bool,
+    /// The hover highlight: hovered square + zone (a screen aid — on-screen builds only).
+    hint: Option<SquareHint>,
+    /// The Add tool's placement ghost (a screen aid — on-screen builds only).
+    preview: Option<Square>,
+}
+
+impl BuildOptions {
+    /// The on-screen flavor: grid + hover hint + placement ghost, never metadata.
+    fn screen(hint: Option<SquareHint>, preview: Option<Square>) -> Self {
+        Self {
+            with_grid: true,
+            with_metadata: false,
+            hint,
+            preview,
+        }
+    }
+
+    /// The saved-file flavor: no grid, no screen aids, with metadata.
+    fn save() -> Self {
+        Self {
+            with_grid: false,
+            with_metadata: true,
+            hint: None,
+            preview: None,
+        }
+    }
 }
 
 /// The single SVG builder behind [`build_screen_svg`] and
@@ -145,11 +197,9 @@ fn build_svg(
     squares: &[Square],
     view: egui::Rect,
     pixel_size: egui::Vec2,
-    with_grid: bool,
-    hint: Option<SquareHint>,
-    preview: Option<Square>,
-    with_metadata: bool,
+    opts: BuildOptions,
 ) -> String {
+    let BuildOptions { with_grid, with_metadata, hint, preview } = opts;
     let mut svg = String::with_capacity(1024 + 112 * squares.len());
     svg.push_str(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.0}" height="{:.0}" viewBox="{:.2} {:.2} {:.2} {:.2}">"#,
@@ -196,7 +246,7 @@ fn build_svg(
             hex_color(sq.color)
         };
         let (stroke, stroke_width) = if edge_hint {
-            (hex_rgb(STROKE_EDGE_HOVER), 1.6_f32)
+            (hex_rgb(STROKE_EDGE_HOVER), STROKE_EDGE_HOVER_WIDTH)
         } else {
             (hex_rgb(STROKE_DEFAULT), STROKE_WIDTH)
         };

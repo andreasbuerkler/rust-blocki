@@ -8,11 +8,16 @@ pub(crate) const WIN_MIN_WIDTH: f32 = 480.0_f32;
 
 pub(crate) const WIN_MIN_HEIGHT: f32 = 160.0_f32;
 
+/// Corner radius (px) of the rounded window background: the OS window is
+/// transparent and borderless, so only this rounded rect is visible and
+/// the four corners stay see-through (painted in `App::update`).
+pub(crate) const WIN_RADIUS: f32 = 24.0_f32;
+
 /// Corner radius for the pill buttons ([`round_button`]): a value large
 /// enough that both short ends become full semicircles at any button size.
 pub(crate) const PILL_RADIUS: f32 = 99.0_f32;
 
-/// Top-row button layout for a window of the given width (panel-relative
+/// The top-row button layout for a window of a given width (panel-relative
 /// x, all y 10–38): five 64 px text buttons (Save, Load, Add, Select,
 /// Delete) plus the 28 px Minimize, Fullscreen and Close buttons, 10 px
 /// outer margins, equal gaps — the gap is computed from the width and
@@ -20,18 +25,46 @@ pub(crate) const PILL_RADIUS: f32 = 99.0_f32;
 /// default 508 px width this is Save 10–74, Load 86–150, Add 162–226,
 /// Select 238–302, Delete 314–378, Minimize 390–418, Fullscreen 430–458,
 /// Close 470–498 (12 px gaps).
-pub(crate) fn button_row(
-    width: f32,
-) -> (
-    egui::Rect,
-    egui::Rect,
-    egui::Rect,
-    egui::Rect,
-    egui::Rect,
-    egui::Rect,
-    egui::Rect,
-    egui::Rect,
-) {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ButtonRects {
+    /// The "Save" button (top left).
+    pub(crate) save: egui::Rect,
+    /// The "Load" button (right of Save).
+    pub(crate) load: egui::Rect,
+    /// The "Add" tool button (right of Load).
+    pub(crate) add: egui::Rect,
+    /// The "Select" tool button (right of Add).
+    pub(crate) select: egui::Rect,
+    /// The "Delete" tool button (right of Select).
+    pub(crate) delete: egui::Rect,
+    /// The Minimize button (right of Delete).
+    pub(crate) minimize: egui::Rect,
+    /// The Fullscreen button (right of Minimize, left of Close).
+    pub(crate) fullscreen: egui::Rect,
+    /// The Close button (top right).
+    pub(crate) close: egui::Rect,
+}
+
+impl ButtonRects {
+    /// All eight rects in row order (Save … Close), for the claim-free hit
+    /// tests that take `&[egui::Rect]` (`window_action_at`,
+    /// `update_band_cursor`, `update_tool_cursor`).
+    pub(crate) fn all(&self) -> [egui::Rect; 8] {
+        [
+            self.save,
+            self.load,
+            self.add,
+            self.select,
+            self.delete,
+            self.minimize,
+            self.fullscreen,
+            self.close,
+        ]
+    }
+}
+
+/// Compute the [`ButtonRects`] for a window of the given width.
+pub(crate) fn button_row(width: f32) -> ButtonRects {
     const BTN: f32 = 64.0_f32;
     const CLOSE: f32 = 28.0_f32;
     const MARGIN: f32 = 10.0_f32;
@@ -49,16 +82,16 @@ pub(crate) fn button_row(
     let x_close = width - MARGIN - CLOSE;
     let x_fullscreen = x_close - CLOSE - gap;
     let x_minimize = x_fullscreen - CLOSE - gap;
-    (
-        rect(x_save, BTN),
-        rect(x_load, BTN),
-        rect(x_add, BTN),
-        rect(x_select, BTN),
-        rect(x_delete, BTN),
-        rect(x_minimize, CLOSE),
-        rect(x_fullscreen, CLOSE),
-        rect(x_close, CLOSE),
-    )
+    ButtonRects {
+        save: rect(x_save, BTN),
+        load: rect(x_load, BTN),
+        add: rect(x_add, BTN),
+        select: rect(x_select, BTN),
+        delete: rect(x_delete, BTN),
+        minimize: rect(x_minimize, CLOSE),
+        fullscreen: rect(x_fullscreen, CLOSE),
+        close: rect(x_close, CLOSE),
+    }
 }
 
 /// On-screen rect (px) of the SVG image for a window of the given size:
