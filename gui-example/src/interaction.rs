@@ -75,7 +75,9 @@ impl App {
     /// cursor when the pointer is over a band that is not covered by a
     /// button (the buttons win the 16 px corner slivers that touch
     /// Save / Close — the same priority the registration order gave
-    /// them before).
+    /// them before). In full screen the caller skips this — the window
+    /// cannot be moved or resized, so the bands are inert and the
+    /// cursor is left unchanged at the screen edges.
     pub(crate) fn update_band_cursor(&self, ui: &mut egui::Ui, panel: egui::Rect, buttons: &[egui::Rect]) {
         if let Some(pos) = ui.input(|i| i.pointer.interact_pos())
             && !buttons.iter().any(|b| b.contains(pos))
@@ -90,18 +92,22 @@ impl App {
     /// image, outside the buttons and the resize bands, tells the user
     /// a left click acts on the image — Add places a new square at the
     /// cursor position, Delete removes the square under the cursor.
+    /// With `bands_active = false` (full screen — the caller sends no
+    /// BeginResize there) the crosshair covers the whole image: the
+    /// 16 px corner bands no longer shadow its corner slivers.
     pub(crate) fn update_tool_cursor(
         &self,
         ui: &mut egui::Ui,
         panel: egui::Rect,
         img_rect: egui::Rect,
         buttons: &[egui::Rect],
+        bands_active: bool,
     ) {
         if (self.tool == Tool::Add || self.tool == Tool::Delete)
             && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
             && img_rect.contains(pos)
             && !buttons.iter().any(|b| b.contains(pos))
-            && resize_dir_at(panel, pos).is_none()
+            && (!bands_active || resize_dir_at(panel, pos).is_none())
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }

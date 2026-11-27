@@ -41,7 +41,7 @@ intentional for binary size — keep it.
 
 ## Do NOT regress (user-confirmed)
 
-- Borderless **resizable** window (initial 428×464, minimum 408×160 via
+- Borderless **resizable** window (initial 468×464, minimum 444×160 via
   `with_min_inner_size` in `main`), rounded corners (`Rounding::same(24.0)`),
   true transparency (clear color `[0,0,0,0]`). Edge (8 px, `RESIZE_EDGE_PX`)
   and corner (16 px, `RESIZE_CORNER_PX`) resize bands are **claim-free**: a
@@ -53,22 +53,30 @@ intentional for binary size — keep it.
   buttons) shows the matching `CursorIcon::Resize*` via `cursor_for_dir`.
   Each band's direction is resolved through the pure `resize_dir_at(panel,
   pos)` (corners beat edges; also unit-tested) — runtime and tests share
-  that one source of truth for band geometry. **Why claim-free:** the old
+  that one source of truth for band geometry. **In full screen the bands
+  are inert** (the caller skips `window_move_or_resize` and
+  `update_band_cursor`): while full screen the window cannot be moved or
+  resized (the WM owns the full-screen state), so a press at the screen
+  edge must not start a `BeginResize` (it would also swallow the click
+  instead of letting it reach the image) and the resize cursor must not
+  appear — the cursor is left unchanged at the screen edges
+  (user-reported bug). **Why claim-free:** the old
   claim-based trigger (`ui.interact(..., Sense::drag())` + `drag_started()`)
   left egui's interaction system stale after a native WM move/resize ended
   (the WM consumes the terminating release), so the *next* click was
   swallowed — the "must click once after a window drag/resize" bug. A raw
   primary-pointer trigger registers no claim, so nothing goes stale (the same
   reason square move/resize was never affected). Button row and image rect are
-  width/height-adaptive: `button_row(width)` (5×64 px + 28 px Close, 10 px
-  margins, equal gaps clamped to 8 px; at 428 px: Save 10–74, Load 86–150,
-  Add 162–226, Select 238–302, Delete 314–378, Close 390–418) and
+  width/height-adaptive: `button_row(width)` (5×64 px + 2×28 px, 10 px
+  margins, equal gaps clamped to 8 px; at 468 px: Save 10–74, Load 86–150,
+  Add 162–226, Select 238–302, Delete 314–378, Fullscreen 390–418,
+  Close 430–458) and
   `image_rect(w, h)` = the
   rect
   `(10, 48)–(w−10, h−8)` with each dimension floored at 10 px
-  (408×408 at the default 428×464 window — the image follows the window's
-  shape, a square only at the default size). Tests:
-  `button_row_layout_at_428`,
+  (448×408 at the default 468×464 window — the image follows the window's
+  shape). Tests:
+  `button_row_layout_at_468`,
   `button_row_stays_inside_and_ordered_at_any_width`,
   `image_rect_fits_the_window_with_margins`,
   `resize_dir_at_maps_edges_corners_and_interior`,
@@ -76,7 +84,9 @@ intentional for binary size — keep it.
 - Whole-window drag is **claim-free** too: a left press in the empty space
   (in no button, in no band, not over the image — hit test
   `window_action_at`) sends a one-shot `ViewportCommand::StartDrag` on the
-  press frame. `window_action_at` encodes the priority buttons > bands >
+  press frame (skipped in full screen — the window cannot be moved
+  either, see the resize-band bullet). `window_action_at` encodes the
+  priority buttons > bands >
   image > window move (a press in both a band and a button is the button's —
   the buttons win the corner slivers that touch Save/Close, the same
   priority the old registration order gave them).
@@ -93,33 +103,53 @@ intentional for binary size — keep it.
   `saved_svg_metadata_reconstructs_all_rectangles`; the on-screen build
   never carries it).
 - **Load button (top row, right of Save):** button rects are the output
-  of `button_row(panel.width())` — at the default 428 px width that is
+  of `button_row(panel.width())` — at the default 468 px width that is
   `Save 10–74, Load 86–150, Add 162–226, Select 238–302, Delete 314–378,
-  Close 390–418`
-  (all y 10–38, 12 px gaps; the gaps shrink to 8 px at the minimum width). `App::load_svg` opens a native open dialog (rfd
-  `pick_file()`, cancel = no-op), reads the file, and parses the
-  `<metadata>` JSON via `parse_saved_svg` (helpers `metadata_text`,
-  `MetaDoc`/`MetaRect` serde structs, `color_from_hex`; deps
-  `serde`/`serde_json`). The loaded image **replaces** the current one:
-  the old squares are discarded, ids reassigned `1..n` in document
-  order, `next_id = n + 1`, the saved `viewBox` is restored (size clamped
-  to `MIN_VIEW`–`MAX_VIEW`, then `clamp_view`-ed into the placeable
-  region, then re-fitted to the image aspect on the next frame — see the
-  aspect-invariant bullet below), any in-flight drag/hint is dropped,
-  `content_dirty` set. Files
-  without a parseable `<metadata>` element are rejected with `Failed`
-  feedback + hover reason (`App::load_feedback`, same pattern as
-  `save_feedback`, ~2.5 s). Tests: `load_roundtrip_restores_squares_and_view`,
+  Fullscreen 390–418, Close 430–458`
+  (all y 10–38, 12 px gaps; the gaps shrink to 8 px at the minimum width).
+  `App::load_svg` opens a native open dialog (rfd `pick_file()`,
+  cancel = no-op), reads the file, and parses the `<metadata>` JSON via
+  `parse_saved_svg` (helpers `metadata_text`, `MetaDoc`/`MetaRect` serde
+  structs, `color_from_hex`; deps `serde`/`serde_json`). The loaded image
+  **replaces** the current one: the old squares are discarded, ids
+  reassigned `1..n` in document order, `next_id = n + 1`, the saved
+  `viewBox` is restored (size clamped to `MIN_VIEW`–`MAX_VIEW`, then
+  `clamp_view`-ed into the placeable region, then re-fitted to the image
+  aspect on the next frame — see the aspect-invariant bullet below), any
+  in-flight drag/hint is dropped, `content_dirty` set. Files without a
+  parseable `<metadata>` element are rejected with `Failed` feedback +
+  hover reason (`App::load_feedback`, same pattern as `save_feedback`,
+  ~2.5 s). Tests: `load_roundtrip_restores_squares_and_view`,
   `load_rejects_files_without_usable_metadata`,
   `load_empty_metadata_yields_no_squares`,
   `load_clamps_an_out_of_range_saved_view`,
   `color_from_hex_parses_short_and_long_forms`.
+- **Fullscreen toggle (top row, immediately left of Close):** a 28 px
+  round button, its icon a small landscape rounded-rect outline (a
+  "screen") drawn as a shape — never a glyph (the same idiom as the
+  Close ×). Clicking it toggles **real** full screen: it sends the
+  native `ViewportCommand::Fullscreen` with the opposite of the current
+  state (user-requested — replaced the earlier resize-based approach).
+  The winit backend maps that to a borderless-fullscreen enter/leave:
+  **on** = the window covers the current monitor, **off** = the window
+  returns to its remembered size *and* position (winit restores the
+  position itself). The state is read from `viewport().fullscreen`
+  (`App::is_full_screen`) — the real window state the backend reports
+  every frame — which drives the button's solid "selected" state (the
+  `active` flag) and hover text ("Exit full screen" while active); there
+  is no App-side state copy to keep in sync. The old resize-based exit
+  (sending `InnerSize` back) was ignored by the window manager — the
+  "can't exit full screen" bug this fixed. While in full screen the
+  window-level interactions are inert: no window move/resize bands (no
+  resize cursor at the screen edges, no `BeginResize`/`StartDrag` on
+  press) and the Add/Delete crosshair covers the whole image — see the
+  resize-band bullet above.
 - **Image below the button row (user-confirmed):** the image
-  (`image_rect(width, height)`, 408×408 px at the default 428×464 window;
+  (`image_rect(width, height)`, 448×408 px at the default 468×464 window;
   rectangular — it follows the window's shape) starts 10 px below the
   buttons (top edge y 48) and must **not** overlap the top-row buttons
-  (Save / Load / Add / Select / Delete / Close at y 10–38); it keeps an
-  8 px bottom margin at the default size.
+  (Save / Load / Add / Select / Delete / Fullscreen / Close at y 10–38);
+  it keeps an 8 px bottom margin at the default size.
 - **Dynamic SVG image, SVG-only squares (user-requested, stated twice):**
   the image starts empty (grid lines on a transparent background — the grid
   is a screen aid only and is **not** saved); squares are added with the
@@ -172,7 +202,9 @@ intentional for binary size — keep it.
   raw-pointer idiom as `update_add` (a click on empty image space is a
   no-op; the hint is cleared after a successful delete). The cursor over
   the image is a crosshair while **Add** or **Delete** is active (plain
-  position test, suppressed over the buttons and the resize bands). While
+  position test, suppressed over the buttons and the resize bands — in
+  full screen the bands are inert, so the crosshair covers the whole
+  image: the `bands_active` flag of `update_tool_cursor`). While
   **Select** is active, the
   left mouse has the existing move/resize behavior —
   `update_square_drag` returns early (dropping any in-flight grab/hint) in
@@ -246,11 +278,12 @@ intentional for binary size — keep it.
   when the content/hint/preview changes, or when the raster size changes.
 - Registration order per frame: only the canvas
   (`Sense::click_and_drag()` — hover-zoom + double-click reset, Select tool
-  only) and the 6 buttons register egui claims. Window-drag, the resize bands, and the band
+  only) and the 7 buttons register egui claims. Window-drag, the resize bands, and the band
   hover cursor are **claim-free** — driven from raw primary-pointer state /
   plain position tests (like the square move/resize and the right-drag
   pan), so they register no claim and cannot go stale after a native WM
-  move/resize. The buttons use `Sense::click_and_drag()` (a click-only
+  move/resize. In full screen they are skipped entirely (bands inert —
+  see the resize-band bullet). The buttons use `Sense::click_and_drag()` (a click-only
   widget over a drag-only one reports both → would start a window drag on
   click). The `window_action_at` hit test (not registration order) now
   encodes the priority: buttons > bands > image > window move.

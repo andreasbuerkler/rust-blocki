@@ -22,7 +22,7 @@ use crate::model::{DragState, IMG_SIZE, Square, SquareHint, Tool};
 // ~20 fps, while release stays at 60+ fps even with a re-raster per frame.
 //
 // The texture always covers exactly the current view (no pan margin) and
-// is rasterized at 2× the image side (680 px at the default window — a
+// is rasterized at 2× the image side (896×816 px at the default window — a
 // 2× supersample, one ~1.5 ms pass in release) in every state: at rest,
 // while a square is being dragged, and while the image is panned.
 // Rasterizing at a different scale during motion made the thin grid lines
@@ -240,25 +240,42 @@ impl eframe::App for App {
             // window interactions below, so the hit tests and the rendering
             // share one source of truth.
             let img_rect = image_rect(panel.width(), panel.height());
-            let (save_rect, load_rect, add_rect, select_rect, delete_rect, close_rect) =
-                button_row(panel.width());
+            let (
+                save_rect,
+                load_rect,
+                add_rect,
+                select_rect,
+                delete_rect,
+                full_rect,
+                close_rect,
+            ) = button_row(panel.width());
             let buttons = [
-                save_rect, load_rect, add_rect, select_rect, delete_rect, close_rect
+                save_rect, load_rect, add_rect, select_rect, delete_rect, full_rect, close_rect
             ];
 
             // Window move/resize, the resize-band cursor, and the
             // Add/Delete tool cursor — all claim-free (see the methods).
-            self.window_move_or_resize(ctx, ui, panel, img_rect, &buttons);
-            self.update_band_cursor(ui, panel, &buttons);
-            self.update_tool_cursor(ui, panel, img_rect, &buttons);
+            // In full screen the window cannot be moved or resized (the
+            // WM owns the full-screen state), so the window-level
+            // interactions are inert: no StartDrag/BeginResize on press
+            // (a press at the screen edge would otherwise be swallowed by
+            // a resize band instead of reaching the image), no resize
+            // cursor at the screen edges — the cursor is left unchanged —
+            // and the Add/Delete crosshair is not shadowed by the bands.
+            let full_screen = Self::is_full_screen(ctx);
+            if !full_screen {
+                self.window_move_or_resize(ctx, ui, panel, img_rect, &buttons);
+                self.update_band_cursor(ui, panel, &buttons);
+            }
+            self.update_tool_cursor(ui, panel, img_rect, &buttons, !full_screen);
 
             // The SVG image with its movable squares (positioned below the
             // top button row, so it does not overlap the buttons).
             self.show_svg(ui, img_rect);
 
-            // Top row (12 px gaps at the default 428 px width, shrinking to
+            // Top row (12 px gaps at the default 468 px width, shrinking to
             // 8 px at the minimum width): Save, Load, Add, Select, Delete,
-            // Close — all y 10–38 (see `button_row`).
+            // Fullscreen, Close — all y 10–38 (see `button_row`).
             self.tool_buttons(ui, add_rect, select_rect, delete_rect);
             self.save_load_buttons(
                 ctx,
@@ -266,6 +283,7 @@ impl eframe::App for App {
                 (save_rect, &save_label, &save_hover),
                 (load_rect, &load_label, &load_hover),
             );
+            self.full_screen_button(ctx, ui, full_rect);
             self.close_button(ctx, ui, close_rect);
         });
     }
@@ -378,6 +396,59 @@ impl App {
         }
         close.on_hover_text("Close");
     }
+
+    /// Round full-screen toggle button (top row, left of Close). Clicking
+    /// it toggles **real** full screen via the native
+    /// `ViewportCommand::Fullscreen` (the winit backend enters borderless
+    /// full screen on the current monitor, and on exit restores the
+    /// window's remembered size *and* position). While full screen is
+    /// active the button renders in the "selected" state (the `active`
+    /// flag of `round_button`) with hover text "Exit full screen"; the
+    /// active state is read from `viewport().fullscreen` — the real
+    /// window state the backend reports every frame — so there is no
+    /// App-side copy to keep in sync.
+    fn full_screen_button(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        full_rect: egui::Rect,
+    ) {
+        let active = Self::is_full_screen(ctx);
+        let full = round_button(ui, "fullscreen_button", full_rect, active, |p, c, fg| {
+            // A small landscape rounded-rect outline (a "screen" icon)
+            // — drawn as a shape, like the Close × is two line
+            // segments: never a glyph.
+            p.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(13.0_f32, 9.0_f32)),
+                egui::Rounding::same(2.0_f32),
+                egui::Stroke::new(2.0_f32, fg),
+            );
+        });
+        if full.clicked() {
+            self.toggle_full_screen(ctx);
+        }
+        full.on_hover_text(if active { "Exit full screen" } else { "Full screen" });
+    }
+
+    /// The real full-screen state of the window: the winit backend
+    /// reports it as `viewport().fullscreen` (a `Some(bool)` refreshed
+    /// every frame from the window's actual state); an unreported
+    /// (`None`) backend counts as windowed.
+    fn is_full_screen(ctx: &egui::Context) -> bool {
+        ctx.input(|i| i.viewport().fullscreen == Some(true))
+    }
+
+    /// Toggle real full screen on/off: send the native
+    /// `ViewportCommand::Fullscreen` with the opposite of the current
+    /// state. The winit backend maps that to a borderless-fullscreen
+    /// enter/leave — on entry the window covers the current monitor;
+    /// on exit it returns to its remembered size and position. (The
+    /// resize-based approach the toggle used to take sent only an
+    /// `InnerSize` on exit, which the window manager ignored — the
+    /// "can't exit full screen" bug.)
+    fn toggle_full_screen(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!Self::is_full_screen(ctx)));
+    }
 }
 
 fn main() -> eframe::Result<()> {
@@ -385,7 +456,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false) // borderless window (no title bar)
             .with_transparent(true) // transparent pixels for the rounded corners
-            .with_inner_size([428.0, 464.0])
+            .with_inner_size([468.0, 464.0])
             .with_min_inner_size([WIN_MIN_WIDTH, WIN_MIN_HEIGHT]), // WM-enforced lower bound during the edge-resize
         ..Default::default()
     };
