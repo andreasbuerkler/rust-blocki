@@ -509,9 +509,14 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `clamp_view`-ed into the placeable region (and re-fitted to the image
   area's aspect on the next frame — see *Aspect invariant*); any
   in-flight
-  move/resize/hint is dropped and `content_dirty = true` (one re-raster).
-  Files without a `<metadata>` element, with an empty one, or with
-  invalid JSON are rejected with a human-readable error. Transient
+  move/resize/hint/pan is dropped and `content_dirty = true` (one
+  re-raster). Files without a `<metadata>` element, with an empty one, or
+  with invalid JSON are rejected with a human-readable error. Malformed
+  files are rejected, never fatal: `metadata_text` only searches for the
+  closing tag after the opening one (a stray `</metadata>` earlier in the
+  file cannot produce a reversed slice), and `color_from_hex` validates
+  the hex digits as ASCII before slicing (a multi-byte “6-digit” value is
+  rejected instead of panicking on a char boundary). Transient
   feedback lives in `App::load_feedback` (same pattern as
   `save_feedback`) — the button briefly shows `Loaded`/`Failed` (hover
   for the full message), then reverts to `Load`. The dialog blocks the

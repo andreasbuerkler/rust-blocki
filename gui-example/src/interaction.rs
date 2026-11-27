@@ -171,8 +171,13 @@ impl App {
         // Delete tools a left click places or removes a square instead
         // (`update_add` / `update_delete`), so drop any in-flight grab and
         // the hover hint (they would keep a misleading highlight).
-        // Defensive — a tool switch needs a button click, which needs the
-        // button released first.
+        // Clearing `hint` here is the real invariant — `update_add` and
+        // `update_delete` never touch it, so without this a stale
+        // Select-tool highlight would survive the switch to another tool.
+        // Clearing `drag_state` is a safety net for the one case where a
+        // tool switch can actually carry a grab over: after a native
+        // window move/resize the terminating release is lost (the WM eats
+        // it), so a held grab persists until the next real click.
         if self.tool != Tool::Select {
             self.drag_state = None;
             if self.hint.is_some() {

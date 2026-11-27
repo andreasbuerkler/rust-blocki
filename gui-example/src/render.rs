@@ -72,9 +72,12 @@ impl App {
     /// and while a square is being
     /// dragged/resized or the image is panned — so the image looks exactly
     /// the same while dragging as at rest. The texture is rebuilt when the
-    /// view changes (pan/zoom/reset), a square is added/moved/resized, or
-    /// the hover highlight changed (`content_dirty`), or the window size
-    /// changes.
+    /// view *leaves* the rendered region (a zoom-out, or a pan past its
+    /// edge), a square is added/moved/resized, or the hover highlight
+    /// changed (`content_dirty`), or the window size changes. Zooming *in*
+    /// or panning within the rendered region does not re-raster: the UV
+    /// sub-rect below crops the existing texture to the view, and the 2×
+    /// raster gives ~2× of zoom-in headroom before upscaling.
     pub(crate) fn show_svg(&mut self, ui: &mut egui::Ui, img: egui::Rect) {
         // The top button row (Save / Load / Add / Select / Delete / Close) spans y 10–38, so
         // the image starts 10 px below it (y 48) and never overlaps the
@@ -163,11 +166,13 @@ impl App {
                     let img_rect = img_response.rect;
 
                     // Claim the image area with a click-and-drag interaction
-                    // *after* the window-drag claim (so it wins there) and
-                    // *before* the buttons (so they win over it). This blocks
-                    // window-drag over the image and provides hover, zoom,
-                    // and double-click; moving squares (left-drag) and panning
-                    // (right-drag) are driven from raw pointer state below.
+                    // *before* the buttons (so they win over it). Window-drag
+                    // is claim-free (raw pointer), so this registration
+                    // position does not arbitrate it — over the image the
+                    // `window_action_at` hit test loses the window move —
+                    // but the claim provides hover, zoom, and double-click;
+                    // moving squares (left-drag) and panning (right-drag)
+                    // are driven from raw pointer state below.
                     let canvas = ui.interact(
                         img_rect,
                         egui::Id::new("svg_image_area"),

@@ -114,8 +114,10 @@ impl App {
                 self.view = view;
                 self.next_id = self.squares.len() as u32 + 1;
                 // Drop any in-flight interaction (the ids changed) and the
-                // stale hover hint.
+                // stale hover hint — including a right-drag pan that was
+                // started before the load.
                 self.drag_state = None;
+                self.panning = false;
                 self.hint = None;
                 self.content_dirty = true;
                 self.load_feedback = Some((

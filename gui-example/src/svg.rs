@@ -216,6 +216,13 @@ pub(crate) fn color_from_hex(s: &str) -> Option<egui::Color32> {
         6 => hex.to_owned(),
         _ => return None,
     };
+    // `hex.len()` above counts *bytes*, so a multi-byte 6-byte input
+    // (e.g. `#你123`) would slip through and the byte slices below would
+    // split a character — a panic. Requiring every byte to be an ASCII
+    // hex digit first makes the slices safe (and the parses infallible).
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     Some(egui::Color32::from_rgb(
         u8::from_str_radix(&hex[0..2], 16).ok()?,
         u8::from_str_radix(&hex[2..4], 16).ok()?,
@@ -228,10 +235,13 @@ pub(crate) fn color_from_hex(s: &str) -> Option<egui::Color32> {
 /// ([`parse_saved_svg`]) serialize/deserialize these structs, so the
 /// saved format cannot drift between the two.
 ///
-/// Only `viewBox` and the rectangles' geometry (plus optional `fill`)
-/// are needed to rebuild the image; the rest is written for
-/// completeness and is tolerated when missing (`#[serde(default)]`), so
-/// hand-written or older files still load.
+/// The loader only *reads* `viewBox` and each rectangle's `x`/`y`/
+/// `width`/`height`/`fill`; the rest (`format`, `version`, `generator`,
+/// `canvas`, `id`, `shape`, `rx`, `stroke`, `stroke-width`) is written
+/// for completeness so the saved file stays a self-describing standalone
+/// SVG, but is deserialized and never used by the app. All of it is
+/// tolerated when missing (`#[serde(default)]`), so hand-written or
+/// older files still load.
 #[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct MetaDoc {
     #[serde(default)]
@@ -285,7 +295,10 @@ pub(crate) struct MetaRect {
 /// element is missing or empty.
 pub(crate) fn metadata_text(svg: &str) -> Option<&str> {
     let start = svg.find("<metadata>")? + "<metadata>".len();
-    let end = svg.find("</metadata>")?;
+    // Search for the close tag *after* the open one: a stray
+    // `</metadata>` earlier in the file would otherwise give
+    // `end < start` and panic on the slice below.
+    let end = svg[start..].find("</metadata>").map(|i| i + start)?;
     let content = &svg[start..end];
     (!content.trim().is_empty()).then_some(content)
 }
@@ -569,5 +582,31 @@ mod tests {
         assert_eq!(color_from_hex("ff7a59"), None); // '#' required
         assert_eq!(color_from_hex("#12345"), None);
         assert_eq!(color_from_hex(""), None);
+    }
+
+    #[test]
+    fn color_from_hex_rejects_multibyte_input() {
+        // 6 *bytes* but not 6 ASCII hex digits: `你` is 3 bytes, so
+        // `#你123` would previously have panicked on a char-boundary
+        // split — now it is just rejected. `#你` (3 bytes) exercises the
+        // 3-digit doubling arm the same way.
+        assert_eq!(color_from_hex("#你123"), None);
+        assert_eq!(color_from_hex("#你"), None);
+    }
+
+    #[test]
+    fn metadata_text_ignores_a_closing_tag_before_the_opening_one() {
+        // A stray `</metadata>` before the element used to give
+        // `end < start` and panic on the slice — now the close tag is
+        // searched after the open one, so the real element is still
+        // extracted:
+        assert_eq!(
+            metadata_text("</metadata><metadata>{}</metadata>"),
+            Some("{}")
+        );
+        // A lone closing tag is just "no metadata":
+        assert_eq!(metadata_text("</metadata>"), None);
+        // …and the plain case still works:
+        assert_eq!(metadata_text("<metadata>{}</metadata>"), Some("{}"));
     }
 }
