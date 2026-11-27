@@ -8,8 +8,17 @@ egui/eframe app, split into modules under [gui-example/src/](gui-example/src/):
 `model.rs` (`Square`/`Zone`/`Tool`, hit-testing, resize math, domain consts),
 `view.rs` (view/zoom/pan/aspect math), `svg.rs` (SVG build + metadata save/load),
 `layout.rs` (button row, image rect, round button), `window.rs` (window
-drag/resize bands). Cross-module helpers are `pub(crate)`; unit tests live in
-a `#[cfg(test)] mod tests` inside each file.
+drag/resize bands). Cross-module helpers are `pub(crate)`. Unit tests live
+in [gui-example/tests/unit/](gui-example/tests/unit/) as `<module>_tests.rs`,
+pulled into the crate as `crate::<module>::tests` by a
+`#[cfg(test)] #[path = "../tests/unit/<module>_tests.rs"] mod tests;`
+declaration at the end of each source file — the crate is binary-only (no
+lib target), so tests must stay in-crate to see `pub(crate)` items (a file
+directly in `tests/` would be auto-detected by cargo as an integration test
+crate that cannot compile against a binary). `model`'s test module is
+`pub(crate)` so the other modules' tests can reuse its `sample_square`
+fixture. `tests/unit/*.rs` are not standalone compile targets: deleting or
+renaming a declaration silently orphans the file.
 Full docs: [gui-example/doc/README.md](gui-example/doc/README.md).
 
 ## Build & run

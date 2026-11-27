@@ -13,7 +13,10 @@ resize math, domain consts), [src/view.rs](../src/view.rs) (view/zoom/pan/aspect
 [src/window.rs](../src/window.rs) (window drag/resize bands)
 (deps: `eframe` 0.29, `egui_extras` 0.29 with the `svg` feature, `rfd` 0.15
 for the native file dialogs, `serde` + `serde_json` for parsing the
-saved-file metadata).
+saved-file metadata). Unit tests for each module live in
+[tests/unit/](../tests/unit/) (`<module>_tests.rs`), pulled into the crate
+as `crate::<module>::tests` by a `#[path]` declaration at the end of each
+source file (see the unit-test bullet under Features).
 
 Instead of a static artwork, the app renders a **dynamically generated SVG
 image**: it starts empty (just grid lines on a transparent
@@ -129,7 +132,16 @@ shared texture.
   removed the square under the cursor) resets the view
   to the whole 160×160 canvas, centered, at the image area's aspect
   (exactly `0 0 160 160` for a square image).
-- **Unit tests** (`cargo test`) cover the SVG builder (grid-only render,
+- **Unit tests** (`cargo test`) live in [tests/unit/](../tests/unit/) — one
+  `<module>_tests.rs` per module, pulled into the crate as
+  `crate::<module>::tests` by a `#[cfg(test)] #[path = "../tests/unit/<module>_tests.rs"] mod tests;`
+  declaration at the end of the corresponding `src/<module>.rs` (the crate
+  is binary-only with no lib target, so tests must stay in-crate to see
+  `pub(crate)` items; a file directly in `tests/` would be auto-detected by
+  cargo as a separate integration test crate, which is why the `unit/`
+  subdirectory matters). `model`'s test module is declared `pub(crate)` so
+  the other modules' tests can reuse its `sample_square` fixture. They
+  cover the SVG builder (grid-only render,
   grid-free save, one `<rect>` per square, custom viewBox/raster size,
   hover-hint restyle, saved-file metadata — the JSON reconstruction data
   with every rectangle's position/size/style, saved-file metadata parsing
