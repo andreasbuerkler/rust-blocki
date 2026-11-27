@@ -1,7 +1,10 @@
 # AGENTS.md
 
 egui/eframe app, split into modules under [gui-example/src/](gui-example/src/):
-`main.rs` (app shell: `App` state, frame loop, square/pan interaction, save/load),
+`main.rs` (app shell: `App` state, frame loop, top-row buttons),
+`interaction.rs` (square/pan/tool/window interaction),
+`fileio.rs` (save/load + feedback label),
+`render.rs` (SVG texture render, zoom, square add),
 `model.rs` (`Square`/`Zone`/`Tool`, hit-testing, resize math, domain consts),
 `view.rs` (view/zoom/pan/aspect math), `svg.rs` (SVG build + metadata save/load),
 `layout.rs` (button row, image rect, round button), `window.rs` (window
@@ -76,8 +79,7 @@ intentional for binary size — keep it.
   `<metadata>` element with the JSON reconstruction data — per rectangle
   `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/`stroke`/
   `stroke-width`, plus `viewBox` and canvas size — so the image can be
-  rebuilt from the file alone (`build_svg(..., with_metadata)` +
-  `svg_metadata`; consts `RX`/`STROKE_WIDTH` are the shared source for
+  rebuilt from the file alone (`build_save_svg` + `svg_metadata`; consts `RX`/`STROKE_WIDTH` are the shared source for
   the rendered `<rect>`'s radius/outline; tested:
   `saved_svg_metadata_reconstructs_all_rectangles`; the on-screen build
   never carries it).
@@ -115,7 +117,7 @@ intentional for binary size — keep it.
   **Add** tool (top row, between Load and Select — see the tool-model
   bullet below); squares are drawn **only** as `<rect>`
   elements inside the dynamically built SVG string
-  (`build_svg` → resvg texture via
+  (`build_screen_svg` → resvg texture via
   `egui_extras::image::load_svg_bytes_with_size`) — *no egui widgets and
   no painter shapes may be added to draw the rectangles*. Interaction
   with squares is a raw primary-pointer hit-test (center vs. outline-band
@@ -163,7 +165,7 @@ intentional for binary size — keep it.
   re-raster per applied frame); **hover cues are
   screen aids only** (center hover → fill `#2563eb`, outline hover →
   stroke `#0f172a` @ 1.6, restyled *inside the SVG* via `App::hint`;
-  never drawn with egui, never saved — save passes `hint = None`; the
+  never drawn with egui, never saved — `build_save_svg` takes no hint; the
   re-raster happens only when the hint changes); **right-drag pans the
   whole image, limited to the placeable region** (raw secondary-pointer state, so it works starting over a
   square/button and continues while held; after each pan step,

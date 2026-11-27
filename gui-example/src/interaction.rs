@@ -1,0 +1,337 @@
+//! Pointer-driven interaction with the window and the image: the
+//! whole-window move / edge-corner resize triggers, the resize-band and
+//! Add/Delete-tool hover cursors, the right-drag pan, and the
+//! Select / Add / Delete left-click handling on the squares. All of it
+//! is claim-free (raw pointer state / plain position tests), so none of
+//! it can leave a stale egui interaction behind.
+
+use eframe::egui;
+
+use crate::App;
+use crate::model::{
+    anchor_and_dir, frontmost_hit, resize_square, screen_to_svg, DragState, SquareHint, Tool,
+};
+use crate::view::clamp_view;
+use crate::window::{cursor_for_dir, resize_dir_at, window_action_at, WindowAction};
+
+impl App {
+    /// Whole-window move + edge/corner resize, driven from the
+    /// **raw primary-pointer state** (like `update_pan` /
+    /// `update_square_drag`) — *not* egui interaction claims. The old
+    /// claim-based triggers (`ui.interact(..., Sense::drag())` +
+    /// `drag_started()`) left the egui interaction system in a stale
+    /// "active" state after the native WM move/resize ended: the
+    /// terminating button release is consumed by the window manager
+    /// during the pointer grab and never reaches egui, so the active
+    /// claim swallowed the very next click on the buttons and the
+    /// resize bands (after a window drag/resize the first click had
+    /// to be repeated). Raw-pointer triggers register no claim at
+    /// all, so nothing is left stale and the next click works — the
+    /// same reason the square move/resize (also raw-pointer) was never
+    /// affected. One-shot on the press frame while the button is still
+    /// held — the same semantics `drag_started()` had. Hit test:
+    /// `window_action_at` (unit-tested).
+    pub(crate) fn window_move_or_resize(
+        &self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        panel: egui::Rect,
+        img_rect: egui::Rect,
+        buttons: &[egui::Rect],
+    ) {
+        let (pressed, pos) = ui.input(|i| {
+            let p = &i.pointer;
+            (p.primary_pressed(), p.interact_pos())
+        });
+        if pressed
+            && let Some(pos) = pos
+            && let Some(action) = window_action_at(panel, pos, img_rect, buttons)
+        {
+            match action {
+                WindowAction::StartDrag => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                WindowAction::BeginResize(dir) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+                }
+            }
+        }
+    }
+
+    /// Resize-band hover cursor (a plain position test — no claim, so
+    /// it cannot leave a stale interaction): the matching resize
+    /// cursor when the pointer is over a band that is not covered by a
+    /// button (the buttons win the 16 px corner slivers that touch
+    /// Save / Close — the same priority the registration order gave
+    /// them before).
+    pub(crate) fn update_band_cursor(&self, ui: &mut egui::Ui, panel: egui::Rect, buttons: &[egui::Rect]) {
+        if let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+            && !buttons.iter().any(|b| b.contains(pos))
+            && let Some(dir) = resize_dir_at(panel, pos)
+        {
+            ui.ctx().set_cursor_icon(cursor_for_dir(dir));
+        }
+    }
+
+    /// Add- / Delete-tool cursor (a plain position test — no claim,
+    /// so it cannot leave a stale interaction): a crosshair over the
+    /// image, outside the buttons and the resize bands, tells the user
+    /// a left click acts on the image — Add places a new square at the
+    /// cursor position, Delete removes the square under the cursor.
+    pub(crate) fn update_tool_cursor(
+        &self,
+        ui: &mut egui::Ui,
+        panel: egui::Rect,
+        img_rect: egui::Rect,
+        buttons: &[egui::Rect],
+    ) {
+        if (self.tool == Tool::Add || self.tool == Tool::Delete)
+            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+            && img_rect.contains(pos)
+            && !buttons.iter().any(|b| b.contains(pos))
+            && resize_dir_at(panel, pos).is_none()
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+    }
+
+    /// Pan the whole image with the **right** mouse button.
+    ///
+    /// egui's core interaction system does not distinguish which button
+    /// started a drag (`PointerEvent::Pressed` ignores the button), so the
+    /// canvas claim above cannot tell a right-drag from a left one. The pan
+    /// is therefore driven directly from the pointer state: it starts when
+    /// the secondary button is pressed over the image area and keeps going
+    /// while it is held (even if the pointer leaves the image, like egui's
+    /// drag capture), stopping when the button is released.
+    /// Left-drag is reserved for moving the squares.
+    ///
+    /// The pan is limited to the placeable region: after each step the view
+    /// is clamped to stay inside `[WORLD_MIN, WORLD_MAX]²` (the
+    /// `MAX_VIEW`×`MAX_VIEW` square centered on the canvas, see
+    /// [`crate::view::clamp_view`]), so the image can never be dragged out of the region
+    /// where squares can be placed — at maximum zoom-out the whole region is
+    /// visible and panning is a no-op.
+    pub(crate) fn update_pan(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
+        let (pressed, released, pos, delta) = ui.input(|i| {
+            let p = &i.pointer;
+            (
+                p.secondary_pressed(),
+                p.secondary_released(),
+                p.interact_pos(),
+                p.delta(),
+            )
+        });
+        if pressed && pos.is_some_and(|p| img_rect.contains(p)) {
+            self.panning = true;
+        }
+        if released {
+            self.panning = false;
+        }
+        if self.panning {
+            // Points per SVG unit at the current zoom; move the viewBox
+            // against the pointer.
+            let scale = img_rect.width() / self.view.width();
+            self.view = self.view.translate(egui::vec2(-delta.x / scale, -delta.y / scale));
+            // The pan is limited to the placeable region (see `clamp_view`).
+            self.view = clamp_view(self.view);
+        }
+    }
+
+    /// Interact with the squares with the **left** mouse button:
+    ///
+    /// - a press in a square's **center** grabs it for a **move**;
+    /// - a press in the **outline band** around it grabs it for a
+    ///   **resize** — the grabbed edge/corner follows the pointer while
+    ///   the opposite side stays put (width and height change
+    ///   independently, so a square becomes a rectangle);
+    /// - hovering the center highlights the square's fill, hovering the
+    ///   outline band highlights its outline — both *inside the SVG* (the
+    ///   `hint` passed to [`crate::svg::build_screen_svg`]), so the user sees what a left
+    ///   press will do; nothing is drawn with egui.
+    ///
+    /// The squares themselves are `<rect>`s inside the SVG (see
+    /// [`crate::svg::build_screen_svg`]) — nothing is drawn with egui. The drag is driven
+    /// directly from the primary pointer state, exactly like the right-drag
+    /// pan in [`crate::App::update_pan`] (egui's per-frame interaction claims proved
+    /// unreliable here — the drag kept dropping between frames):
+    ///
+    /// - on left press, a rect-containment + outline-band hit test decides
+    ///   which square is grabbed and how (frontmost first — later squares
+    ///   paint over earlier ones in the SVG);
+    /// - while the button is held, the grab follows the pointer (even if
+    ///   the pointer leaves the square or the image, like egui's drag
+    ///   capture): a move follows the pointer delta (kept inside the
+    ///   visible image — the current view), a resize extends the anchored
+    ///   square to the pointer's position (limited by the opposite view
+    ///   edge);
+    /// - on release the grab is dropped.
+    pub(crate) fn update_square_drag(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
+        // The Select tool owns the left-drag move/resize: in the Add and
+        // Delete tools a left click places or removes a square instead
+        // (`update_add` / `update_delete`), so drop any in-flight grab and
+        // the hover hint (they would keep a misleading highlight).
+        // Defensive — a tool switch needs a button click, which needs the
+        // button released first.
+        if self.tool != Tool::Select {
+            self.drag_state = None;
+            if self.hint.is_some() {
+                self.hint = None;
+                self.content_dirty = true;
+            }
+            return;
+        }
+        let (pressed, released, pos, delta) = ui.input(|i| {
+            let p = &i.pointer;
+            (
+                p.primary_pressed(),
+                p.primary_released(),
+                p.interact_pos(),
+                p.delta(),
+            )
+        });
+
+        // A held grab follows the pointer (even if the pointer leaves the
+        // square or the image — like egui's drag capture).
+        if let Some(state) = self.drag_state {
+            match state {
+                // Move: the grabbed square follows the pointer delta
+                // (points per SVG unit at the current zoom). Applied on the
+                // release frame too, if that frame still has a delta — the
+                // grab is dropped only after this (below).
+                DragState::Move { id }
+                    if (delta.x != 0.0_f32 || delta.y != 0.0_f32)
+                        && let Some(sq) = self.squares.iter_mut().find(|s| s.id == id) =>
+                {
+                    let scale = img_rect.width() / self.view.width();
+                    sq.center += delta / scale;
+                    // Keep the square inside the visible image (the current
+                    // view); if it is larger than the view on an axis it
+                    // stays flush with that view edge. `max`/`min` instead of
+                    // `clamp` (which would panic when the rect is bigger than
+                    // the view).
+                    let view = self.view;
+                    let half = egui::vec2(sq.size.x, sq.size.y) / 2.0_f32;
+                    sq.center.x = sq.center.x.max(view.min.x + half.x).min(view.max.x - half.x);
+                    sq.center.y = sq.center.y.max(view.min.y + half.y).min(view.max.y - half.y);
+                    // The SVG content changed → re-rasterize on the next frame.
+                    self.content_dirty = true;
+                }
+                // Resize: the shape anchored at the fixed side(s) extends
+                // in its grab direction to the pointer's SVG position
+                // (`screen_to_svg` at the current view).
+                DragState::Resize { id, zone, anchor, dir } if !released && let Some(pos) = pos => {
+                    let grab = screen_to_svg(self.view, img_rect, pos);
+                    if let Some(sq) = self.squares.iter_mut().find(|s| s.id == id) {
+                        resize_square(sq, anchor, dir, zone, grab, self.view);
+                    }
+                    // The SVG content changed → re-rasterize on the next frame.
+                    self.content_dirty = true;
+                }
+                _ => {}
+            }
+        }
+
+        // Release drops the grab (after the final state above was applied).
+        if released {
+            self.drag_state = None;
+        }
+
+        // A left press grabs the frontmost square under the pointer — its
+        // center (move) or outline band (resize) — the shared hit test
+        // (see `frontmost_hit`), which only hits inside the image rect.
+        if pressed && let Some(pos) = pos
+            && let Some(SquareHint { id, zone }) = frontmost_hit(self.view, &self.squares, pos, img_rect)
+            && let Some(sq) = self.squares.iter().find(|s| s.id == id)
+        {
+            if zone.is_edge() {
+                // Per axis, the side opposite the grab point stays
+                // fixed; the grabbed edge extends from it.
+                let grab = screen_to_svg(self.view, img_rect, pos);
+                let (anchor, dir) = anchor_and_dir(sq, grab);
+                self.drag_state = Some(DragState::Resize { id, zone, anchor, dir });
+            } else {
+                self.drag_state = Some(DragState::Move { id });
+            }
+        }
+
+        // Hover highlight (screen aid): the frontmost square under the
+        // pointer with its zone — or the square being grabbed, so the
+        // highlight stays on it while a drag is held. Only the SVG changes
+        // (the hint is passed to `build_screen_svg`); the re-raster happens only
+        // when the hint actually changes.
+        let hint = self
+            .drag_state
+            .map(DragState::hint)
+            .or_else(|| pos.and_then(|pos| frontmost_hit(self.view, &self.squares, pos, img_rect)));
+        if hint != self.hint {
+            self.hint = hint;
+            self.content_dirty = true;
+        }
+    }
+
+    /// Interact with the image with the **left** mouse button while the
+    /// **Add** tool is active: a click on the image places a new square
+    /// centered at the cursor position (the cursor's screen point
+    /// converted to SVG units with the current view; the square is a new
+    /// `<rect>` inside the SVG — see `add_square_at`, nothing is drawn
+    /// with egui).
+    ///
+    /// Driven from the raw primary-pointer state, exactly like the
+    /// Select-tool drag in [`crate::App::update_square_drag`] and the right-drag pan
+    /// in [`crate::App::update_pan`] — one-shot on the press frame, no egui claim —
+    /// so it cannot leave a stale interaction behind.
+    pub(crate) fn update_add(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
+        if self.tool != Tool::Add {
+            return;
+        }
+        let (pressed, pos) = ui.input(|i| {
+            let p = &i.pointer;
+            (p.primary_pressed(), p.interact_pos())
+        });
+        if pressed && let Some(pos) = pos && img_rect.contains(pos) {
+            // Cursor screen point → SVG units at the current view (the
+            // same mapping `update_square_drag` uses for its hit test).
+            let center = screen_to_svg(self.view, img_rect, pos);
+            self.add_square_at(center);
+        }
+    }
+
+    /// Interact with the image with the **left** mouse button while the
+    /// **Delete** tool is active: a click on a square removes it (the
+    /// frontmost square under the cursor — the one the hover hint
+    /// highlights, the same target the Select tool would grab); a click on
+    /// empty image space does nothing.
+    ///
+    /// Driven from the raw primary-pointer state, exactly like the Add tool
+    /// in [`crate::App::update_add`] and the right-drag pan in [`crate::App::update_pan`] — one-shot
+    /// on the press frame, no egui claim — so it cannot leave a stale
+    /// interaction behind. The hover hint is the same SVG screen aid as in
+    /// the Select tool (`App::hint`), so the user sees which square a left
+    /// click would remove; the hint is cleared after a successful delete.
+    pub(crate) fn update_delete(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
+        if self.tool != Tool::Delete {
+            return;
+        }
+        let (pressed, pos) = ui.input(|i| {
+            let p = &i.pointer;
+            (p.primary_pressed(), p.interact_pos())
+        });
+        // The square under the pointer (frontmost first) and its zone — the
+        // shared hit test (see `frontmost_hit`), which only hits inside the
+        // image rect, so a square bigger than the current view cannot be
+        // highlighted or removed from over the button row or the margins;
+        // only the id matters for a delete.
+        let hit = pos
+            .and_then(|pos| frontmost_hit(self.view, &self.squares, pos, img_rect));
+        if hit != self.hint {
+            self.hint = hit;
+            self.content_dirty = true;
+        }
+        if pressed && let Some(SquareHint { id, .. }) = hit {
+            self.squares.retain(|s| s.id != id);
+            self.hint = None;
+            self.content_dirty = true;
+        }
+    }
+}

@@ -1,5 +1,17 @@
 use eframe::egui;
 
+/// Minimum window size, enforced by the window manager during the native
+/// edge-resize (`with_min_inner_size` in `main`): the button row still fits
+/// with its 8 px minimum gap (2×10 margin + 5×64 + 28 + 5×8), and the
+/// image keeps a usable 104 px (48 top row + 104 image + 8 bottom margin).
+pub(crate) const WIN_MIN_WIDTH: f32 = 408.0_f32;
+
+pub(crate) const WIN_MIN_HEIGHT: f32 = 160.0_f32;
+
+/// Corner radius for the pill buttons ([`round_button`]): a value large
+/// enough that both short ends become full semicircles at any button size.
+pub(crate) const PILL_RADIUS: f32 = 99.0_f32;
+
 /// Top-row button layout for a window of the given width (panel-relative
 /// x, all y 10–38): five 64 px text buttons (Save, Load, Add, Select,
 /// Delete) plus the 28 px Close button, 10 px outer margins, equal gaps —
@@ -105,7 +117,7 @@ pub(crate) fn round_button(
     } else {
         egui::Color32::from_gray(230)
     };
-    ui.painter().rect_filled(rect, egui::Rounding::same(99.0), bg); // fully round
+    ui.painter().rect_filled(rect, egui::Rounding::same(PILL_RADIUS), bg); // fully round
     draw(ui.painter(), rect.center(), fg);
     response
 }

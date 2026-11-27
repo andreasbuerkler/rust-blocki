@@ -2,9 +2,12 @@
 
 A small Rust GUI demo with [eframe](https://github.com/emilk/egui) 0.29.
 The app is split into small modules: [src/main.rs](../src/main.rs) (app
-shell: `App` state, frame loop, interaction, save/load),
-[src/model.rs](../src/model.rs) (shapes, tools, hit-testing, resize math,
-domain consts), [src/view.rs](../src/view.rs) (view/zoom/pan/aspect math),
+shell: `App` state, frame loop, top-row buttons),
+[src/interaction.rs](../src/interaction.rs) (square/pan/tool/window
+interaction), [src/fileio.rs](../src/fileio.rs) (save/load + feedback
+label), [src/render.rs](../src/render.rs) (SVG texture render, zoom,
+square add), [src/model.rs](../src/model.rs) (shapes, tools, hit-testing,
+resize math, domain consts), [src/view.rs](../src/view.rs) (view/zoom/pan/aspect math),
 [src/svg.rs](../src/svg.rs) (SVG build + metadata save/load),
 [src/layout.rs](../src/layout.rs) (button row, image rect, round button),
 [src/window.rs](../src/window.rs) (window drag/resize bands)
@@ -228,7 +231,10 @@ no-op). Both drags read `pressed`/`released` + `interact_pos()` +
   band** grabs it for a **resize** (the anchored shape extends toward
   the pointer — see *Square move & resize (left-drag)* below); the grab
   follows the pointer for as long as the button is held (even if the
-  pointer leaves the square or the image), and is dropped on release;
+  pointer leaves the square or the image), and is dropped on release.
+  The hit test itself is limited to the image rect, so a square bigger
+  than the current view cannot be grabbed from over the button row or the
+  margins (its on-screen rect alone would also cover them);
 - a right press over the image starts the pan; it continues while the
   button is held, even if the pointer leaves the image (drag-capture-like).
 
@@ -287,12 +293,12 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   SVG units (the canvas is `0..160`; the visible view can extend beyond
   it — zoom/pan — and squares may live anywhere in the visible image);
   `size` is the (width, height) pair — new objects start as equal-sized
-  squares inside the canvas. `build_svg` emits one
+  squares inside the canvas. `build_screen_svg` emits one
   `<rect x y width height rx="3" fill="#rrggbb" stroke="#475569"
   stroke-width="0.8"/>` per square after the grid background (render only
   — see the grid note below; later squares paint over earlier ones — SVG
   document order). The square's *screen* rect is computed as
-  `img_rect.min + (sq.rect().min − view.min) × (img_width / view.w)` and
+  `img_rect.min + (sq.rect().min − view.min) × (img_width / view.width())` and
   used only for the left-press hit-test (`hit_zone` against
   `interact_pos()` — center vs. a 6 px outline band — no egui claim, no
   pixels, no layout space).
@@ -304,13 +310,14 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   stays put and stays visible no matter where the view pans (negative view
   coordinates included). There is no base fill rect: the background is
   transparent and the panel shows through. The grid is emitted only for the
-  on-screen render (`build_svg …, with_grid = true`); the saved file is
-  built with `with_grid = false` (squares only).
+  on-screen render (`build_screen_svg`); the saved file is built by
+  `build_save_svg` (squares only).
 - **Randomness:** a tiny xorshift64* RNG seeded from `SystemTime` (no
-  dependency); `App::add_square_at(center)` picks a side 16–42 (new
-  objects are squares) and a color from the fixed 6-color palette — the
-  **position is the cursor position** (Add tool click, converted to SVG
-  units at the current view), not random.
+  dependency); `App::add_square_at(center)` picks a random side 16–42 (new
+  objects are squares) — the color is the next of the fixed 6-color
+  palette (a deterministic cycle) and the **position is the cursor
+  position** (Add tool click, converted to SVG units at the current view),
+  not random.
 - **Top-row buttons:** width-adaptive — `button_row(width)` (see
   *Buttons* above): at the default 428 px width, Save x 10–74,
   Load x 86–150, Add x 162–226, Select x 238–302, Delete x 314–378
@@ -359,10 +366,10 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   when the window is resized (the "raster size changes" trigger already
   covered above).
 - **Dynamic viewBox (view-exact texture):** state is
-  `App::view: [f32; 4]` (x, y, w, h) plus `App::rendered: [f32; 4]`
+  `App::view: egui::Rect` (top-left `min` + size) plus `App::rendered: egui::Rect`
   (region the texture covers — always exactly the view at the moment of
   the last rasterization), `svg_texture: Option<TextureHandle>`, and
-  `tex_size: egui::Vec2` (both raster dimensions). `build_svg` sets the
+  `tex_size: egui::Vec2` (both raster dimensions). `build_screen_svg` sets the
   `viewBox` attribute and the raster
   `width`/`height`; the region rendered is the view itself. The texture is
   re-rasterized (one resvg pass — ~1.5 ms in release / ~46 ms in dev, at
@@ -400,8 +407,8 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `[-80, 0, 320, 160]` for `a = 0.5`, `[0, −80, 160, 320]` for `a = 2`.
 - **Pan (right-drag):** raw `PointerState` —
   `secondary_pressed()` + `interact_pos()` inside the image rect starts
-  it, `secondary_released()` stops it, and while `panning` the delta is
-  applied as `view.xy −= pointer.delta() / (img_width / view.w)`, after
+  it, `secondary_released()` stops it, and while `panning` the view translates by
+  `−pointer.delta() / (img_width / view.width())` (`Rect::translate`), after
   which `clamp_view` keeps the view inside the placeable region
   `[WORLD_MIN, WORLD_MAX]²` (the `MAX_VIEW`×`MAX_VIEW` = 640×640 square
   centered on the 160×160 canvas, i.e. `[-240, 400]²`): the pan can never
@@ -415,8 +422,10 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   grab and the hover hint — in the Add and Delete tools). On
   `primary_pressed()`, `hit_zone` against
   `interact_pos()` (frontmost square first — reverse document order;
-  band = 6 px, capped per axis at a quarter of the on-screen width/height)
-  sets `App::dragged: Option<(u32, Zone)>`:
+  band = 6 px, capped per axis at a quarter of the on-screen width/height;
+  only positions inside the image rect count)
+  sets `App::drag_state: Option<DragState>` (`Move { id }` or
+  `Resize { id, zone, anchor, dir }`):
   - **center → move:** while the grab is held and the pointer moved,
     `sq.center += pointer.delta() / scale` (per axis kept inside the
     visible image — the current view; if the square is larger than the
@@ -436,20 +445,22 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   the SVG string.
 - **Hover cues (screen aid only):** every frame, the frontmost square
   under the pointer — with its zone, or the grabbed square's id + zone
-  while a drag is held — becomes `App::hint: Option<(u32, Zone)>`.
-  `build_svg` restyles that one `<rect>` in place: center → fill
+  while a drag is held (only over the image — the same hit-test limit as
+  the press) — becomes `App::hint: Option<SquareHint>` (the square's
+  id + zone).
+  `build_screen_svg` restyles that one `<rect>` in place: center → fill
   `#2563eb`, outline → stroke `#0f172a` @ 1.6 (default: the square's own
   color, stroke `#475569` @ 0.8). Nothing is drawn with egui, and the
   re-raster happens **only** when the hint changes (a square or zone
-  transition), not per frame. The save path passes `hint = None` — the
-  cues are never saved. The **Delete** tool computes the same hint (its
+  transition), not per frame. The save path (`build_save_svg`) takes no
+  hint — the cues are never saved. The **Delete** tool computes the same hint (its
   `update_delete` sets it from the frontmost square under the pointer), so
   the user sees which square a click would remove.
 - **Add tool (click-to-place):** `App::update_add` — while `Tool::Add` is
   active, a raw `primary_pressed()` one-shot inside the image rect (the
   press frame, no egui claim — the same idiom as the Select-tool drag and
   the right-drag pan) converts the cursor's screen point to SVG units at
-  the current view (`view.xy + (pos − img.min) / (img.w / view.w)`) and
+  the current view (`view.min + (pos − img.min) / (img.width() / view.width())`) and
   calls `add_square_at(center)`. While Add or Delete is active, the
   cursor over the image is a crosshair (a plain position test, suppressed
   over the buttons
@@ -461,11 +472,11 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `[-240, 400]²` (zooming out near a corner could otherwise push it
   outside). Every zoom re-rasterizes (the texture always covers exactly
   the view) — one ~1.5 ms pass in release (constant 2× raster).
-- **Save:** `App::save_svg` builds the same SVG without the grid or the
-  hover hint (squares only, transparent background — both are screen
-  aids, so `with_grid = false` and `hint = None`), **with the
-  reconstruction metadata** (`with_metadata = true`: a `<metadata>`
-  element right after the `<svg>` tag holding the JSON document from
+- **Save:** `App::save_svg` builds the SVG via `build_save_svg` —
+  squares only, transparent background (the grid and hover hint are
+  screen aids and are never saved), **with the reconstruction
+  metadata** (a `<metadata>` element right after the `<svg>` tag
+  holding the JSON document from
   `svg_metadata` — `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/
   `stroke`/`stroke-width` per rectangle, plus `viewBox` and canvas size),
   current `view` as `viewBox`, raster = 2 × the on-screen image size
@@ -485,9 +496,11 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   (`None` = cancelled → no-op), reads the file, and parses it with
   `parse_saved_svg`: `metadata_text` extracts the `<metadata>` element
   content (the JSON written by `svg_metadata`), which serde deserializes
-  into `MetaDoc`/`MetaRect` — unknown fields (`format`, `version`,
-  `generator`, `canvas`, and per rectangle `id`, `shape`, `rx`, `stroke`,
-  `stroke-width`) are ignored; `fill` is parsed by `color_from_hex`
+  into `MetaDoc`/`MetaRect` — the same structs the writer serializes
+  (one schema source); fields the loader does not use (`format`,
+  `version`, `generator`, `canvas`, and per rectangle `id`, `shape`,
+  `rx`, `stroke`, `stroke-width`) are read and discarded (and may be
+  missing in hand-written files); `fill` is parsed by `color_from_hex`
   (short and long hex forms, fallback `#ffd65a`), rectangles with
   width/height ≤ 0 are skipped. The result **replaces** the current
   image: `squares` rebuilt with ids `1..n` in document order (`next_id =
