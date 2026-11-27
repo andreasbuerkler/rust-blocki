@@ -387,11 +387,17 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   re-rasterized (one resvg pass — ~1.5 ms in release / ~46 ms in dev, at
   the constant 2× raster — via `egui_extras::image::load_svg_bytes_with_size` +
   `ctx.load_texture`) **only** when the view leaves the rendered region
-  (any pan or zoom), when the squares change (`content_dirty` — set by
-  the Add tool, by moving/resizing a square (Select tool), or by a
-  hover-hint change), when the
+  (a zoom-out, or a pan past its edge), when the view has zoomed *in*
+  past the raster's 2× headroom (`view_past_zoom_in_headroom` — a deeper
+  crop would upsample the texture and blur the image: the classic
+  zoom-out → zoom-in blur), when the squares change (`content_dirty` —
+  set by the Add tool, by moving/resizing a square (Select tool), or by
+  a hover-hint change), when the
   raster size changes (window resize), after an error, or on the first
-  frame — never otherwise per frame.
+  frame — never otherwise per frame. A zoom-in within that headroom and
+  a pan inside the rendered region do not re-raster: the UV sub-rect
+  crops the existing texture to the view, still a downsample (at worst
+  1:1), so it stays sharp.
 - **Aspect invariant (non-square image):** the view always keeps the
   image area's aspect ratio (`a = img_h / img_w`), so the scale is
   uniform — a square in SVG space renders as a square on screen (no
@@ -482,8 +488,12 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   of `view_width_limits(a)` (both dimensions inside 20–640), and
   `clamp_view` then keeps the view inside the placeable region
   `[-240, 400]²` (zooming out near a corner could otherwise push it
-  outside). Every zoom re-rasterizes (the texture always covers exactly
-  the view) — one ~1.5 ms pass in release (constant 2× raster).
+  outside). A zoom-out re-rasterizes immediately (the view leaves the
+  rendered region); a zoom-in crops the existing texture via the UV
+  sub-rect until it passes the raster's 2× headroom, where one re-raster
+  at the view's own size restores the 2× supersample (one ~1.5 ms pass
+  in release, constant 2× raster) — the display never upsamples the
+  texture, so the image stays sharp after a zoom-out → zoom-in cycle.
 - **Save:** `App::save_svg` builds the SVG via `build_save_svg` —
   squares only, transparent background (the grid and hover hint are
   screen aids and are never saved), **with the reconstruction

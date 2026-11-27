@@ -9,7 +9,8 @@ use crate::App;
 use crate::model::{screen_to_svg, PALETTE, Square, Tool};
 use crate::svg::build_screen_svg;
 use crate::view::{
-    clamp_view, clampf, fit_view_aspect, needs_refit, reset_view, view_inside, view_width_limits,
+    clamp_view, clampf, fit_view_aspect, needs_refit, RASTER_OVERSAMPLE, reset_view, view_inside,
+    view_past_zoom_in_headroom, view_width_limits,
 };
 
 impl App {
@@ -74,10 +75,17 @@ impl App {
     /// the same while dragging as at rest. The texture is rebuilt when the
     /// view *leaves* the rendered region (a zoom-out, or a pan past its
     /// edge), a square is added/moved/resized, or the hover highlight
-    /// changed (`content_dirty`), or the window size changes. Zooming *in*
-    /// or panning within the rendered region does not re-raster: the UV
-    /// sub-rect below crops the existing texture to the view, and the 2×
-    /// raster gives ~2× of zoom-in headroom before upscaling.
+    /// changed (`content_dirty`), or the window size changes. Zooming
+    /// *in* or panning within the rendered region does not re-raster,
+    /// either: the UV sub-rect below crops the existing texture to the
+    /// view — still sharp while that crop is a downsample (a zoom-in of at
+    /// most `RASTER_OVERSAMPLE`×, the raster's headroom). Past that
+    /// headroom the display would upsample the texture and the image turns
+    /// blurry (the classic zoom-out → zoom-in blur: the zoom-out
+    /// re-rasterized at the large region, and zooming back in then
+    /// upsamples it), so a view more than 2× inside the rendered region
+    /// triggers one re-raster at its own size, restoring the full 2×
+    /// supersample (`view_past_zoom_in_headroom`).
     pub(crate) fn show_svg(&mut self, ui: &mut egui::Ui, img: egui::Rect) {
         // The top button row (Save / Load / Add / Select / Delete / Close) spans y 10–38, so
         // the image starts 10 px below it (y 48) and never overlaps the
@@ -109,15 +117,22 @@ impl App {
         // state, so the image looks identical while dragging or panning
         // as at rest (a 1× raster during motion made the thin grid lines
         // render ~2× fainter and shimmer).
-        let raster = egui::vec2(img.width() * 2.0_f32, img.height() * 2.0_f32);
+        let raster = egui::vec2(
+            img.width() * RASTER_OVERSAMPLE,
+            img.height() * RASTER_OVERSAMPLE,
+        );
         let region = self.view;
 
-        // Re-rasterize only when the view changed (pan/zoom/reset) since the
-        // last raster, the SVG content changed (a square was added/moved),
-        // the raster size changed (window resized), or on the first frame
-        // / after an error.
+        // Re-rasterize when the view *left* the rendered region (a
+        // zoom-out, or a pan past its edge), when it zoomed *in* past the
+        // raster's 2× headroom (displaying the region's 2× raster cropped
+        // to the view would upsample it — the zoom-out → zoom-in blur),
+        // when the SVG content changed (a square added/moved, the hover
+        // hint changed — `content_dirty`), when the raster size changed
+        // (window resize), or on the first frame / after an error.
         let needs_render = self.svg_texture.is_none()
             || !view_inside(self.view, self.rendered)
+            || view_past_zoom_in_headroom(self.view, self.rendered)
             || (self.tex_size.x - raster.x).abs() > 0.5_f32
             || (self.tex_size.y - raster.y).abs() > 0.5_f32
             || self.content_dirty;

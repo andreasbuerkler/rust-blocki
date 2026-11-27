@@ -96,6 +96,26 @@ pub(crate) fn view_inside(view: egui::Rect, region: egui::Rect) -> bool {
     region.contains_rect(view)
 }
 
+/// The raster is this many times the image size (applied in `render.rs`),
+/// so a view cropped out of the rendered region carries this much
+/// zoom-in headroom before the display would upsample the texture.
+pub(crate) const RASTER_OVERSAMPLE: f32 = 2.0_f32;
+
+/// `true` when `view` (inside `rendered`) has zoomed in past the
+/// raster's headroom: `rendered` is more than `RASTER_OVERSAMPLE` times
+/// `view` in any dimension, so the `RASTER_OVERSAMPLE`× raster of
+/// `rendered`, displayed cropped to `view`, would be *upsampled* — the
+/// image turns blurry (the classic zoom-out → zoom-in blur: the zoom-out
+/// re-rasterized at the large region, and zooming back in only crops that
+/// texture). Such a view triggers one re-raster at its own size,
+/// restoring the full supersample. At exactly `RASTER_OVERSAMPLE` the
+/// crop is 1:1 — still sharp — so the strict `>` keeps that a no-op (and
+/// keeps the check from flapping right at the threshold).
+pub(crate) fn view_past_zoom_in_headroom(view: egui::Rect, rendered: egui::Rect) -> bool {
+    rendered.width() > RASTER_OVERSAMPLE * view.width()
+        || rendered.height() > RASTER_OVERSAMPLE * view.height()
+}
+
 /// Clamp a view (top-left `min` + size) so it lies entirely inside the
 /// placeable region `[WORLD_MIN, WORLD_MAX]²` (the `MAX_VIEW`×`MAX_VIEW`
 /// square centered on the `IMG_SIZE`×`IMG_SIZE` canvas — the region where

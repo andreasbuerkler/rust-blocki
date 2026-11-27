@@ -57,9 +57,10 @@ struct App {
     img_size: egui::Vec2,
     /// Rasterized SVG (a window into the artwork around `rendered`). Owned so
     /// the GPU texture outlives the frame; rebuilt when the view leaves
-    /// `rendered`, the zoom changes, a square is added/moved/resized, or
-    /// the hover highlight changed (`content_dirty`), or the window size
-    /// changes.
+    /// `rendered`, when it zooms in past the raster's 2× headroom (the
+    /// texture would otherwise be displayed upscaled — blurry), a square is
+    /// added/moved/resized, or the hover highlight changed
+    /// (`content_dirty`), or the window size changes.
     svg_texture: Option<egui::TextureHandle>,
     /// Last SVG render error (if any).
     svg_error: Option<String>,

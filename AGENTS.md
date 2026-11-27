@@ -219,7 +219,11 @@ intentional for binary size — keep it.
   `clampf_clamps_and_survives_crossing_bounds`); `reset_view(a)` (test
   `reset_view_shows_the_whole_canvas_centered`). `App::tex_size` is
   `egui::Vec2` (both raster dimensions); the raster is 2× the image size
-  (both dimensions).
+  (both dimensions). The texture is re-rasterized when the view leaves
+  the rendered region, when it zooms in past the raster's 2× headroom
+  (`view_past_zoom_in_headroom` in `view.rs` — a deeper crop would
+  upsample the texture and blur the image: the zoom-out → zoom-in bug),
+  when the content/hint changes, or when the raster size changes.
 - Registration order per frame: only the canvas
   (`Sense::click_and_drag()` — hover-zoom + double-click reset, Select tool
   only) and the 6 buttons register egui claims. Window-drag, the resize bands, and the band
@@ -279,6 +283,14 @@ intentional for binary size — keep it.
   anchor from `pointer.interact_pos()`, not `hover_pos()` (which needs
   `hovered()`). Do NOT revert these to `hovered()`, or hover + zoom die
   again after every window drag/resize until the next click.
+- **Never display the texture upscaled (blur after zoom-out → zoom-in):**
+  the rendered region lags the view — a zoom-out re-rasters at the large
+  region, and zooming back in only crops it (UV sub-rect), so past a 2×
+  zoom-in the display *upsamples* the texture and the image turns
+  blurry. Re-raster when the region exceeds the raster's 2× factor
+  (`RASTER_OVERSAMPLE`) the view in any dimension —
+  `view_past_zoom_in_headroom` (view.rs, unit-tested) in `show_svg`'s
+  `needs_render`.
 - Widget priority = registration order (last = topmost) for the widgets that
   still register claims (canvas + buttons). Window-drag / bands / band
   cursor are claim-free, so their priority vs. the buttons is set by the

@@ -29,6 +29,49 @@ fn view_inside_checks() {
 }
 
 #[test]
+fn view_past_zoom_in_headroom_marks_deep_zoom_ins() {
+    // The headroom is the raster's 2× supersample:
+    assert_eq!(RASTER_OVERSAMPLE, 2.0_f32);
+    let rendered = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // Just rasterized (view == region): full supersample, no re-raster:
+    assert!(!view_past_zoom_in_headroom(rendered, rendered));
+    // Exactly 2× zoom-in (view half the region): the crop is 1:1 — still
+    // sharp; the strict threshold keeps this a no-op:
+    assert!(!view_past_zoom_in_headroom(
+        egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 80.0)),
+        rendered
+    ));
+    // Just past the headroom: the crop would upsample the texture —
+    // re-raster:
+    assert!(view_past_zoom_in_headroom(
+        egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(79.0, 79.0)),
+        rendered
+    ));
+    // The reported bug: zoom out (a re-raster at the 640×640 region), then
+    // zoom back in to the default 160×160 — 4× inside the region, deep in
+    // upscaling territory without this guard:
+    let zoomed_out = egui::Rect::from_min_size(egui::pos2(-240.0, -240.0), egui::vec2(640.0, 640.0));
+    assert!(view_past_zoom_in_headroom(rendered, zoomed_out));
+    // A zoom-out (view larger than the region) is not this guard's case —
+    // `view_inside` handles that:
+    assert!(!view_past_zoom_in_headroom(
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(180.0, 180.0)),
+        rendered
+    ));
+    // Per-dimension: exactly 2× in both is still a no-op; one dimension
+    // past the headroom is enough (rectangular images):
+    let rendered_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 60.0));
+    assert!(!view_past_zoom_in_headroom(
+        egui::Rect::from_min_size(egui::pos2(25.0, 15.0), egui::vec2(50.0, 30.0)),
+        rendered_rect
+    ));
+    assert!(view_past_zoom_in_headroom(
+        egui::Rect::from_min_size(egui::pos2(25.5, 15.0), egui::vec2(49.0, 30.0)),
+        rendered_rect
+    ));
+}
+
+#[test]
 fn pan_and_zoom_are_limited_to_the_placeable_region() {
     // The placeable region is [WORLD_MIN, WORLD_MAX]² = [-240, 400]² —
     // a 640×640 square centered on the 160×160 canvas:
