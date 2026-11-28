@@ -1,0 +1,187 @@
+```mermaid
+classDiagram
+    class BuildOptions {
+        -with_grid: bool
+        -with_metadata: bool
+        -hint: Option~SquareHint~
+        -preview: Option~Square~
+        +screen(hint: Option~SquareHint~, preview: Option~Square~) Self
+        +save() Self
+    }
+    class MetaDoc {
+        -format: String
+        -version: u32
+        -generator: String
+        -view_box: Option~[f64; 4]~
+        -canvas: Option~MetaCanvas~
+        -rectangles: Vec~MetaRect~
+    }
+    class MetaCanvas {
+        -width: f64
+        -height: f64
+    }
+    class MetaRect {
+        -id: Option~u32~
+        -shape: Option~String~
+        -x: f64
+        -y: f64
+        -width: f64
+        -height: f64
+        -rx: Option~f64~
+        -fill: Option~String~
+        -stroke: Option~String~
+        -stroke_width: Option~f64~
+    }
+    class Feedback {
+        +time: f64
+        +ok: bool
+        +detail: String
+        +success(time: f64, detail: impl Into~String~) Self
+        +failure(time: f64, detail: impl Into~String~) Self
+        +label(feedback: &Option~Feedback~, now: f64, default_label: &str, success_label: &str, default_hover: &str) (String, String)
+    }
+    class Square {
+        -id: u32
+        -center: Pos2
+        -size: Vec2
+        -color: Color32
+        +rect() Rect
+    }
+    class Edges {
+        -left: bool
+        -right: bool
+        -top: bool
+        -bottom: bool
+        +is_edge(self) bool
+        +resizes_width(self) bool
+        +resizes_height(self) bool
+    }
+    class SquareHint {
+        -id: u32
+        -edges: Edges
+    }
+    class DragState {
+        +hint(self) SquareHint
+    }
+    class App {
+        -window: Window
+        -buttons: Buttons
+        -image: ImageView
+        +new(_cc: CreationContext~'_~) Self
+        +clear_color(_visuals: Visuals) [f32; 4]
+        +update(ctx: Context, _frame: Frame) void
+    }
+    class ButtonRects {
+        -save: Rect
+        -load: Rect
+        -add: Rect
+        -select: Rect
+        -delete: Rect
+        -minimize: Rect
+        -fullscreen: Rect
+        -close: Rect
+        +all() Rect; 8]
+    }
+    class Buttons {
+        -tool: Tool
+        +new() Self
+        +tool() Tool
+        +tool_buttons(ui: Ui, add_rect: Rect, select_rect: Rect, delete_rect: Rect) void
+        +save_load_buttons(ui: Ui, save: Rect, &str, &str), load: Rect, &str, &str)) Option~IoAction~
+    }
+    class Window {
+        -grab_release_lost: bool
+        +new() Self
+        +grab_release_lost_mut() &mut bool
+        +move_or_resize(ctx: Context, ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect]) void
+        +update_band_cursor(ui: Ui, panel: Rect, buttons: Rect]) void
+        +close_button(ctx: Context, ui: Ui, close_rect: Rect) void
+        +minimize_button(ctx: Context, ui: Ui, min_rect: Rect) void
+        +full_screen_button(ctx: Context, ui: Ui, full_rect: Rect) void
+        +is_full_screen(ctx: Context) bool
+        +toggle_full_screen(ctx: Context) void
+    }
+    class Document {
+        -squares: Vec~Square~
+        -next_id: u32
+        -next_square_side: f32
+        -view: Rect
+        -rng: u64
+    }
+    class RenderState {
+        -rendered: Rect
+        -tex_size: Vec2
+        -img_size: Vec2
+        -svg_texture: Option~egui::TextureHandle~
+        -svg_error: Option~String~
+        -content_dirty: bool
+    }
+    class InteractionState {
+        -panning: bool
+        -drag_state: Option~DragState~
+        -hint: Option~SquareHint~
+        -preview: Option~Square~
+    }
+    class FeedbackState {
+        -save: Option~Feedback~
+        -load: Option~Feedback~
+    }
+    class ImageView {
+        -doc: Document
+        -render: RenderState
+        -interaction: InteractionState
+        -feedback: FeedbackState
+        +from_seed(seed: u64) Self
+        +save_feedback() &Option~Feedback~
+        +load_feedback() &Option~Feedback~
+        +next_float() f32
+        +next_square_color() Color32
+        +roll_square_side() f32
+        +add_square_at(center: Pos2) void
+        +show_svg(ui: Ui, img: Rect, tool: Tool, release_lost: &mut bool) void
+        +fit_view(img: Rect) f32
+        +reraster_if_needed(ui: Ui, raster: Vec2) void
+        +show_texture(ui: Ui, texture: TextureHandle, img: Rect, aspect: f32, tool: Tool, release_lost: &mut bool) void
+        +update_zoom(ui: Ui, canvas: Response, img_rect: Rect, aspect: f32) void
+        +reset_view_on_double_click(canvas: Response, aspect: f32, tool: Tool) void
+        +update_pan(ui: Ui, img_rect: Rect) void
+        +update_square_drag(ui: Ui, img_rect: Rect, tool: Tool) void
+        +update_add(ui: Ui, img_rect: Rect, tool: Tool, release_lost: &mut bool) void
+        +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
+        +update_tool_cursor(ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect], bands_active: bool, tool: Tool) void
+        +save_svg(ctx: Context) void
+        +load_svg(ctx: Context) void
+    }
+    class PointerFrame {
+        -primary_pressed: bool
+        -primary_released: bool
+        -primary_down: bool
+        -secondary_pressed: bool
+        -secondary_released: bool
+        -pos: Option~egui::Pos2~
+        -delta: Vec2
+        +snapshot(ui: Ui) Self
+    }
+    BuildOptions --> SquareHint
+    BuildOptions --> Square
+    MetaDoc --> MetaCanvas
+    MetaDoc --> MetaRect
+    SquareHint --> Edges
+    DragState ..> SquareHint
+    App --> Window
+    App --> Buttons
+    App --> ImageView
+    Document --> Square
+    InteractionState --> DragState
+    InteractionState --> SquareHint
+    InteractionState --> Square
+    FeedbackState --> Feedback
+    FeedbackState --> Feedback
+    ImageView --> Document
+    ImageView --> RenderState
+    ImageView --> InteractionState
+    ImageView --> FeedbackState
+    ImageView ..> Feedback
+    ImageView ..> Feedback
+
+```

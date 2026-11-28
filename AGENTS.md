@@ -379,3 +379,8 @@ intentional for binary size — keep it.
   behavior or the dependency set changes.
 - `cargo test` covers the SVG builder **and the save/load metadata
   round-trip** — keep it green.
+- After **each code change**, regenerate the class diagram: run
+  `auto-uml --lang rust --code-block --destination doc/diagram.md --source-code src`
+  from [gui-example/](gui-example/) (its paths are relative) so
+  [gui-example/doc/diagram.md](gui-example/doc/diagram.md) stays in sync
+  with the code.
