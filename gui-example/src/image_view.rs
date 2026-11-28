@@ -1,8 +1,9 @@
 //! The SVG image domain: the `ImageView` class — the document (the
-//! squares, the view, the next-Add roll, the RNG), the render state (the
-//! resvg texture and the rebuild bookkeeping), the live pointer
-//! interaction (right-drag pan, wheel zoom, double-click reset, the
-//! Select / Add / Delete left-click handling).
+//! squares, the lines between them, the view, the next-Add roll, the
+//! RNG), the render state (the resvg texture and the rebuild
+//! bookkeeping), the live pointer interaction (right-drag pan, wheel
+//! zoom, double-click reset, the Select / Add / Delete / Line
+//! left-click handling).
 //!
 //! The active tool is *not* owned here: the `Buttons` class owns it and
 //! the app shell passes it to the interaction methods each frame. The
@@ -19,8 +20,9 @@ use eframe::egui;
 
 use crate::layout::{BOTTOM_MARGIN, IMAGE_TOP, MARGIN};
 use crate::model::{
-    anchor_and_dir, frontmost_hit, resize_square, screen_to_svg, DragState, IMG_SIZE, PALETTE,
-    Rectangle, RectangleHint, SQ_SIDE_MAX, SQ_SIDE_MIN, Tool,
+    anchor_and_dir, frontmost_hit, point_segment_distance, resize_square, screen_to_svg,
+    svg_to_screen, DragState, IMG_SIZE, Line, LINE_HIT_PX, PALETTE, Rectangle, RectangleHint,
+    SQ_SIDE_MAX, SQ_SIDE_MIN, Tool,
 };
 use crate::svg::build_screen_svg;
 use crate::view::{
@@ -33,20 +35,27 @@ use crate::window::resize_dir_at;
 /// `(-ZOOM_SPEED * scroll.y).exp()` (the zoom block in `show_svg`).
 const ZOOM_SPEED: f32 = 0.001_f32;
 
-/// The document being edited: the squares, the current view, and the
-/// roll for the next **Add** (its id and pre-rolled side), plus the RNG
-/// state behind the random sides.
+/// The document being edited: the squares, the lines between them, the
+/// current view, and the roll for the next **Add** (its id and
+/// pre-rolled side), plus the RNG state behind the random sides.
 ///
-/// `squares` and `view` are `pub(crate)` because the `FileIo` class (the
-/// file I/O domain) reads them for the save
+/// `squares`, `lines` and `view` are `pub(crate)` because the `FileIo`
+/// class (the file I/O domain) reads them for the save
 /// (`ImageView::save_inputs`) and writes them for the load
 /// (`ImageView::apply_load`).
 pub(crate) struct Document {
     /// Squares drawn inside the SVG (SVG units, image space `0..160`).
     /// Empty at startup — the image starts with just the background.
     pub(crate) squares: Vec<Rectangle>,
+    /// Lines between the squares (each a [`Line`] whose endpoints are
+    /// the **ids** of the two rectangles it connects — resolved to their
+    /// centers at render time, so moving a rectangle later moves its
+    /// lines). Empty at startup.
+    pub(crate) lines: Vec<Line>,
     /// Id for the next square to add.
     next_id: u32,
+    /// Id for the next line to add.
+    next_line_id: u32,
     /// Side (SVG units) the next **Add** click will place: pre-rolled
     /// from the `SQ_SIDE_MIN`–`SQ_SIDE_MAX` range (see
     /// `roll_square_side`) so the placement preview shows the exact size
@@ -77,7 +86,9 @@ impl Document {
     pub(crate) fn new(seed: u64) -> Self {
         let mut doc = Self {
             squares: Vec::new(),
+            lines: Vec::new(),
             next_id: 1,
+            next_line_id: 1,
             next_square_side: 0.0,
             view: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(IMG_SIZE, IMG_SIZE)),
             rng: seed,
@@ -138,6 +149,47 @@ impl Document {
         });
         self.next_id += 1;
     }
+
+    /// Connect the two rectangles `from` and `to` (their **ids**) with a
+    /// new line: its endpoints are the two rectangles' centers, resolved
+    /// at render time — moving a rectangle later moves its lines.
+    /// Returns `false`, leaving the document unchanged, when the
+    /// unordered pair is already connected (a line has no direction —
+    /// [`Line::same_pair`]) or `from == to` (a self-loop is
+    /// meaningless).
+    pub(crate) fn add_line(&mut self, from: u32, to: u32) -> bool {
+        if from == to || self.lines.iter().any(|l| l.same_pair(Line { id: 0, from, to })) {
+            return false;
+        }
+        self.lines.push(Line {
+            id: self.next_line_id,
+            from,
+            to,
+        });
+        self.next_line_id += 1;
+        true
+    }
+
+    /// Remove the line `id`: `true` when a line with that id existed.
+    pub(crate) fn remove_line(&mut self, id: u32) -> bool {
+        let before = self.lines.len();
+        self.lines.retain(|l| l.id != id);
+        self.lines.len() != before
+    }
+
+    /// Remove every line attached to the rectangle `id` — a deleted
+    /// rectangle must not leave its lines behind (their endpoints are
+    /// resolved at render time, so they would silently stop drawing).
+    pub(crate) fn remove_lines_for_rect(&mut self, id: u32) {
+        self.lines.retain(|l| l.from != id && l.to != id);
+    }
+
+    /// The center (SVG units) of the rectangle `id`, `None` when it does
+    /// not exist — the Line tool maps it to a screen point
+    /// (`svg_to_screen`) for its click-to-delete hit test.
+    pub(crate) fn square_center(&self, id: u32) -> Option<egui::Pos2> {
+        self.squares.iter().find(|s| s.id == id).map(|s| s.center)
+    }
 }
 
 // Texture raster strategy. Raster pass cost (resvg, measured 2026-11-21
@@ -189,7 +241,8 @@ struct RenderState {
 }
 
 /// The interaction state: the live pointer state — an in-flight pan or
-/// square drag, the hover hint, and the Add-tool placement preview.
+/// square drag, the hover hint, the Add-tool placement preview, and the
+/// Line tool's pending endpoint + dashed preview.
 /// (The active tool belongs to the `Buttons` class and the phantom-hold
 /// flag to the `Window` class.)
 struct InteractionState {
@@ -230,6 +283,22 @@ struct InteractionState {
     /// and the saved file (the `file_io` module's `build_save_svg`) never
     /// carries a preview.
     preview: Option<Rectangle>,
+    /// Line tool (screen aid): the pending first endpoint — the id of
+    /// the rectangle the first click selected (`None` while no line is
+    /// being started). Drawn with the center-hover fill by
+    /// [`crate::svg::build_screen_svg`] (the same highlight a Select-tool
+    /// center hover gets), so the user sees which rectangle the line
+    /// would start from.
+    line_pending: Option<u32>,
+    /// Line tool (screen aid): the dashed preview — the `(pending,
+    /// hovered)` rectangle ids of the line the next click would commit,
+    /// or `None` (no pending endpoint, or the pointer is not over a
+    /// *different* rectangle). Drawn *inside the SVG* as a dashed
+    /// `<line>` between the two rectangles' centers, on top of
+    /// everything (see `build_screen_svg`); never saved (the `file_io`
+    /// module's `build_save_svg` takes no pending endpoint or preview
+    /// line).
+    line_preview: Option<(u32, u32)>,
 }
 
 /// The SVG image: the document being edited (`doc`), its rasterized
@@ -240,7 +309,8 @@ struct InteractionState {
 /// frame); the phantom-hold flag is owned by the `Window` class
 /// (threaded through `update_add` as `&mut bool`).
 pub struct ImageView {
-    /// The document being edited: squares, view, the next-Add roll, RNG.
+    /// The document being edited: squares, lines, view, the next-Add
+    /// roll, RNG.
     doc: Document,
     /// The rasterized SVG texture and when it must be rebuilt.
     render: RenderState,
@@ -270,12 +340,14 @@ impl ImageView {
                 drag_state: None,
                 hint: None,
                 preview: None,
+                line_pending: None,
+                line_preview: None,
             },
         }
     }
 
     /// Show the dynamically generated SVG image, below the top button row
-    /// (Save / Load / Add / Select / Delete / Minimize / Fullscreen / Close):
+    /// (Save / Load / Add / Select / Delete / Line / Minimize / Fullscreen / Close):
     ///
     /// - **left-drag** on a square's *center* moves that square; on its
     ///   *outline band* resizes it (a square is a `<rect>` inside the SVG —
@@ -327,8 +399,8 @@ impl ImageView {
         tool: Tool,
         release_lost: &mut bool,
     ) {
-        // The top button row (Save / Load / Add / Select / Delete / Minimize /
-        // Fullscreen / Close) spans y 10–38, so
+        // The top button row (Save / Load / Add / Select / Delete / Line /
+        // Minimize / Fullscreen / Close) spans y 10–38, so
         // the image starts 10 px below it (y 48) and never overlaps the
         // buttons. The image is rectangular and follows the window's
         // shape (`image_rect`): at the default 508×464 window it is
@@ -408,7 +480,16 @@ impl ImageView {
         if needs_render {
             // Free the old GPU texture before uploading the new one.
             self.render.svg_texture = None;
-            let svg = build_screen_svg(&self.doc.squares, region, raster, self.interaction.hint, self.interaction.preview); // grid + hover hint + add preview, no metadata
+            let svg = build_screen_svg(
+                &self.doc.squares,
+                &self.doc.lines,
+                region,
+                raster,
+                self.interaction.hint,
+                self.interaction.preview,
+                self.interaction.line_pending,
+                self.interaction.line_preview,
+            ); // grid + hover hint + add preview + line pending/preview, no metadata
             let size_hint = egui::SizeHint::Size(raster.x as u32, raster.y as u32);
             match egui_extras::image::load_svg_bytes_with_size(svg.as_bytes(), Some(size_hint)) {
                 Ok(image) => {
@@ -489,10 +570,13 @@ impl ImageView {
         // the Add tool places a new square at the cursor
         // position (see `update_add`); the Delete tool removes
         // the highlighted (frontmost) square under the cursor
-        // (see `update_delete`).
+        // (see `update_delete`); the Line tool draws a line
+        // between two rectangles (or removes the line under
+        // the cursor — see `update_line`).
         self.update_square_drag(ui, img_rect, tool);
         self.update_add(ui, img_rect, tool, release_lost);
         self.update_delete(ui, img_rect, tool);
+        self.update_line(ui, img_rect, tool);
     }
 
     /// Wheel-zoom over the image: scrolling scales the view about the
@@ -591,6 +675,40 @@ impl ImageView {
         }
     }
 
+    /// The per-frame cleanup that runs whenever the **Select** tool is
+    /// *not* active — the `update_square_drag` early return, shared by
+    /// the Add, Delete and Line tools (all of them are non-Select): drop
+    /// the in-flight grab and the Select-/Delete-tool hover hint, so a
+    /// stale grab or highlight never survives a tool switch.
+    ///
+    /// - Clearing `hint` is the real invariant — `update_add` and
+    ///   `update_delete` never touch it, so without this a stale
+    ///   Select-tool highlight would survive the switch to another tool.
+    /// - Clearing `drag_state` is a safety net for the one case where a
+    ///   tool switch can actually carry a grab over: after a native
+    ///   window move/resize the terminating release is lost (the WM eats
+    ///   it), so a held grab persists until the next real click.
+    ///
+    /// It deliberately does **not** touch the **Line** tool's aids (the
+    /// pending endpoint and the preview). This cleanup runs every frame
+    /// while the Line tool is active (the Line tool is a non-Select
+    /// tool), so clearing them here would wipe the pending endpoint on
+    /// the frame after the first click — before the second click could
+    /// commit the line ("select the Line tool, click two rectangles,
+    /// nothing happens"). `update_line`'s own early return clears them
+    /// when the tool switches away — the single source of truth, like
+    /// the Add tool's ghost in `update_add`.
+    ///
+    /// Pure over the interaction state (no `egui::Ui`), so the contract
+    /// is unit-tested directly.
+    pub(crate) fn clear_non_select_state(&mut self) {
+        self.interaction.drag_state = None;
+        if self.interaction.hint.is_some() {
+            self.interaction.hint = None;
+            self.render.content_dirty = true;
+        }
+    }
+
     /// Interact with the squares with the **left** mouse button:
     ///
     /// - a press in a square's **center** grabs it for a **move**;
@@ -623,20 +741,11 @@ impl ImageView {
         // The Select tool owns the left-drag move/resize: in the Add and
         // Delete tools a left click places or removes a square instead
         // (`update_add` / `update_delete`), so drop any in-flight grab and
-        // the hover hint (they would keep a misleading highlight).
-        // Clearing `hint` here is the real invariant — `update_add` and
-        // `update_delete` never touch it, so without this a stale
-        // Select-tool highlight would survive the switch to another tool.
-        // Clearing `drag_state` is a safety net for the one case where a
-        // tool switch can actually carry a grab over: after a native
-        // window move/resize the terminating release is lost (the WM eats
-        // it), so a held grab persists until the next real click.
+        // the hover hint (they would keep a misleading highlight). See
+        // `clear_non_select_state` for what this does — and deliberately
+        // does *not* do — to the Line tool's aids.
         if tool != Tool::Select {
-            self.interaction.drag_state = None;
-            if self.interaction.hint.is_some() {
-                self.interaction.hint = None;
-                self.render.content_dirty = true;
-            }
+            self.clear_non_select_state();
             return;
         }
         let frame = PointerFrame::snapshot(ui);
@@ -858,16 +967,142 @@ impl ImageView {
         }
         if frame.primary_pressed && let Some(RectangleHint { id, .. }) = hit {
             self.doc.squares.retain(|s| s.id != id);
+            // A deleted rectangle must not leave its lines behind.
+            self.doc.remove_lines_for_rect(id);
             self.interaction.hint = None;
             self.render.content_dirty = true;
         }
     }
 
-    /// Add- / Delete-tool cursor (a plain position test — no claim,
-    /// so it cannot leave a stale interaction): a crosshair over the
-    /// image, outside the buttons and the resize bands, tells the user
-    /// a left click acts on the image — Add places a new square at the
-    /// cursor position, Delete removes the square under the cursor.
+    /// Interact with the image with the **left** mouse button while the
+    /// **Line** tool is active:
+    ///
+    /// - a first click on a rectangle makes it the **pending** endpoint
+    ///   (it is drawn with the center-hover fill — the same highlight a
+    ///   Select-tool center hover gets);
+    /// - while the pending endpoint is set, hovering a *different*
+    ///   rectangle shows a **dashed preview** of the line the next click
+    ///   would commit — center to center (`line_preview`, drawn inside
+    ///   the SVG, on top);
+    /// - a second click on that other rectangle **commits** the line
+    ///   (endpoints are the two rectangles' **ids** — the on-screen
+    ///   position is resolved from their centers at render time, so
+    ///   moving a rectangle later moves its lines); a click on the
+    ///   pending rectangle again, or on empty image space, **cancels**;
+    /// - a click on an already placed line (within `LINE_HIT_PX` of its
+    ///   on-screen segment) **removes** it — the line's only own
+    ///   interaction, since its endpoints are the rectangles themselves.
+    ///
+    /// The unordered pair is deduped (`Document::add_line`): a second
+    /// line between the same two rectangles is a no-op.
+    ///
+    /// Driven from the raw primary-pointer state, exactly like the Add
+    /// tool in [`crate::image_view::ImageView::update_add`] — one-shot on the press
+    /// frame, no egui claim — so it cannot leave a stale interaction
+    /// behind. The pending highlight and the preview are screen aids
+    /// (like the Add tool's ghost): they are cleared when the tool
+    /// switches away (this method's own early return — the same invariant
+    /// as the Add tool's ghost; `update_square_drag` must not clear them,
+    /// because its non-Select early return also runs every frame while
+    /// the Line tool is active) and are never saved (the `file_io`
+    /// module's `build_save_svg` takes no pending endpoint or preview
+    /// line).
+    pub fn update_line(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect, tool: Tool) {
+        if tool != Tool::Line {
+            // A stale pending endpoint / preview (switched away from the
+            // Line tool) is a screen aid like the Add tool's ghost:
+            // clear it — the same invariant `update_square_drag` applies
+            // to the hint.
+            if self.interaction.line_pending.is_some() || self.interaction.line_preview.is_some() {
+                self.interaction.line_pending = None;
+                self.interaction.line_preview = None;
+                self.render.content_dirty = true;
+            }
+            return;
+        }
+        let frame = PointerFrame::snapshot(ui);
+        // The rectangle under the pointer (frontmost first) — the shared
+        // hit test (see `frontmost_hit`), which only hits inside the
+        // image rect.
+        let hovered_id = frame
+            .pos
+            .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect))
+            .map(|hint| hint.id);
+
+        if frame.primary_pressed && let Some(pos) = frame.pos && img_rect.contains(pos) {
+            match (self.interaction.line_pending, hovered_id) {
+                (Some(pending), Some(hovered)) if pending == hovered => {
+                    // Clicking the pending rectangle again cancels.
+                    self.interaction.line_pending = None;
+                    self.interaction.line_preview = None;
+                    self.render.content_dirty = true;
+                }
+                (Some(pending), Some(hovered)) => {
+                    // Second endpoint: commit the line (a duplicated
+                    // unordered pair is a no-op — `add_line`).
+                    self.doc.add_line(pending, hovered);
+                    self.interaction.line_pending = None;
+                    self.interaction.line_preview = None;
+                    self.render.content_dirty = true;
+                }
+                (None, Some(hovered)) => {
+                    // First endpoint.
+                    self.interaction.line_pending = Some(hovered);
+                    self.interaction.line_preview = None;
+                    self.render.content_dirty = true;
+                }
+                (_, None) => {
+                    // Empty image space: a placed line under the cursor is
+                    // removed (click-to-delete), and a pending selection
+                    // is cancelled either way.
+                    if let Some(line_id) = self.hit_line(pos, img_rect) {
+                        self.doc.remove_line(line_id);
+                    }
+                    self.interaction.line_pending = None;
+                    self.interaction.line_preview = None;
+                    self.render.content_dirty = true;
+                }
+            }
+        }
+
+        // Dashed preview (screen aid): from the pending rectangle to the
+        // rectangle under the cursor — only while that is a *different*
+        // rectangle (hovering the pending one keeps its highlight, no
+        // line). The re-raster happens only when the preview changes
+        // (the hover-hint idiom).
+        let preview = self.interaction.line_pending.and_then(|pending| {
+            hovered_id
+                .filter(|hovered| *hovered != pending)
+                .map(|hovered| (pending, hovered))
+        });
+        if preview != self.interaction.line_preview {
+            self.interaction.line_preview = preview;
+            self.render.content_dirty = true;
+        }
+    }
+
+    /// The first placed line whose on-screen segment (the two endpoint
+    /// rectangles' centers, mapped to screen points at the current view)
+    /// lies within `LINE_HIT_PX` of `pos` — or `None`. The Line tool's
+    /// click-to-delete hit test: rectangles are hit-tested first (the
+    /// `frontmost_hit` above), so this only sees clicks in empty image
+    /// space — over a line, or off it (a miss cancels the pending
+    /// selection instead of deleting anything).
+    fn hit_line(&self, pos: egui::Pos2, img_rect: egui::Rect) -> Option<u32> {
+        self.doc.lines.iter().find_map(|line| {
+            let a = svg_to_screen(self.doc.view, img_rect, self.doc.square_center(line.from)?);
+            let b = svg_to_screen(self.doc.view, img_rect, self.doc.square_center(line.to)?);
+            (point_segment_distance(pos, a, b) <= LINE_HIT_PX).then_some(line.id)
+        })
+    }
+
+    /// Add- / Delete- / Line-tool cursor (a plain position test — no
+    /// claim, so it cannot leave a stale interaction): a crosshair over
+    /// the image, outside the buttons and the resize bands, tells the
+    /// user a left click acts on the image — Add places a new square at
+    /// the cursor position, Delete removes the square under the cursor,
+    /// Line connects two rectangles (or removes the line under the
+    /// cursor).
     /// With `bands_active = false` (full screen — the caller sends no
     /// BeginResize there) the crosshair covers the whole image: the
     /// 16 px corner bands no longer shadow its corner slivers.
@@ -881,7 +1116,7 @@ impl ImageView {
         tool: Tool,
     ) {
         let frame = PointerFrame::snapshot(ui);
-        if (tool == Tool::Add || tool == Tool::Delete)
+        if (tool == Tool::Add || tool == Tool::Delete || tool == Tool::Line)
             && let Some(pos) = frame.pos
             && img_rect.contains(pos)
             && !buttons.iter().any(|b| b.contains(pos))
@@ -892,7 +1127,8 @@ impl ImageView {
     }
 
     /// The save inputs for the `FileIo` class (`FileIo::save`): the
-    /// document — the squares and the current view — plus the raster
+    /// document — the squares, the lines between them, and the current
+    /// view — plus the raster
     /// size (`tex_size`, always 2× the image rect, set by `show_svg`),
     /// so the saved file uses exactly the same raster convention as the
     /// screen.
@@ -901,19 +1137,29 @@ impl ImageView {
     }
 
     /// Apply a loaded image (for the `FileIo` class, `FileIo::load`):
-    /// replace the current squares with `squares` (ids already reassigned
-    /// `1..n` in document order by the parser) and restore the saved
-    /// `view`; drop any in-flight interaction — an in-flight drag and a
-    /// right-drag pan started before the load — and the stale hover hint
-    /// (the ids changed); mark the content dirty so the texture is
-    /// rebuilt on the next frame.
-    pub(crate) fn apply_load(&mut self, squares: Vec<Rectangle>, view: egui::Rect) {
+    /// replace the current squares and lines with `squares` and `lines`
+    /// (ids already reassigned `1..n` in document order by the parser)
+    /// and restore the saved `view`; drop any in-flight interaction —
+    /// an in-flight drag, a right-drag pan, and the Line tool's pending
+    /// endpoint / preview — and the stale hover hint (the ids changed);
+    /// mark the content dirty so the texture is rebuilt on the next
+    /// frame.
+    pub(crate) fn apply_load(
+        &mut self,
+        squares: Vec<Rectangle>,
+        lines: Vec<Line>,
+        view: egui::Rect,
+    ) {
         self.doc.squares = squares;
+        self.doc.lines = lines;
         self.doc.view = view;
         self.doc.next_id = self.doc.squares.len() as u32 + 1;
+        self.doc.next_line_id = self.doc.lines.len() as u32 + 1;
         self.interaction.drag_state = None;
         self.interaction.panning = false;
         self.interaction.hint = None;
+        self.interaction.line_pending = None;
+        self.interaction.line_preview = None;
         self.render.content_dirty = true;
     }
 }

@@ -26,6 +26,7 @@
 //! And the `image_rect` layout: margins and the 10 px floor.
 
 use super::*;
+use crate::model::Edges;
 
 fn image() -> ImageView {
     ImageView::from_seed(0x9E37_79B9_7F4A_7C15_u64)
@@ -118,4 +119,122 @@ fn image_rect_fits_the_window_with_margins() {
     // Each dimension is floored at 10 px:
     let r = image_rect(20.0_f32, 20.0_f32);
     assert!(r.width() >= 10.0_f32 && r.height() >= 10.0_f32);
+}
+
+/// A document with the three rectangles the line tests need (ids 1–3;
+/// the centers only matter in that they exist — `add_line` and friends
+/// work on ids alone).
+fn doc_with_three_rects() -> Document {
+    let mut doc = Document::new(42);
+    for id in 1..=3 {
+        doc.squares.push(Rectangle {
+            id,
+            center: egui::pos2(80.0, 80.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        });
+    }
+    doc
+}
+
+#[test]
+fn add_line_connects_a_new_pair_and_dedupes_the_unordered_one() {
+    let mut doc = doc_with_three_rects();
+    // a new pair connects and gets the next line id:
+    assert!(doc.add_line(1, 2));
+    assert_eq!(doc.lines.len(), 1);
+    assert_eq!(doc.lines[0], Line { id: 1, from: 1, to: 2 });
+    // the same pair in either direction is a no-op…
+    assert!(!doc.add_line(2, 1));
+    assert!(!doc.add_line(1, 2));
+    assert_eq!(doc.lines.len(), 1);
+    // …a self-loop is a no-op…
+    assert!(!doc.add_line(1, 1));
+    assert_eq!(doc.lines.len(), 1);
+    // …and another pair gets the next id:
+    assert!(doc.add_line(2, 3));
+    assert_eq!(doc.lines.len(), 2);
+    assert_eq!(doc.lines[1], Line { id: 2, from: 2, to: 3 });
+}
+
+#[test]
+fn remove_line_and_remove_lines_for_rect() {
+    let mut doc = doc_with_three_rects();
+    assert!(doc.add_line(1, 2)); // id 1
+    assert!(doc.add_line(1, 3)); // id 2
+    assert!(doc.add_line(2, 3)); // id 3
+    assert_eq!(doc.lines.len(), 3);
+    // removing a line by id…
+    assert!(doc.remove_line(1));
+    assert_eq!(doc.lines.len(), 2);
+    assert!(doc.lines.iter().all(|l| l.id != 1));
+    // …removes it exactly once:
+    assert!(!doc.remove_line(1));
+    assert!(!doc.remove_line(99));
+    // removing a rectangle drops exactly the lines attached to it:
+    doc.remove_lines_for_rect(2); // drops (1, 2) and (2, 3)
+    assert_eq!(doc.lines, vec![Line { id: 2, from: 1, to: 3 }]);
+    // a rectangle without (remaining) lines leaves the others alone:
+    doc.remove_lines_for_rect(1);
+    assert!(doc.lines.is_empty());
+}
+
+#[test]
+fn square_center_maps_the_rectangle_id_to_its_center() {
+    let mut doc = Document::new(42);
+    assert_eq!(doc.square_center(1), None);
+    doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(80.0, 80.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    assert_eq!(doc.square_center(1), Some(egui::pos2(80.0, 80.0)));
+    assert_eq!(doc.square_center(2), None);
+}
+
+#[test]
+fn the_non_select_cleanup_keeps_the_line_tool_aids() {
+    // Regression: this cleanup — the `update_square_drag` early return,
+    // which runs every frame while *any* non-Select tool is active, the
+    // Line tool included — used to clear the Line tool's pending
+    // endpoint and preview along with the Select-tool state. That wiped
+    // the pending endpoint on the frame after the first click, so the
+    // second click was always treated as a first click and the line
+    // never committed ("select the Line tool, click two rectangles,
+    // nothing happens").
+    let mut image = image();
+    image.doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(50.0, 50.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.squares.push(Rectangle {
+        id: 2,
+        center: egui::pos2(110.0, 110.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    // The state after the Line tool's first click (the pending
+    // endpoint) and a hover over the other rectangle (the preview):
+    image.interaction.line_pending = Some(1);
+    image.interaction.line_preview = Some((1, 2));
+    // …plus a stale Select-tool grab and hover hint from before the
+    // tool switch:
+    image.interaction.drag_state = Some(DragState::Move { id: 1 });
+    image.interaction.hint = Some(RectangleHint {
+        id: 1,
+        edges: Edges::default(),
+    });
+    // The per-frame non-Select cleanup (what `update_square_drag` runs
+    // while the Line tool is active):
+    image.clear_non_select_state();
+    // The Select-tool state is dropped…
+    assert_eq!(image.interaction.drag_state, None);
+    assert_eq!(image.interaction.hint, None);
+    // …and the Line tool's aids survive — the pending endpoint is still
+    // there for the second click to commit against:
+    assert_eq!(image.interaction.line_pending, Some(1));
+    assert_eq!(image.interaction.line_preview, Some((1, 2)));
 }

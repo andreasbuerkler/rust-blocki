@@ -14,6 +14,7 @@ use crate::svg::build_screen_svg;
 fn empty_svg_save_has_no_grid() {
     let svg = build_save_svg(
         &[],
+        &[],
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(1280.0, 1280.0),
     );
@@ -28,6 +29,7 @@ fn svg_contains_one_rect_per_square() {
     let squares = [sample_rectangle(1), sample_rectangle(2)];
     let svg = build_save_svg(
         &squares,
+        &[],
         egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0)),
         egui::vec2(640.0, 640.0),
     );
@@ -52,7 +54,7 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
         }, // rect (10, 45, 40, 10)
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    let saved = build_save_svg(&squares, view, egui::vec2(640.0, 640.0));
+    let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
     // the metadata sits right after the <svg> tag, before the first
     // <rect>, and is properly closed:
     assert!(
@@ -86,12 +88,12 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
         assert_eq!(rect["fill"], serde_json::json!(hex_color(sq.color)));
     }
     // an empty image saves with an empty rectangles list:
-    let saved_empty = build_save_svg(&[], view, egui::vec2(640.0, 640.0));
+    let saved_empty = build_save_svg(&[], &[], view, egui::vec2(640.0, 640.0));
     let json_empty: serde_json::Value =
         serde_json::from_str(metadata_text(&saved_empty).unwrap()).unwrap();
     assert!(json_empty["rectangles"].as_array().unwrap().is_empty());
     // the on-screen build never carries the metadata:
-    let screen = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None, None);
+    let screen = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None, None, None, None);
     assert!(!screen.contains("<metadata>"));
 }
 
@@ -110,7 +112,7 @@ fn saved_svg_metadata_numbers_use_at_most_two_decimals() {
     ];
     let view =
         egui::Rect::from_min_size(egui::pos2(0.1234, 0.6543), egui::vec2(100.1267, 99.7534));
-    let saved = build_save_svg(&squares, view, egui::vec2(640.0, 640.0));
+    let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
     let text = metadata_text(&saved).unwrap();
     // no number in the JSON may carry a third (or further) decimal:
     let mut seen_dot = false;
@@ -149,8 +151,10 @@ fn load_roundtrip_restores_squares_and_view() {
         }, // rect (10, 45, 40, 10), #5ee191
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    let saved = build_save_svg(&squares, view, egui::vec2(640.0, 640.0));
-    let (loaded, lview) = parse_saved_svg(&saved).unwrap();
+    let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
+    let (loaded, lines, lview) = parse_saved_svg(&saved).unwrap();
+    // no lines were saved → none come back:
+    assert!(lines.is_empty());
     // the saved view (viewBox) is restored:
     assert_eq!(lview, view);
     // every square comes back with the same rect and color:
@@ -168,8 +172,11 @@ fn load_rejects_files_without_usable_metadata() {
     // the on-screen build (no <metadata> element):
     let screen = build_screen_svg(
         &[sample_rectangle(1)],
+        &[],
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(640.0, 640.0),
+        None,
+        None,
         None,
         None,
     );
@@ -188,11 +195,13 @@ fn load_rejects_files_without_usable_metadata() {
 fn load_empty_metadata_yields_no_squares() {
     let saved = build_save_svg(
         &[],
+        &[],
         egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0)),
         egui::vec2(640.0, 640.0),
     );
-    let (loaded, view) = parse_saved_svg(&saved).unwrap();
+    let (loaded, lines, view) = parse_saved_svg(&saved).unwrap();
     assert!(loaded.is_empty());
+    assert!(lines.is_empty());
     assert_eq!(
         view,
         egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0))
@@ -202,14 +211,14 @@ fn load_empty_metadata_yields_no_squares() {
 #[test]
 fn load_clamps_an_out_of_range_saved_view() {
     let svg = r#"<svg><metadata>{"viewBox":[500,500,100,100],"rectangles":[]}</metadata></svg>"#;
-    let (_, view) = parse_saved_svg(svg).unwrap();
+    let (_, _lines, view) = parse_saved_svg(svg).unwrap();
     // kept inside the placeable region [-240, 400]²:
     assert_eq!(
         view,
         egui::Rect::from_min_size(egui::pos2(300.0, 300.0), egui::vec2(100.0, 100.0))
     );
     let svg = r#"<svg><metadata>{"viewBox":[0,0,2000,2000],"rectangles":[]}</metadata></svg>"#;
-    let (_, view) = parse_saved_svg(svg).unwrap();
+    let (_, _lines, view) = parse_saved_svg(svg).unwrap();
     // the zoom limits apply to a saved view too:
     assert_eq!(view.width(), MAX_VIEW);
     assert_eq!(view.height(), MAX_VIEW);
@@ -259,4 +268,63 @@ fn metadata_text_ignores_a_closing_tag_before_the_opening_one() {
     assert_eq!(metadata_text("</metadata>"), None);
     // …and the plain case still works:
     assert_eq!(metadata_text("<metadata>{}</metadata>"), Some("{}"));
+}
+
+#[test]
+fn load_roundtrip_restores_lines_between_squares() {
+    // two squares with distinct centers (the `sample_rectangle` fixture
+    // always uses (80, 80), so the second is defined explicitly):
+    let squares = [
+        sample_rectangle(1), // center (80, 80)
+        Rectangle {
+            id: 2,
+            center: egui::pos2(120.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        }, // center (120, 120)
+    ];
+    let lines = [Line { id: 1, from: 1, to: 2 }];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let saved = build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
+    // the metadata carries the line's endpoint ids:
+    let json: serde_json::Value = serde_json::from_str(metadata_text(&saved).unwrap()).unwrap();
+    assert_eq!(json["lines"], serde_json::json!([{ "from": 1, "to": 2 }]));
+    // …and the round trip restores it:
+    let (loaded, llines, lview) = parse_saved_svg(&saved).unwrap();
+    assert_eq!(lview, view);
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(llines.len(), 1);
+    assert_eq!(llines[0].from, 1);
+    assert_eq!(llines[0].to, 2);
+}
+
+#[test]
+fn parse_saved_svg_remaps_dedupes_and_drops_invalid_lines() {
+    // Hand-written metadata: three rectangles with saved ids 7, 9, 11.
+    // The lines cover the valid pair, its reverse (a duplicate), a
+    // self-loop, a missing endpoint and a missing `from`:
+    let svg = r##"<svg><metadata>{
+        "viewBox": [0, 0, 160, 160],
+        "rectangles": [
+            {"id": 7,  "x": 70,  "y": 70,  "width": 20, "height": 20, "fill": "#ff7a59"},
+            {"id": 9,  "x": 110, "y": 110, "width": 20, "height": 20, "fill": "#5ee191"},
+            {"id": 11, "x": 10,  "y": 10,  "width": 20, "height": 20, "fill": "#7db9ff"}
+        ],
+        "lines": [
+            {"from": 7, "to": 9},
+            {"from": 9, "to": 7},
+            {"from": 7, "to": 7},
+            {"from": 7, "to": 3},
+            {"to": 9}
+        ]
+    }</metadata></svg>"##;
+    let (squares, lines, _view) = parse_saved_svg(svg).unwrap();
+    // rectangle ids are reassigned 1..n in document order:
+    assert_eq!(squares.iter().map(|s| s.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+    // only the first valid, unique line survives, remapped to the new
+    // ids (7 → 1, 9 → 2): the reverse is the same unordered pair, the
+    // self-loop and the missing endpoints are dropped:
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].from, 1);
+    assert_eq!(lines[0].to, 2);
 }

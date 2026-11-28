@@ -1,12 +1,15 @@
 ```mermaid
 classDiagram
-    class BuildOptions {
+    class BuildOptions~'a~ {
         -with_grid: bool
         -with_metadata: bool
+        -lines: &'a [Line]
         -hint: Option~RectangleHint~
         -preview: Option~Rectangle~
-        +screen(hint: Option~RectangleHint~, preview: Option~Rectangle~) Self
-        +save() Self
+        -pending: Option~u32~
+        -preview_line: Option~(u32, u32)~
+        +screen(hint: Option~RectangleHint~, preview: Option~Rectangle~, lines: &'a [Line], pending: Option~u32~, preview_line: Option~(u32, u32)~) Self
+        +save(lines: &'a [Line]) Self
     }
     class Feedback {
         +time: f64
@@ -22,6 +25,12 @@ classDiagram
         -size: Vec2
         -color: Color32
         +rect() Rect
+    }
+    class Line {
+        -id: u32
+        -from: u32
+        -to: u32
+        +same_pair(self, other: Line) bool
     }
     class Edges {
         -left: bool
@@ -54,16 +63,17 @@ classDiagram
         -add: Rect
         -select: Rect
         -delete: Rect
+        -line: Rect
         -minimize: Rect
         -fullscreen: Rect
         -close: Rect
-        +all() Rect; 8]
+        +all() Rect; 9]
     }
     class Buttons {
         -tool: Tool
         +new() Self
         +tool() Tool
-        +tool_buttons(ui: Ui, add_rect: Rect, select_rect: Rect, delete_rect: Rect) void
+        +tool_buttons(ui: Ui, add_rect: Rect, select_rect: Rect, delete_rect: Rect, line_rect: Rect) void
         +save_load_buttons(ui: Ui, save: Rect, &str, &str), load: Rect, &str, &str)) Option~IoAction~
     }
     class FileIo {
@@ -82,10 +92,15 @@ classDiagram
         -view_box: Option~[f64; 4]~
         -canvas: Option~MetaCanvas~
         -rectangles: Vec~MetaRect~
+        -lines: Vec~MetaLine~
     }
     class MetaCanvas {
         -width: f64
         -height: f64
+    }
+    class MetaLine {
+        -from: u32
+        -to: u32
     }
     class MetaRect {
         -id: Option~u32~
@@ -113,7 +128,9 @@ classDiagram
     }
     class Document {
         -squares: Vec~Rectangle~
+        -lines: Vec~Line~
         -next_id: u32
+        -next_line_id: u32
         -next_square_side: f32
         -view: Rect
         -rng: u64
@@ -122,6 +139,10 @@ classDiagram
         +next_square_color() Color32
         +roll_square_side() f32
         +add_square_at(center: Pos2) void
+        +add_line(from: u32, to: u32) bool
+        +remove_line(id: u32) bool
+        +remove_lines_for_rect(id: u32) void
+        +square_center(id: u32) Option~egui::Pos2~
     }
     class RenderState {
         -rendered: Rect
@@ -136,6 +157,8 @@ classDiagram
         -drag_state: Option~DragState~
         -hint: Option~RectangleHint~
         -preview: Option~Rectangle~
+        -line_pending: Option~u32~
+        -line_preview: Option~(u32, u32)~
     }
     class ImageView {
         -doc: Document
@@ -149,12 +172,15 @@ classDiagram
         +update_zoom(ui: Ui, canvas: Response, img_rect: Rect, aspect: f32) void
         +reset_view_on_double_click(canvas: Response, aspect: f32, tool: Tool) void
         +update_pan(ui: Ui, img_rect: Rect) void
+        +clear_non_select_state() void
         +update_square_drag(ui: Ui, img_rect: Rect, tool: Tool) void
         +update_add(ui: Ui, img_rect: Rect, tool: Tool, release_lost: &mut bool) void
         +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
+        +update_line(ui: Ui, img_rect: Rect, tool: Tool) void
+        +hit_line(pos: Pos2, img_rect: Rect) Option~u32~
         +update_tool_cursor(ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect], bands_active: bool, tool: Tool) void
         +save_inputs() Vec2)
-        +apply_load(squares: Vec~Rectangle~, view: Rect) void
+        +apply_load(squares: Vec~Rectangle~, lines: Vec~Line~, view: Rect) void
     }
     class PointerFrame {
         -primary_pressed: bool
@@ -180,7 +206,9 @@ classDiagram
     FileIo ..> Feedback
     MetaDoc --> MetaCanvas
     MetaDoc --> MetaRect
+    MetaDoc --> MetaLine
     Document --> Rectangle
+    Document --> Line
     InteractionState --> DragState
     InteractionState --> RectangleHint
     InteractionState --> Rectangle

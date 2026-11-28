@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::file_io::svg_metadata;
-use crate::model::{Edges, Rectangle, RectangleHint};
+use crate::model::{Edges, Line, Rectangle, RectangleHint};
 
 /// The render style of every square: the `<rect>` attributes both the
 /// on-screen build (`build_screen_svg`) and the saved-file metadata
@@ -37,6 +37,16 @@ pub(crate) const STROKE_EDGE_HOVER_WIDTH: f32 = 1.6_f32;
 /// takes no preview).
 pub(crate) const PREVIEW_OPACITY: f32 = 0.5_f32;
 
+/// Stroke of a placed line (and of the Line tool's live preview): the
+/// same blue as the center-hover fill, so a line reads as an interaction
+/// affordance rather than artwork.
+pub(crate) const LINE_STROKE: (u8, u8, u8) = (37, 99, 235); // #2563eb
+
+/// Stroke width of a placed line (SVG units): clearly wider than a
+/// square's default outline (`STROKE_WIDTH`), so a line stays readable
+/// next to its endpoint squares.
+pub(crate) const LINE_WIDTH: f32 = 1.6_f32;
+
 /// `#rrggbb` from a `Color32` (`r()`/`g()`/`b()` are methods in egui 0.29).
 pub(crate) fn hex_color(c: egui::Color32) -> String {
     hex_rgb((c.r(), c.g(), c.b()))
@@ -69,64 +79,104 @@ pub(crate) fn grid_line_d(view: egui::Rect, step: f32) -> String {
     d
 }
 
-/// Build the on-screen SVG: the grid background (a screen aid) plus one
-/// `<rect>` per square, with the current `view` as `viewBox` and
-/// `pixel_size` as the raster size (see [`build_svg`]). `hint` restyles
-/// the hovered square in place as a press cue; `preview` (the Add
-/// tool's placement ghost, a screen aid — never passed by the save
-/// path) is drawn as a 50%-opacity dashed `<rect>` after the squares
-/// (on top). No metadata — the on-screen build never carries it.
+/// Build the on-screen SVG: the grid background (a screen aid), the
+/// placed lines (below the squares), one `<rect>` per square, with the
+/// current `view` as `viewBox` and `pixel_size` as the raster size (see
+/// [`build_svg`]). `hint` restyles the hovered square in place as a
+/// press cue; `pending` (the Line tool's first-selected square — a
+/// screen aid, never passed by the save path) is highlighted like a
+/// center hover; `preview` (the Add tool's placement ghost, a screen
+/// aid — never passed by the save path) is drawn as a 50%-opacity
+/// dashed `<rect>` after the squares (on top); `preview_line` (the
+/// Line tool's live center-to-center segment — the two square ids,
+/// resolved against `squares` here — a screen aid, never passed by the
+/// save path) is drawn as a 50%-opacity dashed `<line>` after the
+/// preview (on top of everything). No metadata — the on-screen build
+/// never carries it.
 pub(crate) fn build_screen_svg(
     squares: &[Rectangle],
+    lines: &[Line],
     view: egui::Rect,
     pixel_size: egui::Vec2,
     hint: Option<RectangleHint>,
     preview: Option<Rectangle>,
+    pending: Option<u32>,
+    preview_line: Option<(u32, u32)>,
 ) -> String {
-    build_svg(squares, view, pixel_size, BuildOptions::screen(hint, preview))
+    build_svg(
+        squares,
+        view,
+        pixel_size,
+        BuildOptions::screen(hint, preview, lines, pending, preview_line),
+    )
 }
 
 /// What to include in an SVG build (see [`build_svg`]): named options
 /// instead of a positional run of booleans and `Option`s — the two build
 /// flavors (on-screen vs. saved file) each set a small, self-describing
 /// subset via the [`BuildOptions::screen`] / [`BuildOptions::save`] constructors.
-pub(crate) struct BuildOptions {
+pub(crate) struct BuildOptions<'a> {
     /// Graph-paper grid background (a screen aid — on-screen builds only).
     with_grid: bool,
     /// The `<metadata>` reconstruction element (saved files only).
     with_metadata: bool,
+    /// The placed lines (the two endpoint square ids each connects —
+    /// resolved against the squares at render time). Part of the image:
+    /// both build flavors carry them, and the saved file's metadata
+    /// records them (see the `file_io` module's `svg_metadata`).
+    lines: &'a [Line],
     /// The hover highlight: hovered square + edges (a screen aid — on-screen builds only).
     hint: Option<RectangleHint>,
     /// The Add tool's placement ghost (a screen aid — on-screen builds only).
     preview: Option<Rectangle>,
+    /// The Line tool's first-selected square (highlighted like a center
+    /// hover — a screen aid — on-screen builds only).
+    pending: Option<u32>,
+    /// The Line tool's live preview: the two square ids whose centers
+    /// the dashed segment connects (a screen aid — on-screen builds
+    /// only).
+    preview_line: Option<(u32, u32)>,
 }
 
-impl BuildOptions {
-    /// The on-screen flavor: grid + hover hint + placement ghost, never metadata.
-    fn screen(hint: Option<RectangleHint>, preview: Option<Rectangle>) -> Self {
+impl<'a> BuildOptions<'a> {
+    /// The on-screen flavor: grid + hover hint + line-tool aids +
+    /// placement ghost, never metadata.
+    fn screen(
+        hint: Option<RectangleHint>,
+        preview: Option<Rectangle>,
+        lines: &'a [Line],
+        pending: Option<u32>,
+        preview_line: Option<(u32, u32)>,
+    ) -> Self {
         Self {
             with_grid: true,
             with_metadata: false,
+            lines,
             hint,
             preview,
+            pending,
+            preview_line,
         }
     }
 
     /// The saved-file flavor: no grid, no screen aids, with metadata.
-    pub(crate) fn save() -> Self {
+    pub(crate) fn save(lines: &'a [Line]) -> Self {
         Self {
             with_grid: false,
             with_metadata: true,
+            lines,
             hint: None,
             preview: None,
+            pending: None,
+            preview_line: None,
         }
     }
 }
 
 /// The single SVG builder behind [`build_screen_svg`] and the
-/// `file_io` module's `build_save_svg`: the optional grid background
-/// plus one `<rect>` per square, with a custom `viewBox` (the region to
-/// rasterize) and raster size.
+/// `file_io` module's `build_save_svg`: the optional grid background,
+/// the placed lines (below the squares), and one `<rect>` per square,
+/// with a custom `viewBox` (the region to rasterize) and raster size.
 ///
 /// The grid (when `with_grid`) spans the full `view` (see [`grid_line_d`]),
 /// so it stays visible while the view pans; it has no base fill, so the
@@ -187,9 +237,17 @@ pub(crate) fn build_svg(
     squares: &[Rectangle],
     view: egui::Rect,
     pixel_size: egui::Vec2,
-    opts: BuildOptions,
+    opts: BuildOptions<'_>,
 ) -> String {
-    let BuildOptions { with_grid, with_metadata, hint, preview } = opts;
+    let BuildOptions {
+        with_grid,
+        with_metadata,
+        lines,
+        hint,
+        preview,
+        pending,
+        preview_line,
+    } = opts;
     let mut svg = String::with_capacity(1024 + 112 * squares.len());
     svg.push_str(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.0}" height="{:.0}" viewBox="{:.2} {:.2} {:.2} {:.2}">"#,
@@ -200,7 +258,7 @@ pub(crate) fn build_svg(
         // JSON document goes right after the <svg> tag, before any
         // graphics.
         svg.push_str("<metadata>");
-        svg.push_str(&svg_metadata(squares, view));
+        svg.push_str(&svg_metadata(squares, lines, view));
         svg.push_str("</metadata>");
     }
     if with_grid {
@@ -220,15 +278,40 @@ pub(crate) fn build_svg(
             grid_line_d(view, 50.0_f32)
         ));
     }
+    // The placed lines (part of the image — both build flavors): one
+    // <line> per line, from its first endpoint square's center to the
+    // second's, drawn before (below) the squares — a line never covers
+    // its endpoints. A line whose endpoint square is missing (e.g.
+    // removed out-of-band) is skipped.
+    for line in lines {
+        if let (Some(from), Some(to)) = (
+            squares.iter().find(|sq| sq.id == line.from),
+            squares.iter().find(|sq| sq.id == line.to),
+        ) {
+            svg.push_str(&format!(
+                r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="{:.1}"/>"##,
+                from.center.x,
+                from.center.y,
+                to.center.x,
+                to.center.y,
+                hex_rgb(LINE_STROKE),
+                LINE_WIDTH
+            ));
+        }
+    }
     // One <rect> per square (later squares paint over earlier ones — SVG
     // document order). The hovered square (the `hint`) is highlighted
     // *inside the SVG* so the user sees what a left press will do: center
     // → hover fill; edge → one <line> per edge the pointer is near (a
-    // corner → both of its edges), drawn on top of the outline:
+    // corner → both of its edges), drawn on top of the outline. The
+    // Line tool's pending square (the `pending` option) is highlighted
+    // like a center hover — it is the first endpoint of the line the
+    // user is placing:
     for sq in squares {
         let r = sq.rect();
         let hint = hint.filter(|h| h.id == sq.id);
-        let center_hint = matches!(hint, Some(RectangleHint { edges: Edges::NONE, .. }));
+        let center_hint = matches!(hint, Some(RectangleHint { edges: Edges::NONE, .. }))
+            || pending == Some(sq.id);
         let fill = if center_hint {
             hex_rgb(FILL_CENTER_HOVER)
         } else {
@@ -269,6 +352,29 @@ pub(crate) fn build_svg(
             c,
             PREVIEW_OPACITY,
             STROKE_WIDTH
+        ));
+    }
+    // Line-tool preview (a screen aid — never saved): the dashed
+    // center-to-center segment between the pending square and the
+    // square under the pointer, drawn after everything (on top) — the
+    // same 50%-opacity dashed idiom as the Add tool's ghost. The
+    // endpoints are resolved against the squares here; a missing
+    // endpoint skips the preview.
+    if let Some((from_id, to_id)) = preview_line
+        && let (Some(from), Some(to)) = (
+            squares.iter().find(|sq| sq.id == from_id),
+            squares.iter().find(|sq| sq.id == to_id),
+        )
+    {
+        svg.push_str(&format!(
+            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
+            from.center.x,
+            from.center.y,
+            to.center.x,
+            to.center.y,
+            hex_rgb(LINE_STROKE),
+            PREVIEW_OPACITY,
+            LINE_WIDTH
         ));
     }
     svg.push_str("</svg>");

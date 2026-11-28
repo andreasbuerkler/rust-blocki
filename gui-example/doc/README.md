@@ -41,8 +41,10 @@ image**: it starts empty (just grid lines on a transparent
 background) and the user can
 add squares with the **Add** tool (select it, then left-click on the image
 at the desired position), move or resize them with the **Select** tool
-(the default), delete them with the **Delete** tool, and save or load the whole image
-(Save / Load buttons). Each square is a plain `<rect>` inside
+(the default), delete them with the **Delete** tool, connect two of
+them with the **Line** tool (left-click two rectangles), and save or
+load the whole image (Save / Load buttons). Each square is a plain
+`<rect>` inside
 the SVG string — the app draws **no** GUI elements or painter shapes for
 them; the only pixels come from the SVG being rasterized (resvg) into the
 shared texture.
@@ -59,7 +61,9 @@ shared texture.
   the screen edges and no resize on press (the window can't be moved or
   resized while full screen). The button row and the image adapt to the
   new size (equal
-  gaps shrink toward an 8 px minimum; the image rect follows the
+  gaps shrink to 3.5 px at the 480 px minimum width — the 3 px safety
+  clamp of the gap formula is unreachable below it; the image rect
+  follows the
   window's shape — `image_rect` keeps 10 px margins on the left and
   right, 48 px below the button row and 8 px above the bottom border,
   488×408 px at the default 508×464 window).
@@ -78,16 +82,17 @@ shared texture.
   screen”. While in full screen the edge/corner resize bands and
   whole-window drag are inert — no resize cursor at the screen edges, no
   `BeginResize`/`StartDrag` on press (the window can't be moved or
-  resized) — and the Add/Delete crosshair covers the whole image.
+  resized) — and the Add/Delete/Line crosshair covers the whole image.
 - **Minimize button** in the top row, immediately left of Fullscreen
   (same 28×28 round style; its icon is a short horizontal line slightly
   below center — drawn as a shape, not a glyph): a click sends the native
   `ViewportCommand::Minimized(true)` — the window manager iconifies the
   window; restoring it is the WM's job (e.g. from the taskbar), so the
   button is one-way (no “selected” state).
-- **Tool model (top row: Save / Load / Add / Select / Delete / Minimize
-  / Fullscreen / Close):**
-  **Add**, **Select** and **Delete** are *tool* buttons; the active one
+- **Tool model (top row: Save / Load / Add / Select / Delete / Line /
+  Minimize / Fullscreen / Close):**
+  **Add**, **Select**, **Delete** and **Line** are *tool* buttons; the
+  active one
   stays rendered in a solid “selected” state (accent background, brighter
   on hover, white label), the inactive ones in the usual gray (light-blue
   hover).
@@ -100,12 +105,25 @@ shared texture.
     the cursor over the image is a crosshair.
   - **Select** (between Add and Delete; the default tool): the left mouse
     on the image gets the usual move/resize behavior (below).
-  - **Delete** (between Select and Fullscreen): a left click on the image
+  - **Delete** (between Select and Line): a left click on the image
     removes the highlighted (frontmost) square under the cursor — the
     hover hint (the same screen aid as the Select tool) shows which square
-    a click would remove; a click on empty image space does nothing, and
-    the hint is cleared after a successful delete. While Delete is active,
-    the cursor over the image is a crosshair (as with Add).
+    a click would remove (a deleted square also loses any lines connected
+    to it); a click on empty image space does nothing, and the hint is
+    cleared after a successful delete. While Delete is active, the cursor
+    over the image is a crosshair (as with Add).
+  - **Line** (between Delete and Minimize): left-click a first rectangle
+    to set the *pending endpoint* — highlighted with the same fill as the
+    center hover — then, while hovering a *different* rectangle, a dashed
+    preview line from the pending rectangle's center to that rectangle's
+    center; a click on it commits the line (its endpoints are the two
+    rectangles themselves — moving either one later moves the line, and
+    it stays center-to-center); clicking the pending rectangle again or
+    on empty space cancels; a duplicate connection does nothing. A click
+    on a *placed* line in empty space (within 3 px of it) removes it.
+    Placed lines are drawn as `<line>` elements below the squares and
+    are saved with the file. While Line is active, the cursor over the
+    image is a crosshair (as with Add and Delete).
 - **Move & resize squares (Select tool):** left-drag a square's
   **center** to move it; left-drag its **outline** (a 6 px band around the
   edge, per axis capped
@@ -129,8 +147,10 @@ shared texture.
   highlighted edge over the `<rect>` (the rect keeps its own color and
   default outline), telling the user what a left press will do (move vs.
   resize, and which axis a corner grab will resize); the **Delete** tool
-  shows the same hint — the square a click would remove. The highlight is
-  a screen aid only: it is **not** saved with the file.
+  shows the same hint — the square a click would remove — and the
+  **Line** tool highlights its pending endpoint the same way (plus a
+  dashed preview line to the rectangle under the cursor). The highlight
+  is a screen aid only: it is **not** saved with the file.
 - **Pan the image:** right-drag anywhere over the image moves the whole
   view (viewBox). **The pan is limited to the placeable region** — the
   640×640 SVG-unit square centered on the 160×160 canvas (`[-240, 400]²`):
@@ -141,30 +161,33 @@ shared texture.
   the whole visible image, so it stays visible wherever the view is.
   Left-drag on the plain background does nothing.
 - **Save button** top-left (mirrors the close button): opens a native
-  “Save as” dialog (`rfd`, default name `squares.svg`) and writes all
-  squares — the on-screen grid is a screen aid only and is **not** saved —
+  “Save as” dialog (`rfd`, default name `squares.svg`) and writes all squares and lines — the on-screen grid is
+  a screen aid only and is **not** saved —
   with the `viewBox` and raster size swapped to the current view, zoom/pan
   included (squares that lie outside the current view are therefore
   clipped from the saved file) — as an `.svg` file (transparent
   background). The saved file also carries a `<metadata>` element with a
   JSON document — every rectangle's position, size, shape and style,
-  plus the `viewBox` and canvas size — enough to reconstruct the image
-  from the file alone. The button briefly
+  every line's two endpoint rectangles (by id), plus the `viewBox` and
+  canvas size — enough to reconstruct the image from the file alone. The button briefly
   shows `Saved`/`Failed` (hover for the full message, e.g. the saved path),
   then reverts to `Save`.
 - **Load button** in the top row, right of Save (same style as the other
   text buttons): opens a native “Open” dialog (`rfd`) and loads a saved
   SVG image — it extracts the `<metadata>` JSON that Save embeds and
-  **replaces the current image** with it: the current squares are
-  discarded, every rectangle comes back with its position, size and
-  color, and the saved view (`viewBox`, clamped into the placeable
-  region) is restored — if that view does not match the image area's
+  **replaces the current image** with it: the current squares and lines
+  are discarded, every rectangle comes back with its position, size and
+  color, the saved lines are restored (re-pointed at the re-numbered
+  rectangles by id; a line with a missing endpoint, a self-loop or a
+  duplicate is dropped), and the saved view (`viewBox`, clamped into the
+  placeable region) is restored — if that view does not match the image area's
   aspect (e.g. a file loaded into a non-square image), it is
   aspect-corrected on the next frame with center and zoom level
   preserved.
   Files without usable app metadata are rejected.
   The button briefly shows `Loaded`/`Failed` (hover for the full message,
-  e.g. the file path or the parse error), then reverts to `Load`.
+  e.g. “Loaded 3 rectangle(s) and 2 line(s) from /path/to/file.svg” or the
+  parse error), then reverts to `Load`.
 - **Zoom:** scroll wheel over the image, cursor-anchored, view size
   clamped to 20–640 SVG units **on both dimensions** (the limits adapt
   to the image area's aspect, so one axis never exceeds them); the view
@@ -188,10 +211,15 @@ shared texture.
   grid-free save, one `<rect>` per square, custom viewBox/raster size,
   hover-hint styling (center fill, per-edge highlight lines),
   Add-preview ghost — 50%-opacity, on top of the
-  squares, never saved, saved-file metadata — the JSON reconstruction data
-  with every rectangle's position/size/style, saved-file metadata parsing
-  — round-trip load, rejection of files without or with invalid metadata,
-  out-of-range saved-view clamping, hex-color parsing) and the Add tool's
+  squares, never saved — and the Line tool (the placed line rendered
+  center-to-center below the squares, a line with a missing endpoint
+  skipped, the pending-endpoint highlight + dashed preview render),
+  saved-file metadata — the JSON reconstruction data with every
+  rectangle's position/size/style + every line's endpoints, saved-file
+  metadata parsing — round-trip load (squares and lines),
+  orphan/self/duplicate lines dropped on load, rejection of files without
+  or with invalid metadata, out-of-range saved-view clamping, hex-color
+  parsing) and the Add tool's
   pre-rolled placement side (the placed square is exactly the size the
   preview showed; a fresh side is rolled for the next placement), the
   Add tool's "really held" ghost gate (`primary_really_held`: a real
@@ -209,7 +237,9 @@ shared texture.
   changing the zoom, `reset_view` shows the whole canvas centered), and
   the window-resize geometry (`button_row` reproduces the layout
   at 508 px and stays ordered and inside the window at any width,
-  `resize_dir_at` maps edges/corners/interior).
+  `resize_dir_at` maps edges/corners/interior), and the Line tool's
+  model math (`Line::same_pair` dedup, `point_segment_distance`
+  including the degenerate zero-length segment).
 
 ## Interaction model
 
@@ -222,7 +252,7 @@ fix, only two widgets register claims each frame:
 1. canvas claim (image rect, `Sense::click_and_drag()` — hover, zoom,
    double-click reset — Select tool only; left-drag on the background is a
    no-op),
-2. Save, Load, Add, Select, Delete, Minimize, Fullscreen, Close buttons
+2. Save, Load, Add, Select, Delete, Line, Minimize, Fullscreen, Close buttons
    (`Sense::click_and_drag()`, `clicked()`).
 
 **Whole-window dragging and the edge/corner resize bands are claim-free** —
@@ -245,7 +275,7 @@ stale:
 - **In full screen** the window can't be moved or resized, so `App::update`
   skips `Window::move_or_resize` and `Window::update_band_cursor` entirely:
   no resize cursor at the screen edges (the cursor is left unchanged), no
-  `StartDrag`/`BeginResize` on press, and the Add/Delete crosshair is no
+  `StartDrag`/`BeginResize` on press, and the Add/Delete/Line crosshair is no
   longer suppressed by the bands (`ImageView::update_tool_cursor` gets
   `bands_active = false`).
 
@@ -287,12 +317,15 @@ The squares register **no** claims at all: they are hit-tested against
 the raw primary-pointer state (`update_square_drag`, Select tool),
 exactly like the right-drag pan (`update_pan`) uses the raw
 secondary-pointer state. The **Add** tool's click-to-place
-(`update_add`) and the **Delete** tool's click-to-remove
-(`update_delete`) use the same raw-pointer idiom — a one-shot
-`primary_pressed()` inside the image rect on the press frame (Delete
-removes the frontmost square under the cursor — the one the hover hint
-highlights — and clears the hint on success; a click on empty space is a
-no-op). Both drags read `pressed`/`released` + `interact_pos()` +
+(`update_add`), the **Delete** tool's click-to-remove (`update_delete`)
+and the **Line** tool's click-to-connect (`update_line`) use the same
+raw-pointer idiom — a one-shot `primary_pressed()` inside the image rect
+on the press frame (Delete removes the frontmost square under the cursor
+— the one the hover hint highlights — and clears the hint on success; a
+click on empty space is a no-op; Line's first click sets the pending
+endpoint, a second click on a different rectangle commits the line, a
+click on the pending rectangle or on empty space cancels — and a placed
+line within 3 px of the cursor in empty space is removed instead). Both drags read `pressed`/`released` + `interact_pos()` +
 `delta()` from `InputState::pointer`, so:
 
 - a left press over a square grabs it (frontmost wins — later squares paint
@@ -339,28 +372,30 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `with_transparent(true)`, `eframe::App::clear_color` → `[0,0,0,0]`; the
   dark rounded background is painted client-side with
   `rect_filled(..., Rounding::same(24.0), ...)`.
-- **Buttons:** Save / Load / Add / Select / Delete / Minimize / Fullscreen
-  / Close are
+- **Buttons:** Save / Load / Add / Select / Delete / Line / Minimize /
+  Fullscreen / Close are
   all
   `ui.interact`
   claims over fixed rects (no layout space), drawn with the shared
   `round_button` helper (gray → light blue when the pointer is over it — a
   `contains_pointer()` hit test, *not* `hovered()`, so the highlight
-  survives a native window move/resize; Save/Load/Add/Select/Delete with
-  a centered label, Minimize with one short horizontal `line_segment`,
+  survives a native window move/resize; Save/Load/Add/Select/Delete with a centered label, Line with one
+  `line_segment` and two `circle_filled` dots at its ends, Minimize with
+  one short horizontal `line_segment`,
   Fullscreen with one `rect_stroke` outline, Close with
   two `line_segment` diagonals for the ×).
-  The Add / Select / Delete *tool* buttons pass an `active` flag so the
+  The Add / Select / Delete / Line *tool* buttons pass an `active` flag so the
   active tool
   renders in a solid “selected” state (accent `#2563eb`, brighter on
   hover, white label), distinct from the plain hover highlight. The rects
   come from the pure `button_row(width)` helper — five 64 px buttons plus
-  the 28 px Minimize, Fullscreen and Close, 10 px outer margins, equal
-  gaps computed from the current window width (shrinking to an 8 px
-  minimum at the 480 px minimum width); at the default 508 px it is Save
-  10–74, Load 86–150, Add 162–226, Select 238–302, Delete 314–378,
-  Minimize 390–418, Fullscreen 430–458, Close 470–498 (all y 10–38, 12
-  px gaps). They sit in the top row *above* the image (the image starts
+  the 28 px Line, Minimize, Fullscreen and Close, 10 px outer margins,
+  equal gaps computed from the current window width (shrinking to 3.5 px
+  at the 480 px minimum width — the formula's 3 px safety clamp is
+  unreachable below it); at the default 508 px it is Save 10–74,
+  Load 81–145, Add 152–216, Select 223–287, Delete 294–358, Line
+  365–393, Minimize 400–428, Fullscreen 435–463, Close 470–498 (all
+  y 10–38, 7 px gaps). They sit in the top row *above* the image (the image starts
   10 px below them); a click on a button can never fall through to a window
   drag or a resize, because `window_action_at` returns no window action over
   a button and the button's own `click_and_drag` claim handles the click.
@@ -372,7 +407,13 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `<rect x y width height rx="3" fill="#rrggbb" stroke="#475569"
   stroke-width="0.8"/>` per square after the grid background (render only
   — see the grid note below; later squares paint over earlier ones — SVG
-  document order). With the Add tool active, a placement preview is
+  document order). Placed lines are emitted as `<line>` elements between
+  the grid and the squares — below them — from each endpoint rectangle's
+  center to the other's (`LINE_STROKE` @ `LINE_WIDTH`; a line with a
+  missing endpoint is skipped). With the Line tool active, the pending
+  rectangle gets the center-hover fill and a dashed preview line from it
+  to the rectangle under the cursor is drawn on top — both screen aids,
+  never saved. With the Add tool active, a placement preview is
   emitted after the squares — on top: a 50%-opacity (`PREVIEW_OPACITY`)
   dashed ghost `<rect>` (side `next_square_side` — the exact size the
   click will place: pre-rolled, consumed and re-rolled by
@@ -392,7 +433,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   coordinates included). There is no base fill rect: the background is
   transparent and the panel shows through. The grid is emitted only for the
   on-screen render (`build_screen_svg`); the saved file is built by
-  `build_save_svg` (squares only).
+  `build_save_svg` (squares and lines).
 - **Randomness:** a tiny xorshift64* RNG seeded from `SystemTime` (no
   dependency; the state and the roll methods live in the `Document`);
   `Document::add_square_at(center)` picks a random side 16–42 (new
@@ -402,9 +443,10 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   not random.
 - **Top-row buttons:** width-adaptive — `button_row(width)` (see
   *Buttons* above): at the default 508 px width, Save x 10–74,
-  Load x 86–150, Add x 162–226, Select x 238–302, Delete x 314–378
-  (64×28), Minimize x 390–418 (28×28), Fullscreen x 430–458 (28×28),
-  Close x 470–498 (28×28), all y 10–38, 12 px gaps, in the strip above
+  Load x 81–145, Add x 152–216, Select x 223–287, Delete x 294–358
+  (64×28), Line x 365–393 (28×28), Minimize x 400–428 (28×28),
+  Fullscreen x 435–463 (28×28), Close x 470–498 (28×28), all y 10–38,
+  7 px gaps (3.5 px at the 480 px minimum width), in the strip above
   the image
   (the image starts at y 48).
 - **Sizing & position:** `image_rect(width, height)` — 10 px margin on
@@ -443,7 +485,9 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `main()` sets
   `with_min_inner_size([480.0, 160.0])` so the window manager clamps
   native resizes (and any future manual resize) to a size where the
-  button row still fits (8 px minimum gap) and the image keeps 104 px.
+  button row still fits (3.5 px gap at the 480 px minimum — the
+  formula's 3 px safety clamp is unreachable below it) and the image
+  keeps 104 px.
   The image rect and button row are width/height-adaptive
   (`image_rect` / `button_row`), the 2× raster follows the image size,
   and the view is re-fitted to the new aspect with the zoom level
@@ -464,9 +508,10 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   (a zoom-out, or a pan past its edge), when the view has zoomed *in*
   past the raster's 2× headroom (`view_past_zoom_in_headroom` — a deeper
   crop would upsample the texture and blur the image: the classic
-  zoom-out → zoom-in blur), when the squares change (`content_dirty` —
-  set by the Add tool, by moving/resizing a square (Select tool), or by
-  a hover-hint or Add-preview change), when the
+  zoom-out → zoom-in blur), when the document changes (`content_dirty` —
+  set by the Add tool, by moving/resizing a square (Select tool), by
+  adding/removing a line (Line tool), or by a hover-hint, Add-preview
+  or Line pending/preview change), when the
   raster size changes (window resize), after an error, or on the first
   frame — never otherwise per frame. A zoom-in within that headroom and
   a pan inside the rendered region do not re-raster: the UV sub-rect
@@ -512,7 +557,12 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   state directly.)
 - **Square move & resize (left-drag, Select tool):** raw `PointerState`
   in `update_square_drag` (which returns early — dropping any in-flight
-  grab and the hover hint — in the Add and Delete tools). On
+  grab and the hover hint — in the Add, Delete and Line tools; the Line
+  tool's pending endpoint / preview are *not* cleared there — `update_line`
+  clears them in its own early return when the tool switches away,
+  because `update_square_drag`'s early return runs every frame while the
+  Line tool is active and would otherwise wipe the pending endpoint
+  before the second click could commit the line). On
   `primary_pressed()`, `hit_edges` against
   `interact_pos()` (frontmost square first — reverse document order;
   band = 6 px, capped per axis at a quarter of the on-screen width/height;
@@ -553,7 +603,13 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   transition), not per frame. The save path (`build_save_svg`) takes no
   hint — the cues are never saved. The **Delete** tool computes the same hint (its
   `update_delete` sets it from the frontmost square under the pointer), so
-  the user sees which square a click would remove.
+  the user sees which square a click would remove. The **Line** tool's
+  pending endpoint is highlighted the same way (the SVG build's `pending`
+  flag applies the center-hover fill to it), and the dashed preview line
+  from the pending rectangle to the rectangle under the cursor is drawn on
+  top — both cleared when the tool switches away (the `update_line`
+  early-return invariant, the same one the Add tool's ghost follows) and
+  never saved.
 - **Add tool (click-to-place):** `ImageView::update_add` — while `Tool::Add` is
   active, a raw `primary_pressed()` one-shot inside the image rect (the
   press frame, no egui claim — the same idiom as the Select-tool drag and
@@ -578,7 +634,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   clears it once the down state recovers or a fresh press lands over the
   image — a press that cannot have initiated the native op — so the
   ghost is not dead after a window drag/resize — and it is cleared when
-  the tool switches away. While Add or Delete is active, the
+  the tool switches away. While Add, Delete or Line is active, the
   cursor over the image is a crosshair (a plain position test, suppressed
   over the buttons
   and the resize bands — in full screen the bands are inert, so the
@@ -596,12 +652,14 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   texture, so the image stays sharp after a zoom-out → zoom-in cycle.
 - **Save:** `FileIo::save` (the `file_io` module) builds the SVG via
   `build_save_svg` —
-  squares only, transparent background (the grid and hover hint are
-  screen aids and are never saved), **with the reconstruction
+  squares and lines, transparent background (the grid, the hover hint and
+  the Line tool's pending endpoint / preview are screen aids and are never
+  saved), **with the reconstruction
   metadata** (a `<metadata>` element right after the `<svg>` tag
   holding the JSON document from
   `svg_metadata` — `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/
-  `stroke`/`stroke-width` per rectangle, plus `viewBox` and canvas size;
+  `stroke`/`stroke-width` per rectangle, `from`/`to` rectangle ids per
+  line, plus `viewBox` and canvas size;
   all numbers are rounded to at most 2 decimals — the same precision as
   the `{:.2}` `<rect>` attributes, since the `f32 → f64` conversion would
   otherwise leak a 15-digit tail into the JSON),
@@ -623,19 +681,23 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   (`None` = cancelled → no-op), reads the file, and parses it with
   `parse_saved_svg`: `metadata_text` extracts the `<metadata>` element
   content (the JSON written by `svg_metadata`), which serde deserializes
-  into `MetaDoc`/`MetaRect` — the same structs the writer serializes
+  into `MetaDoc`/`MetaRect`/`MetaLine` — the same structs the writer serializes
   (one schema source); fields the loader does not use (`format`,
   `version`, `generator`, `canvas`, and per rectangle `id`, `shape`,
   `rx`, `stroke`, `stroke-width`) are read and discarded (and may be
   missing in hand-written files); `fill` is parsed by `color_from_hex`
   (short and long hex forms, fallback `#ffd65a`), rectangles with
-  width/height ≤ 0 are skipped. The result **replaces** the current
+  width/height ≤ 0 are skipped, and the saved `lines` (each `from`/`to`
+  a saved rectangle id, `0` = missing) are remapped onto the new ids — a
+  line with a missing endpoint, a self-loop or a duplicate is dropped.
+  The result **replaces** the current
   image: `squares` rebuilt with ids `1..n` in document order (`next_id =
   n + 1`), `view` restored from the saved `viewBox` (fallback
   `0 0 160 160`), size clamped to `MIN_VIEW`–`MAX_VIEW` and then
   `clamp_view`-ed into the placeable region (and re-fitted to the image
   area's aspect on the next frame — see *Aspect invariant*); any
-  in-flight move/resize/hint/pan is dropped and `content_dirty = true` —
+  in-flight move/resize/hint/pan and the Line tool's pending endpoint /
+  preview are dropped and `content_dirty = true` —
   the result is applied to the `ImageView` via `apply_load` (one
   re-raster). Files without a `<metadata>` element, with an empty one, or
   with invalid JSON are rejected with a human-readable error. Malformed

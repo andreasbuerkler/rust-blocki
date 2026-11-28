@@ -30,7 +30,7 @@ pub struct App {
     /// Whole-window move/resize, the resize-band cursor, and the Close /
     /// Minimize / Fullscreen control buttons.
     window: Window,
-    /// Save / Load / Add / Select / Delete and the active tool.
+    /// Save / Load / Add / Select / Delete / Line and the active tool.
     buttons: Buttons,
     /// The SVG image: document, texture, zoom/pan, square interaction.
     image: ImageView,
@@ -143,11 +143,11 @@ impl eframe::App for App {
             self.image
                 .show_svg(ui, img_rect, self.buttons.tool(), self.window.grab_release_lost_mut());
 
-            // Top row (12 px gaps at the default 508 px width, shrinking
-            // to 8 px at the minimum width): Save, Load, Add, Select,
-            // Delete, Minimize, Fullscreen, Close — all y 10–38 (see
-            // `button_row`).
-            self.buttons.tool_buttons(ui, row.add, row.select, row.delete);
+            // Top row (7 px gaps at the default 508 px width, shrinking
+            // to 3.5 px at the minimum width): Save, Load, Add, Select,
+            // Delete, Line, Minimize, Fullscreen, Close — all y 10–38
+            // (see `button_row`).
+            self.buttons.tool_buttons(ui, row.add, row.select, row.delete, row.line);
             // Save/Load: the buttons report the click, the shell routes
             // it to the file I/O class.
             match self.buttons.save_load_buttons(

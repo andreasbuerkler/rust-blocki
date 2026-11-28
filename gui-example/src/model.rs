@@ -60,6 +60,33 @@ impl Rectangle {
     }
 }
 
+/// A line drawn between two rectangles: its endpoints are the *centers*
+/// of the rectangles with ids `from` and `to`. The endpoints are
+/// resolved at render time from the current rectangle positions — moving
+/// or deleting an endpoint rectangle moves or removes the line. The line
+/// is drawn inside the SVG (below the rectangles), is never an egui
+/// widget, and is saved with the document (the `<metadata>` JSON carries
+/// the two endpoint ids, see `file_io::svg_metadata`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Line {
+    /// Stable id.
+    pub(crate) id: u32,
+    /// The id of the first endpoint rectangle.
+    pub(crate) from: u32,
+    /// The id of the second endpoint rectangle.
+    pub(crate) to: u32,
+}
+
+impl Line {
+    /// `true` when `self` connects the same unordered pair of rectangle
+    /// ids as `other` (direction and id ignored) — the dedupe check when
+    /// a second line for the same pair would be placed.
+    pub(crate) fn same_pair(self, other: Line) -> bool {
+        (self.from == other.from && self.to == other.to)
+            || (self.from == other.to && self.to == other.from)
+    }
+}
+
 /// Which edges of a square the pointer is near (screen space): any
 /// combination of the four sides — all `false` (center) means a left press
 /// *moves* the square, one edge means the pointer is near that edge (a
@@ -129,6 +156,11 @@ pub(crate) struct RectangleHint {
 ///   cursor position (see `update_add`).
 /// - [`Tool::Delete`]: a left click on the image removes the highlighted
 ///   (frontmost) square under the cursor (see `update_delete`).
+/// - [`Tool::Line`]: a left click on a rectangle starts a line from it;
+///   a second click on another rectangle commits the line between the
+///   two centers, a click on the first rectangle (or on empty image
+///   space) cancels it, and a click on an already placed line removes
+///   it (see `update_line`).
 ///
 /// The tool only changes what the left button does over the image — the
 /// buttons, the right-drag pan, the wheel zoom and the window move/resize
@@ -144,6 +176,10 @@ pub(crate) enum Tool {
     /// Remove squares: a left click on the image deletes the square under
     /// the cursor.
     Delete,
+    /// Draw lines between rectangles: a left click on one rectangle
+    /// starts the line, a second click on another rectangle connects the
+    /// two centers; a click on an existing line removes it.
+    Line,
 }
 
 /// The in-flight left-drag interaction with a square (Select tool), held
@@ -190,6 +226,11 @@ pub(crate) const MIN_SIDE: f32 = 4.0_f32;
 /// that axis, so even a small square keeps a usable center.
 pub(crate) const EDGE_BAND_PX: f32 = 6.0_f32;
 
+/// On-screen hit tolerance (px) of a placed line: a left press (Line
+/// tool) within this distance of the line's on-screen segment removes
+/// the line (see `point_segment_distance` and `update_line`).
+pub(crate) const LINE_HIT_PX: f32 = 3.0_f32;
+
 /// Side of a new square (SVG units): a random draw from this range when
 /// a square is placed (`Document::add_square_at`) — new objects start
 /// as true squares.
@@ -234,6 +275,22 @@ pub(crate) fn screen_to_svg(view: egui::Rect, img_rect: egui::Rect, pos: egui::P
     egui::pos2(
         view.min.x + (pos.x - img_rect.min.x) * (view.width() / img_rect.width()),
         view.min.y + (pos.y - img_rect.min.y) * (view.height() / img_rect.height()),
+    )
+}
+
+/// The screen point of an SVG point `pos` at the current view: the exact
+/// inverse of `screen_to_svg` — per axis,
+/// `img.min + (pos − view.min) · (img.size / view.size)`. (The view keeps
+/// the image's aspect — see `fit_view_aspect` — so both axes use the same
+/// scale.)
+///
+/// Used by the Line tool to map a line's rectangle-center endpoints into
+/// screen space for its click-to-delete hit test (`point_segment_distance`
+/// with the `LINE_HIT_PX` tolerance).
+pub(crate) fn svg_to_screen(view: egui::Rect, img_rect: egui::Rect, pos: egui::Pos2) -> egui::Pos2 {
+    egui::pos2(
+        img_rect.min.x + (pos.x - view.min.x) * (img_rect.width() / view.width()),
+        img_rect.min.y + (pos.y - view.min.y) * (img_rect.height() / view.height()),
     )
 }
 
@@ -293,6 +350,20 @@ pub(crate) fn frontmost_hit(
         );
         hit_edges(sq_rect, pos, band).map(|edges| RectangleHint { id: sq.id, edges })
     })
+}
+
+/// The distance (screen-space px) from the point `p` to the line
+/// segment `a`–`b`: the perpendicular distance to the segment when the
+/// foot of the perpendicular falls between `a` and `b`, otherwise the
+/// distance to the nearer endpoint (a degenerate segment — `a == b` — is
+/// the distance to that point). Used by the Line tool's click-to-delete
+/// hit test (tolerance `LINE_HIT_PX`).
+pub(crate) fn point_segment_distance(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = egui::vec2(b.x - a.x, b.y - a.y);
+    let len_sq = (ab.x * ab.x + ab.y * ab.y).max(f32::EPSILON);
+    let t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len_sq).clamp(0.0_f32, 1.0_f32);
+    let foot = egui::pos2(a.x + t * ab.x, a.y + t * ab.y);
+    p.distance(foot)
 }
 
 /// The fixed anchor + per-axis direction of an outline-band resize of `sq`

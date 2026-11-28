@@ -470,4 +470,38 @@ fn resize_keeps_min_side_when_the_view_edge_is_closer() {
     assert_eq!(sq.rect().max, egui::pos2(14.0, 74.0));
 }
 
+#[test]
+fn line_same_pair_ignores_direction_and_id() {
+    let a = Line { id: 1, from: 1, to: 2 };
+    let reverse = Line { id: 7, from: 2, to: 1 };
+    let self_loop = Line { id: 8, from: 1, to: 1 };
+    let different = Line { id: 9, from: 2, to: 3 };
+    // the same unordered pair — in either direction, any id:
+    assert!(a.same_pair(a));
+    assert!(a.same_pair(reverse));
+    assert!(reverse.same_pair(a));
+    // a self-loop is never the same pair as a connection, and neither
+    // is a different pair:
+    assert!(!a.same_pair(self_loop));
+    assert!(!a.same_pair(different));
+    assert!(!self_loop.same_pair(different));
+}
+
+#[test]
+fn point_segment_distance_is_the_shortest_distance_to_the_segment() {
+    let a = egui::pos2(0.0, 0.0);
+    let b = egui::pos2(10.0, 0.0);
+    // a point whose perpendicular foot lies on the segment → the
+    // perpendicular distance:
+    assert!((point_segment_distance(egui::pos2(5.0, 4.0), a, b) - 4.0).abs() < 1e-6);
+    // a point beyond an endpoint → the distance to the nearer endpoint
+    // ((13, 4) is 5 from (10, 0); (−3, 4) is 5 from (0, 0)):
+    assert!((point_segment_distance(egui::pos2(13.0, 4.0), a, b) - 5.0).abs() < 1e-6);
+    assert!((point_segment_distance(egui::pos2(-3.0, 4.0), a, b) - 5.0).abs() < 1e-6);
+    // an endpoint is distance zero:
+    assert!(point_segment_distance(b, a, b) < 1e-6);
+    // a degenerate segment (a == b) → the distance to that point:
+    assert!((point_segment_distance(egui::pos2(5.0, 6.0), a, a) - (61.0_f32).sqrt()).abs() < 1e-6);
+}
+
 

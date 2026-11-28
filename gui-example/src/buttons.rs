@@ -1,6 +1,7 @@
 //! The button domain: the `Buttons` class — the top-row Save / Load /
-//! Add / Select / Delete / Minimize / Fullscreen / Close buttons, the
-//! active tool (selected by the Add / Select / Delete tool buttons),
+//! Add / Select / Delete / Line / Minimize / Fullscreen / Close buttons,
+//! the active tool (selected by the Add / Select / Delete / Line tool
+//! buttons),
 //! and the pure top-row geometry (`ButtonRects`, `button_row`,
 //! `round_button`, `text_button`).
 
@@ -15,12 +16,13 @@ pub(crate) const PILL_RADIUS: f32 = 99.0_f32;
 
 /// The top-row button layout for a window of a given width (panel-relative
 /// x, all y 10–38): five 64 px text buttons (Save, Load, Add, Select,
-/// Delete) plus the 28 px Minimize, Fullscreen and Close buttons, 10 px
-/// outer margins, equal gaps — the gap is computed from the width and
-/// shrinks to 8 px at the minimum window width (`WIN_MIN_WIDTH`). At the
-/// default 508 px width this is Save 10–74, Load 86–150, Add 162–226,
-/// Select 238–302, Delete 314–378, Minimize 390–418, Fullscreen 430–458,
-/// Close 470–498 (12 px gaps).
+/// Delete) plus the 28 px Line, Minimize, Fullscreen and Close buttons,
+/// 10 px outer margins, equal gaps — the gap is computed from the width
+/// and shrinks to 3.5 px at the minimum window width (`WIN_MIN_WIDTH`;
+/// the `MIN_GAP` 3 px clamp is a safety net below that). At the default
+/// 508 px width this is Save 10–74, Load 81–145, Add 152–216,
+/// Select 223–287, Delete 294–358, Line 365–393, Minimize 400–428,
+/// Fullscreen 435–463, Close 470–498 (7 px gaps).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ButtonRects {
     /// The "Save" button (top left).
@@ -33,7 +35,9 @@ pub(crate) struct ButtonRects {
     pub(crate) select: egui::Rect,
     /// The "Delete" tool button (right of Select).
     pub(crate) delete: egui::Rect,
-    /// The Minimize button (right of Delete).
+    /// The "Line" tool button (28 px icon, right of Delete).
+    pub(crate) line: egui::Rect,
+    /// The Minimize button (right of Line).
     pub(crate) minimize: egui::Rect,
     /// The Fullscreen button (right of Minimize, left of Close).
     pub(crate) fullscreen: egui::Rect,
@@ -42,16 +46,17 @@ pub(crate) struct ButtonRects {
 }
 
 impl ButtonRects {
-    /// All eight rects in row order (Save … Close), for the claim-free hit
+    /// All nine rects in row order (Save … Close), for the claim-free hit
     /// tests that take `&[egui::Rect]` (`window_action_at`,
     /// `update_band_cursor`, `update_tool_cursor`).
-    pub(crate) fn all(&self) -> [egui::Rect; 8] {
+    pub(crate) fn all(&self) -> [egui::Rect; 9] {
         [
             self.save,
             self.load,
             self.add,
             self.select,
             self.delete,
+            self.line,
             self.minimize,
             self.fullscreen,
             self.close,
@@ -63,9 +68,9 @@ impl ButtonRects {
 pub(crate) fn button_row(width: f32) -> ButtonRects {
     const BTN: f32 = 64.0_f32;
     const CLOSE: f32 = 28.0_f32;
-    const MIN_GAP: f32 = 8.0_f32;
+    const MIN_GAP: f32 = 3.0_f32;
     let gap =
-        ((width - 2.0_f32 * MARGIN - (5.0_f32 * BTN + 3.0_f32 * CLOSE)) / 7.0_f32).max(MIN_GAP);
+        ((width - 2.0_f32 * MARGIN - (5.0_f32 * BTN + 4.0_f32 * CLOSE)) / 8.0_f32).max(MIN_GAP);
     let rect = |x: f32, w: f32| {
         egui::Rect::from_min_max(egui::pos2(x, ROW_TOP), egui::pos2(x + w, ROW_BOTTOM))
     };
@@ -77,12 +82,14 @@ pub(crate) fn button_row(width: f32) -> ButtonRects {
     let x_close = width - MARGIN - CLOSE;
     let x_fullscreen = x_close - CLOSE - gap;
     let x_minimize = x_fullscreen - CLOSE - gap;
+    let x_line = x_minimize - CLOSE - gap;
     ButtonRects {
         save: rect(x_save, BTN),
         load: rect(x_load, BTN),
         add: rect(x_add, BTN),
         select: rect(x_select, BTN),
         delete: rect(x_delete, BTN),
+        line: rect(x_line, CLOSE),
         minimize: rect(x_minimize, CLOSE),
         fullscreen: rect(x_fullscreen, CLOSE),
         close: rect(x_close, CLOSE),
@@ -90,7 +97,7 @@ pub(crate) fn button_row(width: f32) -> ButtonRects {
 }
 
 /// Draw a round button (the style shared by Save / Load / Add / Select /
-/// Delete / Minimize / Fullscreen / Close) and return its response.
+/// Delete / Line / Minimize / Fullscreen / Close) and return its response.
 ///
 /// `active` renders the "selected" state (used by the Add / Select /
 /// Delete tool buttons so the active tool stays visibly selected): a solid
@@ -151,10 +158,11 @@ pub(crate) fn round_button(
 
 /// A labeled round button — the style of Save / Load / Add / Select /
 /// Delete: [`round_button`] with `label` centered in a 14 pt proportional
-/// font. The Minimize, Close and Fullscreen buttons keep their custom
-/// icon draws (the Minimize icon a short horizontal line, the Close ×
-/// two line segments, the Fullscreen icon a small landscape rounded-rect
-/// outline — never glyphs) and call `round_button` directly.
+/// font. The Line, Minimize, Fullscreen and Close buttons keep their
+/// custom icon draws (the Line icon two small circles joined by a
+/// segment, the Minimize icon a short horizontal line, the Fullscreen
+/// icon a small landscape rounded-rect outline, the Close × two line
+/// segments — never glyphs) and call `round_button` directly.
 pub(crate) fn text_button(
     ui: &mut egui::Ui,
     id: &str,
@@ -185,23 +193,28 @@ pub enum IoAction {
 }
 
 /// The top-row buttons: Save / Load / Add / Select / Delete (the five
-/// text buttons) and the active tool selected by the Add / Select /
-/// Delete buttons. The Minimize, Fullscreen and Close buttons are
-/// window-level controls and live in the `Window` class.
+/// text buttons) plus the 28 px Line icon button, and the active tool
+/// selected by the Add / Select / Delete / Line buttons. The Minimize,
+/// Fullscreen and Close buttons are window-level controls and live in
+/// the `Window` class.
 ///
 /// Save/Load clicks are reported back to the app shell as an `IoAction`
 /// (which then calls `FileIo::save` / `load`) instead of performing the
 /// file I/O here — the buttons do not know the file I/O class's API.
 pub struct Buttons {
     /// The active left-mouse tool over the image (selected with the Add /
-    /// Select / Delete buttons in the top row): `Select` (the default)
-    /// makes a left press on a square move it (center) or resize it
-    /// (outline band) — grab-and-hold, see `ImageView::update_square_drag`;
-    /// `Add` makes a left click on the image place a new square at the
-    /// cursor position (`ImageView::update_add`); `Delete` makes a left
-    /// click on the image remove the highlighted (frontmost) square under
-    /// the cursor (`ImageView::update_delete`). The active button renders
-    /// a distinct "selected" state (the `active` flag of `round_button`).
+    /// Select / Delete / Line buttons in the top row): `Select` (the
+    /// default) makes a left press on a square move it (center) or resize
+    /// it (outline band) — grab-and-hold, see
+    /// `ImageView::update_square_drag`; `Add` makes a left click on the
+    /// image place a new square at the cursor position
+    /// (`ImageView::update_add`); `Delete` makes a left click on the
+    /// image remove the highlighted (frontmost) square under the cursor
+    /// (`ImageView::update_delete`); `Line` makes a left click on a
+    /// rectangle connect it with the pending rectangle (center to
+    /// center) and a left click on a placed line remove it
+    /// (`ImageView::update_line`). The active button renders a distinct
+    /// "selected" state (the `active` flag of `round_button`).
     tool: Tool,
 }
 
@@ -216,15 +229,17 @@ impl Buttons {
         self.tool
     }
 
-    /// The Add / Select / Delete tool buttons (top row, between Load and
-    /// Close): each selects its tool — the active one renders in the
-    /// "selected" state (the `active` flag of `round_button`).
+    /// The Add / Select / Delete / Line tool buttons (top row, between
+    /// Load and Minimize): each selects its tool — the active one
+    /// renders in the "selected" state (the `active` flag of
+    /// `round_button`).
     pub fn tool_buttons(
         &mut self,
         ui: &mut egui::Ui,
         add_rect: egui::Rect,
         select_rect: egui::Rect,
         delete_rect: egui::Rect,
+        line_rect: egui::Rect,
     ) {
         // "Add" tool button (top row, between Load and Select): selects
         // the Add tool — while it is the active tool (rendered in the
@@ -257,6 +272,31 @@ impl Buttons {
             self.tool = Tool::Delete;
         }
         delete.on_hover_text("Delete tool: left-click a square to remove it");
+
+        // "Line" tool button (top row, between Delete and Minimize):
+        // selects the Line tool — while it is the active tool, a left
+        // click on a rectangle sets or cancels the pending endpoint, a
+        // left click on a second rectangle connects the two centers,
+        // and a left click on a placed line removes it (see
+        // `ImageView::update_line`). The icon is two small circles (the
+        // connected centers) joined by a segment — drawn as shapes,
+        // never a glyph (the same idiom as the Minimize, Fullscreen and
+        // Close icons).
+        let line =
+            round_button(ui, "line_button", line_rect, self.tool == Tool::Line, |p, c, fg| {
+                let stroke = egui::Stroke::new(1.5_f32, fg);
+                let left = c + egui::vec2(-6.0, 0.0);
+                let right = c + egui::vec2(6.0, 0.0);
+                p.line_segment([left, right], stroke);
+                p.circle_filled(left, 2.5_f32, fg);
+                p.circle_filled(right, 2.5_f32, fg);
+            });
+        if line.clicked() {
+            self.tool = Tool::Line;
+        }
+        line.on_hover_text(
+            "Line tool: left-click two rectangles to connect their centers, or click a placed line to remove it",
+        );
     }
 
     /// The "Save" and "Load" buttons (top row, left of the tool

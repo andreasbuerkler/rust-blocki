@@ -10,7 +10,7 @@ Close/Minimize/Fullscreen, `WIN_*`/`RESIZE_*` consts),
 `buttons.rs` (the `Buttons` class: Save/Load/tool buttons, active tool,
 `button_row` geometry, `round_button`/`text_button`),
 `image_view.rs` (the `ImageView` class: SVG texture render, zoom/pan,
-square add/move/resize/delete, `image_rect`,
+square add/move/resize/delete, line connect/remove, `image_rect`,
 `primary_really_held`),
 `file_io.rs` (the `FileIo` class: Save/Load dialogs, file read/write,
 saved-file format — the save flavor of the SVG build + the
@@ -20,10 +20,11 @@ labels),
 margins, row height, row/image gap and bottom margin — the single
 source of truth for the y 10–38 row and the y 48 image top),
 `feedback.rs` (Save/Load feedback label),
-`model.rs` (`Rectangle`/`Edges`/`Tool`, hit-testing, resize math, domain consts),
+`model.rs` (`Rectangle`/`Edges`/`Tool`/`Line`, hit-testing, resize math, `point_segment_distance`, domain consts),
 `view.rs` (view/zoom/pan/aspect math), `svg.rs` (the on-screen SVG
-build + the square render-style consts — stroke/fill hover colors, `RX`,
-stroke widths, `PREVIEW_OPACITY`). Cross-module
+build + the square and line render-style consts — stroke/fill hover
+colors, `RX`, stroke widths, `PREVIEW_OPACITY`, `LINE_STROKE`/
+`LINE_WIDTH`). Cross-module
 helpers are `pub(crate)`. Unit tests live
 in [gui-example/tests/unit/](gui-example/tests/unit/) as `<module>_tests.rs`,
 pulled into the crate as `crate::<module>::tests` by a
@@ -83,10 +84,12 @@ intentional for binary size — keep it.
   swallowed — the "must click once after a window drag/resize" bug. A raw
   primary-pointer trigger registers no claim, so nothing goes stale (the same
   reason square move/resize was never affected). Button row and image rect are
-  width/height-adaptive: `button_row(width)` (5×64 px + 3×28 px, 10 px
-  margins, equal gaps clamped to 8 px; at 508 px: Save 10–74, Load 86–150,
-  Add 162–226, Select 238–302, Delete 314–378, Minimize 390–418,
-  Fullscreen 430–458, Close 470–498) and
+  width/height-adaptive: `button_row(width)` (5×64 px + 4×28 px, 10 px
+  margins, equal gaps `(width − 20 − 432)/8` (shrinking to 3.5 px at
+  the 480 px minimum — the 3 px safety clamp is unreachable below it);
+  at 508 px: Save 10–74, Load 81–145, Add 152–216, Select 223–287,
+  Delete 294–358, Line 365–393, Minimize 400–428, Fullscreen 435–463,
+  Close 470–498) and
   `image_rect(w, h)` = the
   rect
   `(10, 48)–(w−10, h−8)` with each dimension floored at 10 px
@@ -108,39 +111,46 @@ intentional for binary size — keep it.
   priority the old registration order gave them).
 - Round close button inset ~10 px; × drawn as two line segments (never a
   glyph). Save button top-left (rfd dialog, default `squares.svg`,
-  `Saved`/`Failed` feedback ~2.5 s; saves all squares only — no grid,
+  `Saved`/`Failed` feedback ~2.5 s; saves all squares and lines — no grid,
   transparent background; saved `viewBox` = current view, so squares
   outside it are clipped from the file; the saved file also carries a
   `<metadata>` element with the JSON reconstruction data — per rectangle
   `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/`stroke`/
-  `stroke-width`, plus `viewBox` and canvas size — so the image can be
+  `stroke-width`, per line the `from`/`to` rectangle ids, plus `viewBox`
+  and canvas size — so the image can be
   rebuilt from the file alone (`build_save_svg` + `svg_metadata` in the `file_io` module; consts `RX`/`STROKE_WIDTH` are the shared source for
   the rendered `<rect>`'s radius/outline; tested:
   `saved_svg_metadata_reconstructs_all_rectangles`; the on-screen build
   never carries it).
 - **Load button (top row, right of Save):** button rects are the output
   of `button_row(panel.width())` — at the default 508 px width that is
-  `Save 10–74, Load 86–150, Add 162–226, Select 238–302, Delete 314–378,
-  Minimize 390–418, Fullscreen 430–458, Close 470–498`
-  (all y 10–38, 12 px gaps; the gaps shrink to 8 px at the minimum width).
+  `Save 10–74, Load 81–145, Add 152–216, Select 223–287, Delete 294–358,
+  Line 365–393, Minimize 400–428, Fullscreen 435–463, Close 470–498`
+  (all y 10–38, 7 px gaps; the gaps shrink to 3.5 px at the minimum width
+  — the formula's 3 px safety clamp is unreachable below it).
   `FileIo::load` opens a native open dialog (rfd `pick_file()`,
   cancel = no-op), reads the file, and parses the `<metadata>` JSON via
   `parse_saved_svg` (all in the `file_io` module: helpers
-  `metadata_text`, `MetaDoc`/`MetaRect` serde structs,
+  `metadata_text`, `MetaDoc`/`MetaRect`/`MetaLine` serde structs,
   `color_from_hex`; deps `serde`/`serde_json`). The loaded image
-  **replaces** the current one: the old squares are discarded, ids
-  reassigned `1..n` in document order, `next_id = n + 1`, the saved
+  **replaces** the current one: the old squares and lines are discarded, ids
+  reassigned `1..n` in document order, `next_id = n + 1`, the saved lines
+  remapped onto the new ids (orphan/self/duplicate lines dropped), the
+  saved
   `viewBox` is restored (size clamped to `MIN_VIEW`–`MAX_VIEW`, then
   `clamp_view`-ed into the placeable region, then re-fitted to the image
   aspect on the next frame — see the aspect-invariant bullet below), any
-  in-flight drag/hint is dropped, `content_dirty` set. Files without a
+  in-flight drag/hint and the Line tool's pending endpoint / preview are
+  dropped, `content_dirty` set. Files without a
   parseable `<metadata>` element are rejected with `Failed` feedback +
   hover reason (`FileIo`'s `load_feedback`, same pattern as its
   `save_feedback`, ~2.5 s). Tests: `load_roundtrip_restores_squares_and_view`,
   `load_rejects_files_without_usable_metadata`,
   `load_empty_metadata_yields_no_squares`,
   `load_clamps_an_out_of_range_saved_view`,
-  `color_from_hex_parses_short_and_long_forms`.
+  `color_from_hex_parses_short_and_long_forms`,
+  `load_roundtrip_restores_lines_between_squares`,
+  `parse_saved_svg_remaps_dedupes_and_drops_invalid_lines`.
 - **Fullscreen toggle (top row, immediately left of Close):** a 28 px
   round button, its icon a small landscape rounded-rect outline (a
   "screen") drawn as a shape — never a glyph (the same idiom as the
@@ -159,9 +169,9 @@ intentional for binary size — keep it.
   "can't exit full screen" bug this fixed. While in full screen the
   window-level interactions are inert: no window move/resize bands (no
   resize cursor at the screen edges, no `BeginResize`/`StartDrag` on
-  press) and the Add/Delete crosshair covers the whole image — see the
+  press) and the Add/Delete/Line crosshair covers the whole image — see the
   resize-band bullet above.
-- **Minimize button (top row, between Delete and Fullscreen):** a 28 px
+- **Minimize button (top row, between Line and Fullscreen):** a 28 px
   round button, its icon a short horizontal line slightly below center
   (the standard minimize glyph) drawn as one line segment — never a text
   glyph (the same idiom as the Close ×). Clicking it sends the native
@@ -172,7 +182,7 @@ intentional for binary size — keep it.
   (`image_rect(width, height)`, 488×408 px at the default 508×464 window;
   rectangular — it follows the window's shape) starts 10 px below the
   buttons (top edge y 48) and must **not** overlap the top-row buttons
-  (Save / Load / Add / Select / Delete / Minimize / Fullscreen / Close at
+  (Save / Load / Add / Select / Delete / Line / Minimize / Fullscreen / Close at
   y 10–38);
   it keeps an 8 px bottom margin at the default size.
 - **Dynamic SVG image, SVG-only squares (user-requested, stated twice):**
@@ -183,13 +193,16 @@ intentional for binary size — keep it.
   elements inside the dynamically built SVG string
   (`build_screen_svg` → resvg texture via
   `egui_extras::image::load_svg_bytes_with_size`) — *no egui widgets and
-  no painter shapes may be added to draw the rectangles*. Interaction
+  no painter shapes may be added to draw the rectangles*. Lines (the
+  **Line** tool) are drawn the same way — as `<line>` elements inside the
+  same SVG string (placed lines below the squares, the dashed preview on
+  top). Interaction
   with squares is a raw primary-pointer hit-test (center vs. outline-band
   edge test against `interact_pos()`) with grab-and-hold semantics — no
   egui claims either.
-- **Tool model — Add / Select / Delete (user-requested):** `enum Tool {
-  Select, Add, Delete }` + `Buttons::tool` (default `Tool::Select`). The
-  top-row **Add**, **Select** and **Delete** buttons are *tool* buttons:
+- **Tool model — Add / Select / Delete / Line (user-requested):** `enum Tool {
+  Select, Add, Delete, Line }` + `Buttons::tool` (default `Tool::Select`). The
+  top-row **Add**, **Select**, **Delete** and **Line** buttons are *tool* buttons:
   the active one renders
   in a solid "selected" state (accent background, brighter on hover, white
   label) via the `active` flag of `round_button`; inactive keeps the usual
@@ -227,8 +240,29 @@ intentional for binary size — keep it.
   which square a click would remove; `update_delete` — raw
   `primary_pressed()` one-shot over the image rect, claim-free, the same
   raw-pointer idiom as `update_add` (a click on empty image space is a
-  no-op; the hint is cleared after a successful delete). The cursor over
-  the image is a crosshair while **Add** or **Delete** is active (plain
+  no-op; the hint is cleared after a successful delete). While **Line** is
+  active, a left click on the image connects two rectangles with a line:
+  the first click makes the clicked rectangle the **pending endpoint**
+  (highlighted with the center-hover fill — the SVG build's `pending`
+  state, a screen aid that is never saved); while the pointer hovers a
+  *different* rectangle, a **dashed preview** of the line the next click
+  would commit is drawn center-to-center on top (`PREVIEW_OPACITY`); a
+  second click on that other rectangle **commits** the line — its
+  endpoints are the two rectangles' **ids** (`model::Line { id, from, to
+  }`), resolved to their centers at render time, so moving a rectangle
+  later moves its lines. A click on the pending rectangle again, or on
+  empty image space, **cancels**; the pending endpoint and the preview
+  are screen aids like the Add tool's ghost (cleared when the tool
+  switches away, never saved); the same unordered pair is never added
+  twice (`Line::same_pair` dedupe in `Document::add_line`). A click on an
+  already placed line (within `LINE_HIT_PX` = 3 px of its on-screen
+  segment, in empty space — the rectangles are hit-tested first)
+  **removes** it, and deleting a rectangle removes all its lines
+  (`Document::remove_lines_for_rect`); placed lines render as `<line>`
+  elements below the squares (`LINE_STROKE` @ `LINE_WIDTH`).
+  `update_line` — raw `primary_pressed()` one-shot over the image rect,
+  claim-free, the same raw-pointer idiom as `update_add`. The cursor over
+  the image is a crosshair while **Add**, **Delete** or **Line** is active (plain
   position test, suppressed over the buttons and the resize bands — in
   full screen the bands are inert, so the crosshair covers the whole
   image: the `bands_active` flag of `update_tool_cursor`). While
@@ -309,7 +343,7 @@ intentional for binary size — keep it.
   when the content/hint/preview changes, or when the raster size changes.
 - Registration order per frame: only the canvas
   (`Sense::click_and_drag()` — hover-zoom + double-click reset, Select tool
-  only) and the 8 buttons register egui claims. Window-drag, the resize bands, and the band
+  only) and the 9 buttons register egui claims. Window-drag, the resize bands, and the band
   hover cursor are **claim-free** — driven from raw primary-pointer state /
   plain position tests (like the square move/resize and the right-drag
   pan), so they register no claim and cannot go stale after a native WM

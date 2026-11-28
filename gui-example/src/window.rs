@@ -12,8 +12,9 @@ use crate::image_view::PointerFrame;
 
 /// Minimum window size, enforced by the window manager during the native
 /// edge-resize (`with_min_inner_size` in `main`): the button row still fits
-/// with its 8 px minimum gap (2×10 margin + 5×64 + 3×28 + 7×8), and the
-/// image keeps a usable 104 px (48 top row + 104 image + 8 bottom margin).
+/// (2×10 margin + 5×64 + 4×28 + 8×3 = 476 ≤ 480, the `MIN_GAP` 3 px
+/// minimum gap of `button_row`), and the image keeps a usable 104 px
+/// (48 top row + 104 image + 8 bottom margin).
 pub(crate) const WIN_MIN_WIDTH: f32 = 480.0_f32;
 
 pub(crate) const WIN_MIN_HEIGHT: f32 = 160.0_f32;
@@ -157,7 +158,7 @@ impl Window {
         close.on_hover_text("Close");
     }
 
-    /// Round "Minimize" button (top row, between Delete and Fullscreen):
+    /// Round "Minimize" button (top row, between Line and Fullscreen):
     /// sends the native `ViewportCommand::Minimized(true)` — the window
     /// manager iconifies the window (restoring is the WM's job, e.g. the
     /// taskbar; the app cannot un-minimize itself, so the button is

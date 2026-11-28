@@ -13,8 +13,11 @@ use crate::model::tests::sample_rectangle;
 fn empty_svg_render_has_grid_only() {
     let svg = build_screen_svg(
         &[],
+        &[],
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(1280.0, 1280.0),
+        None,
+        None,
         None,
         None,
     );
@@ -29,8 +32,11 @@ fn empty_svg_render_has_grid_only() {
     // the grid extends beyond the 160×160 canvas, following the view:
     let svg = build_screen_svg(
         &[],
+        &[],
         egui::Rect::from_min_size(egui::pos2(200.0, 200.0), egui::vec2(100.0, 100.0)),
         egui::vec2(640.0, 640.0),
+        None,
+        None,
         None,
         None,
     );
@@ -60,12 +66,13 @@ fn svg_hint_highlights_the_hovered_edges() {
     let right = r##"<line x1="90.00" y1="73.00" x2="90.00" y2="87.00" stroke="#0f172a" stroke-width="1.6"/>"##;
     // no hint → the square's own color + the subtle default outline,
     // no highlight lines at all:
-    let svg = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None, None);
+    let svg = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None, None, None, None);
     assert!(svg.contains(base));
     assert!(!svg.contains("<line"));
     // a hint on the *other* square leaves this one untouched:
     let svg = build_screen_svg(
         &squares,
+        &[],
         view,
         egui::vec2(640.0, 640.0),
         Some(RectangleHint {
@@ -76,6 +83,8 @@ fn svg_hint_highlights_the_hovered_edges() {
             },
         }),
         None,
+        None,
+        None,
     );
     assert!(svg.contains(base));
     assert!(!svg.contains(top) && !svg.contains(bottom) && !svg.contains(left) && !svg.contains(right));
@@ -83,12 +92,15 @@ fn svg_hint_highlights_the_hovered_edges() {
     // stays, no highlight lines:
     let svg = build_screen_svg(
         &squares,
+        &[],
         view,
         egui::vec2(640.0, 640.0),
         Some(RectangleHint {
             id: 1,
             edges: Edges::NONE,
         }),
+        None,
+        None,
         None,
     );
     assert!(svg.contains(
@@ -99,6 +111,7 @@ fn svg_hint_highlights_the_hovered_edges() {
     // rect keeps its default outline, the other edges are untouched:
     let svg = build_screen_svg(
         &squares,
+        &[],
         view,
         egui::vec2(640.0, 640.0),
         Some(RectangleHint {
@@ -109,6 +122,8 @@ fn svg_hint_highlights_the_hovered_edges() {
             },
         }),
         None,
+        None,
+        None,
     );
     assert!(svg.contains(base));
     assert!(svg.contains(bottom));
@@ -116,6 +131,7 @@ fn svg_hint_highlights_the_hovered_edges() {
     // a corner hover → exactly the two edges meeting at that corner:
     let svg = build_screen_svg(
         &squares,
+        &[],
         view,
         egui::vec2(640.0, 640.0),
         Some(RectangleHint {
@@ -126,6 +142,8 @@ fn svg_hint_highlights_the_hovered_edges() {
                 ..Edges::NONE
             },
         }),
+        None,
+        None,
         None,
     );
     assert!(svg.contains(base));
@@ -149,7 +167,7 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
         size: egui::vec2(side, side),
         color: egui::Color32::from_rgb(125, 185, 255),
     };
-    let svg = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None, Some(preview));
+    let svg = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None, Some(preview), None, None);
     // the ghost: the same rx/outline as a real square, but 50% fill +
     // stroke opacity and a dashed outline — 40 − 12 = 28.00 etc.:
     assert!(svg.contains(
@@ -160,11 +178,109 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
         .find(r##"fill="#ff7a59"##)
         .is_some_and(|i| i < svg.find("fill-opacity").unwrap()));
     // no preview → no ghost:
-    let svg = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None, None);
+    let svg = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None, None, None, None);
     assert!(!svg.contains("fill-opacity"));
     assert!(!svg.contains("stroke-dasharray"));
     // the saved file never carries the preview (a screen aid):
-    let saved = crate::file_io::build_save_svg(&squares, view, egui::vec2(640.0, 640.0));
+    let saved = crate::file_io::build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
     assert!(!saved.contains("fill-opacity"));
     assert!(!saved.contains("stroke-dasharray"));
+}
+
+#[test]
+fn placed_lines_render_center_to_center_below_the_squares() {
+    // two squares with distinct centers: sq1 at (80, 80), sq2 at
+    // (120, 120) — `sample_rectangle(2)` would reuse sq1's center,
+    // so the second one is defined explicitly:
+    let squares = [
+        sample_rectangle(1),
+        Rectangle {
+            id: 2,
+            center: egui::pos2(120.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+    ];
+    let lines = [Line { id: 1, from: 1, to: 2 }];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        None,
+        None,
+        None,
+        None,
+    );
+    // center-to-center, in the line color at its width:
+    assert!(svg.contains(
+        r##"<line x1="80.00" y1="80.00" x2="120.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+    ));
+    // below the squares: the line comes before the first <rect>:
+    assert!(svg
+        .find("<line")
+        .is_some_and(|i| i < svg.find("<rect").unwrap()));
+}
+
+#[test]
+fn a_line_with_a_missing_endpoint_is_skipped() {
+    let squares = [sample_rectangle(1)];
+    // sq2 (id 2) is not in the list → the line must not render:
+    let lines = [Line { id: 1, from: 1, to: 2 }];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        None,
+        None,
+        None,
+        None,
+    );
+    assert!(svg.find("<line").is_none());
+    assert!(!svg.contains("2563eb"));
+}
+
+#[test]
+fn the_line_tool_pending_and_preview_render_like_screen_aids() {
+    let squares = [
+        sample_rectangle(1), // center (80, 80)
+        Rectangle {
+            id: 2,
+            center: egui::pos2(120.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        }, // center (120, 120)
+    ];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // pending square 1 + the live preview between 1 and 2:
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        None,
+        None,
+        Some(1),
+        Some((1, 2)),
+    );
+    // the dashed 50%-opacity preview segment, center-to-center:
+    assert!(svg.contains(
+        r##"<line x1="80.00" y1="80.00" x2="120.00" y2="120.00" stroke="#2563eb" stroke-opacity="0.50" stroke-width="1.6" stroke-dasharray="4 3"/>"##
+    ));
+    // on top of everything: the (only) preview line comes after the
+    // last <rect>:
+    assert!(svg
+        .rfind("<line")
+        .is_some_and(|i| i > svg.rfind("<rect").unwrap()));
+    // the pending square is highlighted like a center hover…
+    assert!(svg.contains(
+        r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#475569" stroke-width="0.8"/>"##
+    ));
+    // …and the other square keeps its own fill:
+    assert!(svg.contains(
+        r##"<rect x="110.00" y="110.00" width="20.00" height="20.00" rx="3" fill="#5ee191" stroke="#475569" stroke-width="0.8"/>"##
+    ));
 }

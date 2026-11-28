@@ -121,10 +121,10 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
     );
 
     // Empty top-row gap (between Save and Load, above the image): the only
-    // place a left press still moves the whole window. (81, 24) sits in
-    // that 74–86 gap at the default width.
+    // place a left press still moves the whole window. (77, 24) sits in
+    // that 74–81 gap at the default width.
     assert_eq!(
-        window_action_at(panel, egui::pos2(81.0, 24.0), img, &buttons),
+        window_action_at(panel, egui::pos2(77.0, 24.0), img, &buttons),
         Some(WindowAction::StartDrag)
     );
 }
