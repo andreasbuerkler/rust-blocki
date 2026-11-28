@@ -30,11 +30,11 @@ pub(crate) const WORLD_MAX: f32 = IMG_SIZE / 2.0 + MAX_VIEW / 2.0; // 400
 /// The square is **not** an egui widget and **not** drawn with the egui
 /// painter: it only exists in the SVG string (see `build_screen_svg`), and its
 /// pixels come from that string being rasterized (resvg) into the shared
-/// texture. The app only hit-tests the square's screen rect against a
-/// center/outline-band zone (no egui interaction claim, no pixels, no
-/// layout space) so — with the Select tool active — a left press on the
-/// center moves it and a left press on the outline band resizes it (see
-/// [`hit_zone`]).
+/// texture. The app only hit-tests the square's screen rect against which
+/// edges (or the center) (no egui interaction claim, no pixels, no layout
+/// space) so — with the Select tool active — a left press on the center
+/// moves it and a left press near an edge resizes that edge (a corner,
+/// both of its edges — see [`hit_edges`]).
 ///
 /// `PartialEq` is derived so the Add tool's placement preview (a ghost
 /// `Square` in `App::preview`) can be change-detected against the stored
@@ -60,38 +60,63 @@ impl Square {
     }
 }
 
-/// Which part of a square the pointer is over (screen space): its center
-/// (a left press *moves* the square) or the band around its outline
-/// (a left press *resizes* it).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Zone {
-    /// Inside the square, away from the outline.
-    Center,
-    /// Near a vertical edge (left or right side).
-    EdgeX,
-    /// Near a horizontal edge (top or bottom side).
-    EdgeY,
-    /// Near a corner.
-    Corner,
+/// Which edges of a square the pointer is near (screen space): any
+/// combination of the four sides — all `false` (center) means a left press
+/// *moves* the square, one edge means the pointer is near that edge (a
+/// left press *resizes* it along that edge's axis), two adjacent edges
+/// means a corner (a left press resizes both axes).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Edges {
+    /// Near the left edge.
+    pub(crate) left: bool,
+    /// Near the right edge.
+    pub(crate) right: bool,
+    /// Near the top edge.
+    pub(crate) top: bool,
+    /// Near the bottom edge.
+    pub(crate) bottom: bool,
 }
 
-impl Zone {
-    /// `true` for the outline-band zones (a left press resizes the square).
+impl Edges {
+    /// No edge — the pointer is over the square's center.
+    pub(crate) const NONE: Self = Self {
+        left: false,
+        right: false,
+        top: false,
+        bottom: false,
+    };
+
+    /// `true` when the pointer is near at least one edge (a left press
+    /// resizes the square).
     pub(crate) fn is_edge(self) -> bool {
-        !matches!(self, Zone::Center)
+        self.left || self.right || self.top || self.bottom
+    }
+
+    /// `true` when a left- or right-edge grab: those edges resize the
+    /// *width*.
+    pub(crate) fn resizes_width(self) -> bool {
+        self.left || self.right
+    }
+
+    /// `true` when a top- or bottom-edge grab: those edges resize the
+    /// *height*.
+    pub(crate) fn resizes_height(self) -> bool {
+        self.top || self.bottom
     }
 }
 
-/// The hover highlight of one square: which square (`id`) and which part
-/// of it (`zone`) the pointer is over — or the drag is grabbing. A screen
-/// aid restyled *inside the SVG* (see `build_screen_svg`): never drawn with
-/// egui, never saved (`build_save_svg` takes no hint).
+/// The hover highlight of one square: which square (`id`) and which of
+/// its edges the pointer is near (all `false` = its center) — or the drag
+/// is grabbing. A screen aid restyled *inside the SVG* (see
+/// `build_screen_svg`): never drawn with egui, never saved
+/// (`build_save_svg` takes no hint).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct SquareHint {
     /// The highlighted square's id.
     pub(crate) id: u32,
-    /// The highlighted part of the square: its center or an outline zone.
-    pub(crate) zone: Zone,
+    /// The highlighted part of the square: the edges the pointer is near
+    /// (all `false` = the center).
+    pub(crate) edges: Edges,
 }
 
 /// The active left-mouse tool over the image (selected with the Add / Select
@@ -131,13 +156,14 @@ pub(crate) enum DragState {
     Move {
         id: u32,
     },
-    /// The square (id) is being resized — grabbed at the outline band
-    /// (`zone`), with the side opposite the grab point fixed at `anchor`
-    /// (SVG units) and the grabbed edge extending `dir` (±1 per axis)
-    /// toward the pointer (see `anchor_and_dir`).
+    /// The square (id) is being resized — grabbed at the edges in
+    /// `edges` (a corner grabs both of its edges), with the side opposite
+    /// the grab point fixed at `anchor` (SVG units) and the grabbed edge(s)
+    /// extending `dir` (±1 per axis) toward the pointer (see
+    /// `anchor_and_dir`).
     Resize {
         id: u32,
-        zone: Zone,
+        edges: Edges,
         anchor: egui::Pos2,
         dir: egui::Vec2,
     },
@@ -145,14 +171,11 @@ pub(crate) enum DragState {
 
 impl DragState {
     /// The hover highlight (`App::hint`) a drag represents: a move
-    /// highlights the center (the grabbed zone), a resize its band.
+    /// highlights the center (no edges), a resize the grabbed edges.
     pub(crate) fn hint(self) -> SquareHint {
         match self {
-            DragState::Move { id } => SquareHint {
-                id,
-                zone: Zone::Center,
-            },
-            DragState::Resize { id, zone, .. } => SquareHint { id, zone },
+            DragState::Move { id } => SquareHint { id, edges: Edges::NONE },
+            DragState::Resize { id, edges, .. } => SquareHint { id, edges },
         }
     }
 }
@@ -242,31 +265,30 @@ pub(crate) fn screen_to_svg(view: egui::Rect, img_rect: egui::Rect, pos: egui::P
     )
 }
 
-/// Which zone of `rect` (screen space) contains `pos`, or `None` when the
-/// pointer is outside the square: the center (a left press moves the
-/// square) or the band of `band.x` px around the left/right outline and
-/// `band.y` px around the top/bottom outline (a left press resizes it).
-/// Corners count as the outline band.
-pub(crate) fn hit_zone(rect: egui::Rect, pos: egui::Pos2, band: egui::Vec2) -> Option<Zone> {
+/// Which edges of `rect` (screen space) `pos` is near, or `None` when the
+/// pointer is outside the square: the center (all edges `false`, a left
+/// press moves the square) or the band of `band.x` px around the left and
+/// right edges and `band.y` px around the top and bottom edges (a left
+/// press resizes those edges). A point near a corner is near both of its
+/// edges.
+pub(crate) fn hit_edges(rect: egui::Rect, pos: egui::Pos2, band: egui::Vec2) -> Option<Edges> {
     if !rect.contains(pos) {
         return None;
     }
-    let near_v = pos.x <= rect.min.x + band.x || pos.x >= rect.max.x - band.x;
-    let near_h = pos.y <= rect.min.y + band.y || pos.y >= rect.max.y - band.y;
-    Some(match (near_v, near_h) {
-        (false, false) => Zone::Center,
-        (true, true) => Zone::Corner,
-        (true, false) => Zone::EdgeX,
-        (false, true) => Zone::EdgeY,
+    Some(Edges {
+        left: pos.x <= rect.min.x + band.x,
+        right: pos.x >= rect.max.x - band.x,
+        top: pos.y <= rect.min.y + band.y,
+        bottom: pos.y >= rect.max.y - band.y,
     })
 }
 
-/// The frontmost square under a screen point `pos`, with the zone the
-/// pointer is in, or `None` when the pointer is over no square: the
+/// The frontmost square under a screen point `pos`, with the edges the
+/// pointer is near, or `None` when the pointer is over no square: the
 /// squares in *reverse* document order (later squares paint over earlier
 /// ones in the SVG, so the last one covering the point is the frontmost
 /// one), each mapped to its on-screen rect (`sq_screen_rect`) and tested
-/// with `hit_zone` — the outline band being the per-axis capped
+/// with `hit_edges` — the edge band being the per-axis capped
 /// `EDGE_BAND_PX` (see that const).
 ///
 /// Only positions *inside* `img_rect` can hit a square: a square bigger
@@ -297,7 +319,7 @@ pub(crate) fn frontmost_hit(
             EDGE_BAND_PX.min(sq_rect.width() * 0.25_f32),
             EDGE_BAND_PX.min(sq_rect.height() * 0.25_f32),
         );
-        hit_zone(sq_rect, pos, band).map(|zone| SquareHint { id: sq.id, zone })
+        hit_edges(sq_rect, pos, band).map(|edges| SquareHint { id: sq.id, edges })
     })
 }
 
@@ -306,7 +328,7 @@ pub(crate) fn frontmost_hit(
 /// the side of the square *opposite* the grab point is fixed — grab on the
 /// left half → the right side stays put (dir −1), right half → the left
 /// side (dir +1); same top/bottom — so the grabbed edge follows the
-/// pointer while the opposite edge stays put. (For a single-edge zone only
+/// pointer while the opposite edge stays put. (For a single-edge grab only
 /// the grabbed axis matters; the other axis is left untouched.)
 pub(crate) fn anchor_and_dir(sq: &Square, grab: egui::Pos2) -> (egui::Pos2, egui::Vec2) {
     let r = sq.rect();
@@ -324,25 +346,25 @@ pub(crate) fn anchor_and_dir(sq: &Square, grab: egui::Pos2) -> (egui::Pos2, egui
 }
 
 /// Resize `sq` in place, anchored at `anchor` (SVG units), so the grabbed
-/// outline passes through `grab`: on each active axis (zone `EdgeX` →
-/// width, `EdgeY` → height, `Corner` → both) the extent from the anchor
-/// toward the grab side becomes `|grab − anchor|`, clamped to
-/// `[MIN_SIDE, limit]` — `limit` being how far the anchor reaches toward
-/// the grab side within the current view (its `min` corner to its `max`
-/// corner), floored at `MIN_SIDE` (a side never ends up below the
-/// minimum, even when the anchor sits closer to the view edge than
-/// `MIN_SIDE`). Inactive axes are untouched, so a square can be stretched
-/// into a rectangle (and back). (`Zone::Center` never resizes; keep the
-/// function total.)
+/// outline passes through `grab`: on each active axis (a left/right edge
+/// grab → width, a top/bottom edge grab → height, a corner grab → both)
+/// the extent from the anchor toward the grab side becomes `|grab −
+/// anchor|`, clamped to `[MIN_SIDE, limit]` — `limit` being how far the
+/// anchor reaches toward the grab side within the current view (its `min`
+/// corner to its `max` corner), floored at `MIN_SIDE` (a side never ends
+/// up below the minimum, even when the anchor sits closer to the view edge
+/// than `MIN_SIDE`). Inactive axes are untouched, so a square can be
+/// stretched into a rectangle (and back). (`Edges::NONE` never resizes;
+/// keep the function total.)
 pub(crate) fn resize_square(
     sq: &mut Square,
     anchor: egui::Pos2,
     dir: egui::Vec2,
-    zone: Zone,
+    edges: Edges,
     grab: egui::Pos2,
     view: egui::Rect,
 ) {
-    if zone == Zone::EdgeX || zone == Zone::Corner {
+    if edges.resizes_width() {
         // The limit is floored at MIN_SIDE: after a pan/zoom the view
         // edge can sit closer to the anchor than MIN_SIDE (e.g. past a
         // MIN_SIDE-wide square), and a plain clamp-to-limit would shrink
@@ -357,7 +379,7 @@ pub(crate) fn resize_square(
         sq.size.x = w;
         sq.center.x = anchor.x + dir.x * w / 2.0_f32;
     }
-    if zone == Zone::EdgeY || zone == Zone::Corner {
+    if edges.resizes_height() {
         let limit = if dir.y < 0.0_f32 {
             anchor.y - view.min.y
         } else {

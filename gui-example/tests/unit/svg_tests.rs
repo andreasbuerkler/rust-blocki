@@ -68,13 +68,31 @@ fn svg_contains_one_rect_per_square() {
 }
 
 #[test]
-fn svg_hint_changes_fill_and_stroke() {
-    let squares = [sample_square(1), sample_square(2)];
+fn svg_hint_highlights_the_hovered_edges() {
+    // sq1 at (70,70)–(90,90); sq2 at (110,110)–(130,130) — distinct
+    // geometry so the per-edge highlight lines differ between the two:
+    let squares = [
+        sample_square(1),
+        Square {
+            id: 2,
+            center: egui::pos2(120.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        },
+    ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     let base = r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#475569" stroke-width="0.8"/>"##;
-    // no hint → the square's own color + the subtle default outline:
+    // sq1's hover lines (inset by the corner radius 3): the rect keeps
+    // its default outline — the highlight is drawn on top:
+    let top = r##"<line x1="73.00" y1="70.00" x2="87.00" y2="70.00" stroke="#0f172a" stroke-width="1.6"/>"##;
+    let bottom = r##"<line x1="73.00" y1="90.00" x2="87.00" y2="90.00" stroke="#0f172a" stroke-width="1.6"/>"##;
+    let left = r##"<line x1="70.00" y1="73.00" x2="70.00" y2="87.00" stroke="#0f172a" stroke-width="1.6"/>"##;
+    let right = r##"<line x1="90.00" y1="73.00" x2="90.00" y2="87.00" stroke="#0f172a" stroke-width="1.6"/>"##;
+    // no hint → the square's own color + the subtle default outline,
+    // no highlight lines at all:
     let svg = build_screen_svg(&squares, view, egui::vec2(640.0, 640.0), None, None);
     assert!(svg.contains(base));
+    assert!(!svg.contains("<line"));
     // a hint on the *other* square leaves this one untouched:
     let svg = build_screen_svg(
         &squares,
@@ -82,53 +100,67 @@ fn svg_hint_changes_fill_and_stroke() {
         egui::vec2(640.0, 640.0),
         Some(SquareHint {
             id: 2,
-            zone: Zone::Center,
+            edges: Edges {
+                bottom: true,
+                ..Edges::NONE
+            },
         }),
         None,
     );
     assert!(svg.contains(base));
-    // center hover → the fill changes to the hover color, outline stays:
+    assert!(!svg.contains(top) && !svg.contains(bottom) && !svg.contains(left) && !svg.contains(right));
+    // center hover → the fill changes to the hover color, the outline
+    // stays, no highlight lines:
     let svg = build_screen_svg(
         &squares,
         view,
         egui::vec2(640.0, 640.0),
         Some(SquareHint {
             id: 1,
-            zone: Zone::Center,
+            edges: Edges::NONE,
         }),
         None,
     );
     assert!(svg.contains(
         r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#475569" stroke-width="0.8"/>"##
     ));
-    // edge hover → the outline gets darker + wider, fill stays:
+    assert!(!svg.contains("<line"));
+    // bottom-edge hover → only the bottom edge is highlighted, the
+    // rect keeps its default outline, the other edges are untouched:
     let svg = build_screen_svg(
         &squares,
         view,
         egui::vec2(640.0, 640.0),
         Some(SquareHint {
             id: 1,
-            zone: Zone::EdgeX,
+            edges: Edges {
+                bottom: true,
+                ..Edges::NONE
+            },
         }),
         None,
     );
-    assert!(svg.contains(
-        r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#0f172a" stroke-width="1.6"/>"##
-    ));
-    // a corner hover also counts as the outline:
+    assert!(svg.contains(base));
+    assert!(svg.contains(bottom));
+    assert!(!svg.contains(top) && !svg.contains(left) && !svg.contains(right));
+    // a corner hover → exactly the two edges meeting at that corner:
     let svg = build_screen_svg(
         &squares,
         view,
         egui::vec2(640.0, 640.0),
         Some(SquareHint {
             id: 1,
-            zone: Zone::Corner,
+            edges: Edges {
+                left: true,
+                top: true,
+                ..Edges::NONE
+            },
         }),
         None,
     );
-    assert!(svg.contains(
-        r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#0f172a" stroke-width="1.6"/>"##
-    ));
+    assert!(svg.contains(base));
+    assert!(svg.contains(left) && svg.contains(top));
+    assert!(!svg.contains(bottom) && !svg.contains(right));
 }
 
 #[test]

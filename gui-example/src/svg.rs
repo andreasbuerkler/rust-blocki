@@ -3,7 +3,7 @@ use eframe::egui;
 use crate::model::{
     FILL_CENTER_HOVER, IMG_SIZE, MAX_VIEW, MIN_VIEW, PALETTE, PREVIEW_OPACITY, RX,
     STROKE_DEFAULT, STROKE_EDGE_HOVER, STROKE_EDGE_HOVER_WIDTH, STROKE_WIDTH,
-    Square, SquareHint, Zone,
+    Edges, Square, SquareHint,
 };
 use crate::view::clamp_view;
 
@@ -140,7 +140,7 @@ struct BuildOptions {
     with_grid: bool,
     /// The `<metadata>` reconstruction element (saved files only).
     with_metadata: bool,
-    /// The hover highlight: hovered square + zone (a screen aid — on-screen builds only).
+    /// The hover highlight: hovered square + edges (a screen aid — on-screen builds only).
     hint: Option<SquareHint>,
     /// The Add tool's placement ghost (a screen aid — on-screen builds only).
     preview: Option<Square>,
@@ -182,15 +182,50 @@ impl BuildOptions {
 /// carries the metadata.
 ///
 /// Every square carries a subtle outline (`STROKE_DEFAULT`); `hint`
-/// (the hovered square + zone, a screen aid — never passed by the save
-/// path) restyles that one square *inside the SVG* as a press cue:
-/// center → hover fill (`FILL_CENTER_HOVER`), outline band → hover stroke
-/// (`STROKE_EDGE_HOVER`, wider). `preview` (the Add tool's placement
+/// (the hovered square + edges, a screen aid — never passed by the save
+/// path) is drawn *inside the SVG* as a press cue: center → hover fill
+/// (`FILL_CENTER_HOVER`); edge → one `<line>` per edge the pointer is
+/// near (a corner → both of its edges) in `STROKE_EDGE_HOVER` @
+/// `STROKE_EDGE_HOVER_WIDTH`, inset by the corner radius `RX` so it ends
+/// where the rounded arc begins — drawn after (on top of) the square's
+/// `<rect>`. `preview` (the Add tool's placement
 /// ghost, a screen aid — never passed by the save path) is drawn *after*
 /// the squares (on top): a 50%-opacity (`PREVIEW_OPACITY`) dashed
 /// `<rect>` in the color the click will place, guiding where the square
 /// will land before the click.
 ///
+/// The per-edge hover highlight of one square (`r` = its rect, screen
+/// space): one `<line>` per edge the pointer is near (a corner → both of
+/// its edges), each inset by the corner radius `RX` at both ends so the
+/// line ends where the rounded arc begins — stroked `STROKE_EDGE_HOVER`
+/// at `STROKE_EDGE_HOVER_WIDTH` (the old whole-outline hover stroke).
+/// Empty string for the center (all edges `false`).
+fn edge_hint_lines(r: egui::Rect, edges: Edges) -> String {
+    let stroke = hex_rgb(STROKE_EDGE_HOVER);
+    let width = STROKE_EDGE_HOVER_WIDTH;
+    let i = RX;
+    let line = |x1: f32, y1: f32, x2: f32, y2: f32| {
+        format!(
+            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="{:.1}"/>"##,
+            x1, y1, x2, y2, stroke, width
+        )
+    };
+    let mut s = String::new();
+    if edges.left {
+        s.push_str(&line(r.min.x, r.min.y + i, r.min.x, r.max.y - i));
+    }
+    if edges.right {
+        s.push_str(&line(r.max.x, r.min.y + i, r.max.x, r.max.y - i));
+    }
+    if edges.top {
+        s.push_str(&line(r.min.x + i, r.min.y, r.max.x - i, r.min.y));
+    }
+    if edges.bottom {
+        s.push_str(&line(r.min.x + i, r.max.y, r.max.x - i, r.max.y));
+    }
+    s
+}
+
 /// The squares are plain SVG elements — the app draws nothing itself; the
 /// only pixels come from this string being rasterized by resvg.
 fn build_svg(
@@ -231,25 +266,21 @@ fn build_svg(
         ));
     }
     // One <rect> per square (later squares paint over earlier ones — SVG
-    // document order). The hovered square (the `hint`) is restyled in place
-    // — center hover → hover fill, edge hover → hover stroke — so the
-    // user sees what a left press will do:
+    // document order). The hovered square (the `hint`) is highlighted
+    // *inside the SVG* so the user sees what a left press will do: center
+    // → hover fill; edge → one <line> per edge the pointer is near (a
+    // corner → both of its edges), drawn on top of the outline:
     for sq in squares {
         let r = sq.rect();
-        let center_hint =
-            matches!(hint, Some(SquareHint { id, zone: Zone::Center }) if id == sq.id);
-        let edge_hint =
-            matches!(hint, Some(SquareHint { id, zone }) if id == sq.id && zone.is_edge());
+        let hint = hint.filter(|h| h.id == sq.id);
+        let center_hint = matches!(hint, Some(SquareHint { edges: Edges::NONE, .. }));
         let fill = if center_hint {
             hex_rgb(FILL_CENTER_HOVER)
         } else {
             hex_color(sq.color)
         };
-        let (stroke, stroke_width) = if edge_hint {
-            (hex_rgb(STROKE_EDGE_HOVER), STROKE_EDGE_HOVER_WIDTH)
-        } else {
-            (hex_rgb(STROKE_DEFAULT), STROKE_WIDTH)
-        };
+        // The rect keeps its default outline — the hover cue is drawn on
+        // top, never a restyled stroke:
         svg.push_str(&format!(
             r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" stroke="{}" stroke-width="{:.1}"/>"##,
             r.min.x,
@@ -258,9 +289,12 @@ fn build_svg(
             r.height(),
             RX,
             fill,
-            stroke,
-            stroke_width
+            hex_rgb(STROKE_DEFAULT),
+            STROKE_WIDTH
         ));
+        if let Some(SquareHint { edges, .. }) = hint {
+            svg.push_str(&edge_hint_lines(r, edges));
+        }
     }
     // Add-tool placement preview (a screen aid — never saved): drawn
     // after the squares, i.e. on top — a 50%-opacity dashed ghost in the

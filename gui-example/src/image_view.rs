@@ -125,16 +125,18 @@ struct InteractionState {
     panning: bool,
     /// Left-drag interaction with a square in progress: [`DragState::Move`]
     /// — the square is being moved (grabbed at its center);
-    /// [`DragState::Resize`] — it is being resized (grabbed at the outline
-    /// band, with the fixed anchor and per-axis direction). Driven from raw
+    /// [`DragState::Resize`] — it is being resized (grabbed at its edges —
+    /// a corner grabs both of its edges — with the fixed anchor and
+    /// per-axis direction). Driven from raw
     /// primary-pointer state (like `panning` for the right button); held
     /// while the button is held, cleared on release.
     drag_state: Option<DragState>,
     /// Hover highlight (screen aid): the frontmost square under the
-    /// pointer with the zone the pointer is in — or the square being
-    /// dragged with its zone — `None` when the pointer is not over a
+    /// pointer with the edges the pointer is near — or the square being
+    /// dragged with its edges — `None` when the pointer is not over a
     /// square. Passed to [`crate::svg::build_screen_svg`], which changes the hovered square's
-    /// fill (center) or outline (outline band) *inside the SVG*: nothing
+    /// fill (center) or the edge(s) the pointer is near (a corner →
+    /// both of its edges) *inside the SVG*: nothing
     /// is drawn with egui, and the saved file (`build_save_svg`) never
     /// carries a hint.
     hint: Option<SquareHint>,
@@ -683,12 +685,12 @@ impl ImageView {
                 // Resize: the shape anchored at the fixed side(s) extends
                 // in its grab direction to the pointer's SVG position
                 // (`screen_to_svg` at the current view).
-                DragState::Resize { id, zone, anchor, dir }
+                DragState::Resize { id, edges, anchor, dir }
                     if !frame.primary_released && let Some(pos) = frame.pos =>
                 {
                     let grab = screen_to_svg(self.doc.view, img_rect, pos);
                     if let Some(sq) = self.doc.squares.iter_mut().find(|s| s.id == id) {
-                        resize_square(sq, anchor, dir, zone, grab, self.doc.view);
+                        resize_square(sq, anchor, dir, edges, grab, self.doc.view);
                     }
                     // The SVG content changed → re-rasterize on the next frame.
                     self.render.content_dirty = true;
@@ -703,25 +705,26 @@ impl ImageView {
         }
 
         // A left press grabs the frontmost square under the pointer — its
-        // center (move) or outline band (resize) — the shared hit test
-        // (see `frontmost_hit`), which only hits inside the image rect.
+        // center (move) or an edge (resize — a corner grabs both of its
+        // edges) — the shared hit test (see `frontmost_hit`), which only
+        // hits inside the image rect.
         if frame.primary_pressed && let Some(pos) = frame.pos
-            && let Some(SquareHint { id, zone }) = frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect)
+            && let Some(SquareHint { id, edges }) = frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect)
             && let Some(sq) = self.doc.squares.iter().find(|s| s.id == id)
         {
-            if zone.is_edge() {
+            if edges.is_edge() {
                 // Per axis, the side opposite the grab point stays
-                // fixed; the grabbed edge extends from it.
+                // fixed; the grabbed edge(s) extend from it.
                 let grab = screen_to_svg(self.doc.view, img_rect, pos);
                 let (anchor, dir) = anchor_and_dir(sq, grab);
-                self.interaction.drag_state = Some(DragState::Resize { id, zone, anchor, dir });
+                self.interaction.drag_state = Some(DragState::Resize { id, edges, anchor, dir });
             } else {
                 self.interaction.drag_state = Some(DragState::Move { id });
             }
         }
 
         // Hover highlight (screen aid): the frontmost square under the
-        // pointer with its zone — or the square being grabbed, so the
+        // pointer with its edges — or the square being grabbed, so the
         // highlight stays on it while a drag is held. Only the SVG changes
         // (the hint is passed to `build_screen_svg`); the re-raster happens only
         // when the hint actually changes.
@@ -854,8 +857,8 @@ impl ImageView {
             return;
         }
         let frame = PointerFrame::snapshot(ui);
-        // The square under the pointer (frontmost first) and its zone — the
-        // shared hit test (see `frontmost_hit`), which only hits inside the
+        // The square under the pointer (frontmost first) and its edges —
+        // the shared hit test (see `frontmost_hit`), which only hits inside the
         // image rect, so a square bigger than the current view cannot be
         // highlighted or removed from over the button row or the margins;
         // only the id matters for a delete.

@@ -13,7 +13,7 @@ Close/Minimize/Fullscreen, `WIN_*`/`RESIZE_*` consts),
 square add/move/resize/delete, save/load, `image_rect`,
 `primary_really_held`),
 `feedback.rs` (Save/Load feedback label),
-`model.rs` (`Square`/`Zone`/`Tool`, hit-testing, resize math, domain consts),
+`model.rs` (`Square`/`Edges`/`Tool`, hit-testing, resize math, domain consts),
 `view.rs` (view/zoom/pan/aspect math), `svg.rs` (SVG build + metadata save/load). Cross-module helpers are `pub(crate)`. Unit tests live
 in [gui-example/tests/unit/](gui-example/tests/unit/) as `<module>_tests.rs`,
 pulled into the crate as `crate::<module>::tests` by a
@@ -174,7 +174,7 @@ intentional for binary size — keep it.
   `egui_extras::image::load_svg_bytes_with_size`) — *no egui widgets and
   no painter shapes may be added to draw the rectangles*. Interaction
   with squares is a raw primary-pointer hit-test (center vs. outline-band
-  zone test against `interact_pos()`) with grab-and-hold semantics — no
+  edge test against `interact_pos()`) with grab-and-hold semantics — no
   egui claims either.
 - **Tool model — Add / Select / Delete (user-requested):** `enum Tool {
   Select, Add, Delete }` + `Buttons::tool` (default `Tool::Select`). The
@@ -240,8 +240,11 @@ intentional for binary size — keep it.
   view edge); the grab follows the
   pointer for as long as the button is held; sets `content_dirty` → one
   re-raster per applied frame); **hover cues are
-  screen aids only** (center hover → fill `#2563eb`, outline hover →
-  stroke `#0f172a` @ 1.6, restyled *inside the SVG* via the `ImageView`
+  screen aids only** (center hover → fill `#2563eb`, edge hover → one
+  `<line>` per edge the pointer is near — a corner → both edges meeting
+  at that corner — inset by the corner radius, stroke `#0f172a` @ 1.6,
+  drawn on top of the rect, which keeps its default stroke `#475569` @ 0.8;
+  both applied *inside the SVG* via the `ImageView`
   `hint` state;
   never drawn with egui, never saved — `build_save_svg` takes no hint; the
   re-raster happens only when the hint changes); **right-drag pans the

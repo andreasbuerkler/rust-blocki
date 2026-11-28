@@ -18,85 +18,85 @@ pub(crate) fn sample_square(id: u32) -> Square {
 }
 
 #[test]
-fn hit_zone_center_edge() {
+fn hit_edges_center_edge() {
     let rect = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(140.0, 140.0));
     let band = egui::vec2(6.0_f32, 6.0_f32);
-    // outside the square → no zone at all:
-    assert_eq!(hit_zone(rect, egui::pos2(99.0, 120.0), band), None);
-    assert_eq!(hit_zone(rect, egui::pos2(141.0, 120.0), band), None);
-    // inside, away from the outline → center (move):
+    // outside the square → no edges at all:
+    assert_eq!(hit_edges(rect, egui::pos2(99.0, 120.0), band), None);
+    assert_eq!(hit_edges(rect, egui::pos2(141.0, 120.0), band), None);
+    // inside, away from the edges → center (move):
     assert_eq!(
-        hit_zone(rect, egui::pos2(120.0, 120.0), band),
-        Some(Zone::Center)
+        hit_edges(rect, egui::pos2(120.0, 120.0), band),
+        Some(Edges::NONE)
     );
     assert_eq!(
-        hit_zone(rect, egui::pos2(115.0, 120.0), band),
-        Some(Zone::Center)
+        hit_edges(rect, egui::pos2(115.0, 120.0), band),
+        Some(Edges::NONE)
     );
-    // the outline band → resize:
+    // an edge band → resize that edge:
     assert_eq!(
-        hit_zone(rect, egui::pos2(101.0, 120.0), band),
-        Some(Zone::EdgeX)
+        hit_edges(rect, egui::pos2(101.0, 120.0), band),
+        Some(Edges { left: true, ..Edges::NONE })
     ); // left
     assert_eq!(
-        hit_zone(rect, egui::pos2(139.0, 120.0), band),
-        Some(Zone::EdgeX)
+        hit_edges(rect, egui::pos2(139.0, 120.0), band),
+        Some(Edges { right: true, ..Edges::NONE })
     ); // right
     assert_eq!(
-        hit_zone(rect, egui::pos2(120.0, 101.0), band),
-        Some(Zone::EdgeY)
+        hit_edges(rect, egui::pos2(120.0, 101.0), band),
+        Some(Edges { top: true, ..Edges::NONE })
     ); // top
     assert_eq!(
-        hit_zone(rect, egui::pos2(120.0, 139.0), band),
-        Some(Zone::EdgeY)
+        hit_edges(rect, egui::pos2(120.0, 139.0), band),
+        Some(Edges { bottom: true, ..Edges::NONE })
     ); // bottom
-    // the band boundary itself counts as the outline:
+    // the band boundary itself counts as the edge:
     assert_eq!(
-        hit_zone(rect, egui::pos2(106.0, 120.0), band),
-        Some(Zone::EdgeX)
+        hit_edges(rect, egui::pos2(106.0, 120.0), band),
+        Some(Edges { left: true, ..Edges::NONE })
     );
-    // corners count as the outline band:
+    // a corner is both of its edges:
     assert_eq!(
-        hit_zone(rect, egui::pos2(101.0, 101.0), band),
-        Some(Zone::Corner)
+        hit_edges(rect, egui::pos2(101.0, 101.0), band),
+        Some(Edges { left: true, top: true, ..Edges::NONE })
     );
     assert_eq!(
-        hit_zone(rect, egui::pos2(139.0, 139.0), band),
-        Some(Zone::Corner)
+        hit_edges(rect, egui::pos2(139.0, 139.0), band),
+        Some(Edges { right: true, bottom: true, ..Edges::NONE })
     );
     // a 40×20 rectangle: the band caps per axis (6 px left/right,
     // 5 px top/bottom) — a point within 6 px horizontally but 5+ px
-    // vertically is still the left/right outline:
+    // vertically is still the left/right edge:
     let rrect = egui::Rect::from_min_max(egui::pos2(100.0, 110.0), egui::pos2(140.0, 130.0));
     let rband = egui::vec2(6.0_f32, 5.0_f32);
     assert_eq!(
-        hit_zone(rrect, egui::pos2(120.0, 120.0), rband),
-        Some(Zone::Center)
+        hit_edges(rrect, egui::pos2(120.0, 120.0), rband),
+        Some(Edges::NONE)
     );
     assert_eq!(
-        hit_zone(rrect, egui::pos2(105.5, 120.0), rband),
-        Some(Zone::EdgeX)
+        hit_edges(rrect, egui::pos2(105.5, 120.0), rband),
+        Some(Edges { left: true, ..Edges::NONE })
     );
     assert_eq!(
-        hit_zone(rrect, egui::pos2(134.5, 120.0), rband),
-        Some(Zone::EdgeX)
+        hit_edges(rrect, egui::pos2(134.5, 120.0), rband),
+        Some(Edges { right: true, ..Edges::NONE })
     );
     assert_eq!(
-        hit_zone(rrect, egui::pos2(120.0, 115.0), rband),
-        Some(Zone::EdgeY)
+        hit_edges(rrect, egui::pos2(120.0, 115.0), rband),
+        Some(Edges { top: true, ..Edges::NONE })
     );
     assert_eq!(
-        hit_zone(rrect, egui::pos2(120.0, 125.0), rband),
-        Some(Zone::EdgeY)
+        hit_edges(rrect, egui::pos2(120.0, 125.0), rband),
+        Some(Edges { bottom: true, ..Edges::NONE })
     );
     assert_eq!(
-        hit_zone(rrect, egui::pos2(105.5, 115.0), rband),
-        Some(Zone::Corner)
+        hit_edges(rrect, egui::pos2(105.5, 115.0), rband),
+        Some(Edges { left: true, top: true, ..Edges::NONE })
     );
 }
 
 #[test]
-fn frontmost_hit_picks_the_topmost_square_and_zone() {
+fn frontmost_hit_picks_the_topmost_square_and_edges() {
     // view = the 160×160 canvas over the default 408×408 image
     // (2.55 px per SVG unit):
     let view = egui::Rect::from_min_size(
@@ -111,28 +111,28 @@ fn frontmost_hit_picks_the_topmost_square_and_zone() {
         frontmost_hit(view, &[sq1], egui::pos2(214.0, 252.0), img),
         Some(SquareHint {
             id: 1,
-            zone: Zone::Center
+            edges: Edges::NONE
         })
     );
     assert_eq!(
         frontmost_hit(view, &[sq1], egui::pos2(192.0, 252.0), img),
         Some(SquareHint {
             id: 1,
-            zone: Zone::EdgeX
+            edges: Edges { left: true, ..Edges::NONE }
         })
     );
     assert_eq!(
         frontmost_hit(view, &[sq1], egui::pos2(214.0, 230.0), img),
         Some(SquareHint {
             id: 1,
-            zone: Zone::EdgeY
+            edges: Edges { top: true, ..Edges::NONE }
         })
     );
     assert_eq!(
         frontmost_hit(view, &[sq1], egui::pos2(192.0, 230.0), img),
         Some(SquareHint {
             id: 1,
-            zone: Zone::Corner
+            edges: Edges { left: true, top: true, ..Edges::NONE }
         })
     );
     // outside the square → no hit at all:
@@ -154,14 +154,14 @@ fn frontmost_hit_picks_the_topmost_square_and_zone() {
         frontmost_hit(view, &[small], egui::pos2(107.0, 150.0), img),
         Some(SquareHint {
             id: 2,
-            zone: Zone::Center
+            edges: Edges::NONE
         })
     );
     assert_eq!(
         frontmost_hit(view, &[small], egui::pos2(104.0, 150.0), img),
         Some(SquareHint {
             id: 2,
-            zone: Zone::EdgeX
+            edges: Edges { left: true, ..Edges::NONE }
         })
     );
     // two overlapping squares (sq3 painted over sq1): the frontmost
@@ -176,20 +176,20 @@ fn frontmost_hit_picks_the_topmost_square_and_zone() {
     };
     let both = [sq1, sq3];
     // (230,260) is inside both → the frontmost sq3 is reported (its
-    // own zone):
+    // own edges):
     assert_eq!(
         frontmost_hit(view, &both, egui::pos2(230.0, 260.0), img),
         Some(SquareHint {
             id: 3,
-            zone: Zone::Center
+            edges: Edges::NONE
         })
     );
-    // (260,260) is only over sq3, near its right outline → EdgeX:
+    // (260,260) is only over sq3, near its right edge:
     assert_eq!(
         frontmost_hit(view, &both, egui::pos2(260.0, 260.0), img),
         Some(SquareHint {
             id: 3,
-            zone: Zone::EdgeX
+            edges: Edges { right: true, ..Edges::NONE }
         })
     );
     // (200,250) is only over sq1 (sq3 does not cover it):
@@ -197,7 +197,7 @@ fn frontmost_hit_picks_the_topmost_square_and_zone() {
         frontmost_hit(view, &both, egui::pos2(200.0, 250.0), img),
         Some(SquareHint {
             id: 1,
-            zone: Zone::Center
+            edges: Edges::NONE
         })
     );
 }
@@ -221,7 +221,7 @@ fn frontmost_hit_ignores_positions_outside_the_image_rect() {
     };
     // (15, 30): over the button-row band, inside the square's
     // on-screen rect, outside the image rect → no hit (without the
-    // guard it would be an EdgeY resize grab):
+    // guard it would be a top-edge resize grab):
     assert_eq!(
         frontmost_hit(view, &[big], egui::pos2(15.0, 30.0), img),
         None
@@ -231,7 +231,7 @@ fn frontmost_hit_ignores_positions_outside_the_image_rect() {
         frontmost_hit(view, &[big], egui::pos2(15.0, 50.0), img),
         Some(SquareHint {
             id: 1,
-            zone: Zone::Center
+            edges: Edges::NONE
         })
     );
 }
@@ -318,7 +318,7 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(90.0, 70.0),
         egui::vec2(-1.0, 1.0),
-        Zone::EdgeX,
+        Edges { left: true, ..Edges::NONE },
         egui::pos2(50.0, 80.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -330,7 +330,7 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(90.0, 70.0),
         egui::vec2(-1.0, 1.0),
-        Zone::EdgeX,
+        Edges { left: true, ..Edges::NONE },
         egui::pos2(88.0, 80.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -344,7 +344,7 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(70.0, 90.0),
         egui::vec2(1.0, -1.0),
-        Zone::EdgeY,
+        Edges { top: true, ..Edges::NONE },
         egui::pos2(80.0, 40.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -358,7 +358,7 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(90.0, 90.0),
         egui::vec2(-1.0, -1.0),
-        Zone::Corner,
+        Edges { left: true, top: true, ..Edges::NONE },
         egui::pos2(60.0, 50.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -376,7 +376,7 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(70.0, 110.0),
         egui::vec2(1.0, 1.0),
-        Zone::EdgeY,
+        Edges { bottom: true, ..Edges::NONE },
         egui::pos2(80.0, 300.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -394,7 +394,7 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(100.0, 70.0),
         egui::vec2(-1.0, 1.0),
-        Zone::EdgeX,
+        Edges { left: true, ..Edges::NONE },
         egui::pos2(20.0, 80.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -415,7 +415,7 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(290.0, 290.0),
         egui::vec2(1.0, 1.0),
-        Zone::EdgeX,
+        Edges { right: true, ..Edges::NONE },
         egui::pos2(500.0, 300.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 640.0)),
     );
@@ -428,7 +428,7 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(290.0, 290.0),
         egui::vec2(1.0, 1.0),
-        Zone::EdgeX,
+        Edges { right: true, ..Edges::NONE },
         egui::pos2(700.0, 300.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 640.0)),
     );
@@ -461,7 +461,7 @@ fn resize_keeps_min_side_when_the_view_edge_is_closer() {
         &mut sq,
         anchor,
         dir,
-        Zone::Corner,
+        Edges { left: true, top: true, ..Edges::NONE },
         egui::pos2(11.0, 71.0),
         egui::Rect::from_min_size(egui::pos2(11.0, 71.0), egui::vec2(100.0, 100.0)),
     );
