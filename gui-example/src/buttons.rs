@@ -1,17 +1,12 @@
+//! The button domain: the `Buttons` class — the top-row Save / Load /
+//! Add / Select / Delete / Minimize / Fullscreen / Close buttons, the
+//! active tool (selected by the Add / Select / Delete tool buttons),
+//! and the pure top-row geometry (`ButtonRects`, `button_row`,
+//! `round_button`, `text_button`).
+
 use eframe::egui;
 
-/// Minimum window size, enforced by the window manager during the native
-/// edge-resize (`with_min_inner_size` in `main`): the button row still fits
-/// with its 8 px minimum gap (2×10 margin + 5×64 + 3×28 + 7×8), and the
-/// image keeps a usable 104 px (48 top row + 104 image + 8 bottom margin).
-pub(crate) const WIN_MIN_WIDTH: f32 = 480.0_f32;
-
-pub(crate) const WIN_MIN_HEIGHT: f32 = 160.0_f32;
-
-/// Corner radius (px) of the rounded window background: the OS window is
-/// transparent and borderless, so only this rounded rect is visible and
-/// the four corners stay see-through (painted in `App::update`).
-pub(crate) const WIN_RADIUS: f32 = 24.0_f32;
+use crate::model::Tool;
 
 /// Corner radius for the pill buttons ([`round_button`]): a value large
 /// enough that both short ends become full semicircles at any button size.
@@ -92,22 +87,6 @@ pub(crate) fn button_row(width: f32) -> ButtonRects {
         fullscreen: rect(x_fullscreen, CLOSE),
         close: rect(x_close, CLOSE),
     }
-}
-
-/// On-screen rect (px) of the SVG image for a window of the given size:
-/// 10 px margin on the left and right, below the 48 px button row, and
-/// 8 px above the bottom border — `(10, 48)` to `(width − 10, height − 8)`,
-/// with each dimension floored at 10 px. The image is therefore
-/// *rectangular* — it follows the window's shape (no more square). At
-/// the default 508×464 window it is 488×408 (bottom edge y 456, all four
-/// corners inside the rounded window).
-pub(crate) fn image_rect(width: f32, height: f32) -> egui::Rect {
-    let w = (width - 20.0_f32).max(10.0_f32);
-    let h = (height - 56.0_f32).max(10.0_f32);
-    egui::Rect::from_min_max(
-        egui::pos2(10.0_f32, 48.0_f32),
-        egui::pos2(10.0_f32 + w, 48.0_f32 + h),
-    )
 }
 
 /// Draw a round button (the style shared by Save / Load / Add / Select /
@@ -194,6 +173,131 @@ pub(crate) fn text_button(
     })
 }
 
+/// A Save/Load button click the app shell should route to the image view:
+/// the buttons own only the click detection, not the file I/O (the
+/// `ImageView` owns `save_svg` / `load_svg`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoAction {
+    /// The Save button was clicked — the shell calls `ImageView::save_svg`.
+    Save,
+    /// The Load button was clicked — the shell calls `ImageView::load_svg`.
+    Load,
+}
+
+/// The top-row buttons: Save / Load / Add / Select / Delete (the five
+/// text buttons) and the active tool selected by the Add / Select /
+/// Delete buttons. The Minimize, Fullscreen and Close buttons are
+/// window-level controls and live in the `Window` class.
+///
+/// Save/Load clicks are reported back to the app shell as an `IoAction`
+/// (which then calls `ImageView::save_svg` / `load_svg`) instead of
+/// performing the file I/O here — the buttons do not know the image
+/// view's API.
+pub struct Buttons {
+    /// The active left-mouse tool over the image (selected with the Add /
+    /// Select / Delete buttons in the top row): `Select` (the default)
+    /// makes a left press on a square move it (center) or resize it
+    /// (outline band) — grab-and-hold, see `ImageView::update_square_drag`;
+    /// `Add` makes a left click on the image place a new square at the
+    /// cursor position (`ImageView::update_add`); `Delete` makes a left
+    /// click on the image remove the highlighted (frontmost) square under
+    /// the cursor (`ImageView::update_delete`). The active button renders
+    /// a distinct "selected" state (the `active` flag of `round_button`).
+    tool: Tool,
+}
+
+impl Buttons {
+    pub fn new() -> Self {
+        Self { tool: Tool::Select }
+    }
+
+    /// The active tool (the app shell passes it to the `ImageView`
+    /// interaction methods each frame).
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    /// The Add / Select / Delete tool buttons (top row, between Load and
+    /// Close): each selects its tool — the active one renders in the
+    /// "selected" state (the `active` flag of `round_button`).
+    pub fn tool_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        add_rect: egui::Rect,
+        select_rect: egui::Rect,
+        delete_rect: egui::Rect,
+    ) {
+        // "Add" tool button (top row, between Load and Select): selects
+        // the Add tool — while it is the active tool (rendered in the
+        // "selected" state), a left click on the image places a new
+        // square at the cursor position (see `ImageView::update_add`).
+        let add = text_button(ui, "add_button", add_rect, self.tool == Tool::Add, "Add");
+        if add.clicked() {
+            self.tool = Tool::Add;
+        }
+        add.on_hover_text("Add tool: left-click on the image to place a new square");
+
+        // "Select" tool button (top row, between Add and Close): selects
+        // the Select tool — the default; while it is the active tool,
+        // a left press on a square moves it (center) or resizes it
+        // (outline band) — grab-and-hold (see `ImageView::update_square_drag`).
+        let select =
+            text_button(ui, "select_button", select_rect, self.tool == Tool::Select, "Select");
+        if select.clicked() {
+            self.tool = Tool::Select;
+        }
+        select.on_hover_text("Select tool: left-drag a square's center to move it, its edge to resize it");
+
+        // "Delete" tool button (top row, between Select and Close):
+        // selects the Delete tool — while it is the active tool, the
+        // highlighted (frontmost) square under the cursor is removed
+        // by a left click (see `ImageView::update_delete`).
+        let delete =
+            text_button(ui, "delete_button", delete_rect, self.tool == Tool::Delete, "Delete");
+        if delete.clicked() {
+            self.tool = Tool::Delete;
+        }
+        delete.on_hover_text("Delete tool: left-click a square to remove it");
+    }
+
+    /// The "Save" and "Load" buttons (top row, left of the tool
+    /// buttons): clicking one returns the corresponding `IoAction` — the
+    /// app shell routes it to `ImageView::save_svg` (native save dialog,
+    /// rfd) or `ImageView::load_svg` (native open dialog, rfd). Each
+    /// button is passed as `(rect, label, hover)`, where the label +
+    /// hover pair are the (possibly feedback) texts computed in the
+    /// shell's `update` (see `Feedback::label`).
+    pub fn save_load_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        save: (egui::Rect, &str, &str),
+        load: (egui::Rect, &str, &str),
+    ) -> Option<IoAction> {
+        let (save_rect, save_label, save_hover) = save;
+        let (load_rect, load_label, load_hover) = load;
+
+        // "Save" button (top left, mirrors the close button): saves the
+        // current image (all squares, no grid, current viewBox) via a
+        // native save dialog (rfd).
+        let save = text_button(ui, "save_button", save_rect, false, save_label);
+        let mut action = if save.clicked() { Some(IoAction::Save) } else { None };
+        save.on_hover_text(save_hover);
+
+        // "Load" button (top row, right of Save, same style as the
+        // other text buttons): opens a native open dialog (rfd),
+        // extracts the JSON reconstruction metadata from the chosen
+        // SVG, and replaces the current image with it (the current
+        // squares are discarded, the saved viewBox is restored).
+        let load = text_button(ui, "load_button", load_rect, false, load_label);
+        if load.clicked() {
+            action = Some(IoAction::Load);
+        }
+        load.on_hover_text(load_hover);
+
+        action
+    }
+}
+
 #[cfg(test)]
-#[path = "../tests/unit/layout_tests.rs"]
+#[path = "../tests/unit/buttons_tests.rs"]
 mod tests;

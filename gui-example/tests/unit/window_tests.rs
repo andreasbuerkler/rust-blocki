@@ -7,7 +7,8 @@
 //! reaches the module's private items.
 
 use super::*;
-use crate::layout::{button_row, image_rect};
+use crate::buttons::button_row;
+use crate::image_view::image_rect;
 
 #[test]
 fn resize_dir_at_maps_edges_corners_and_interior() {

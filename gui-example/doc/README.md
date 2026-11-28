@@ -1,16 +1,22 @@
 # gui-example
 
 A small Rust GUI demo with [eframe](https://github.com/emilk/egui) 0.29.
-The app is split into small modules: [src/main.rs](../src/main.rs) (app
-shell: `App` state, frame loop, top-row buttons),
-[src/interaction.rs](../src/interaction.rs) (square/pan/tool/window
-interaction), [src/fileio.rs](../src/fileio.rs) (save/load + feedback
-label), [src/render.rs](../src/render.rs) (SVG texture render, zoom,
-square add), [src/model.rs](../src/model.rs) (shapes, tools, hit-testing,
+The app is split into small modules: [src/main.rs](../src/main.rs) (entry
+point only: window options + `App::new`), [src/app.rs](../src/app.rs) (the
+thin `App` shell composing the three domain classes and routing Save/Load
+clicks, the active tool and the phantom-hold flag between them),
+[src/window.rs](../src/window.rs) (the `Window` class: window move/resize
+bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*`
+consts), [src/buttons.rs](../src/buttons.rs) (the `Buttons` class:
+Save/Load/tool buttons, active tool, `button_row` geometry,
+`round_button`/`text_button`),
+[src/image_view.rs](../src/image_view.rs) (the `ImageView` class: SVG
+texture render, zoom/pan, square add/move/resize/delete, save/load,
+`image_rect`, `primary_really_held`),
+[src/feedback.rs](../src/feedback.rs) (the Save/Load feedback label),
+[src/model.rs](../src/model.rs) (shapes, tools, hit-testing,
 resize math, domain consts), [src/view.rs](../src/view.rs) (view/zoom/pan/aspect math),
-[src/svg.rs](../src/svg.rs) (SVG build + metadata save/load),
-[src/layout.rs](../src/layout.rs) (button row, image rect, round button),
-[src/window.rs](../src/window.rs) (window drag/resize bands)
+[src/svg.rs](../src/svg.rs) (SVG build + metadata save/load)
 (deps: `eframe` 0.29, `egui_extras` 0.29 with the `svg` feature, `rfd` 0.15
 for the native file dialogs, `serde` + `serde_json` for parsing the
 saved-file metadata). Unit tests for each module live in
@@ -220,11 +226,11 @@ stale:
   pure `window_action_at` hit test instead of registration order: a press in
   both a band and a button is the button's (the buttons win the corner
   slivers that touch Save/Close).
-- **In full screen** the window can't be moved or resized, so `update()`
-  skips `window_move_or_resize` and `update_band_cursor` entirely: no
-  resize cursor at the screen edges (the cursor is left unchanged), no
+- **In full screen** the window can't be moved or resized, so `App::update`
+  skips `Window::move_or_resize` and `Window::update_band_cursor` entirely:
+  no resize cursor at the screen edges (the cursor is left unchanged), no
   `StartDrag`/`BeginResize` on press, and the Add/Delete crosshair is no
-  longer suppressed by the bands (`update_tool_cursor` gets
+  longer suppressed by the bands (`ImageView::update_tool_cursor` gets
   `bands_active = false`).
 
 Why claim-free? The old claim-based triggers
@@ -372,7 +378,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   on-screen render (`build_screen_svg`); the saved file is built by
   `build_save_svg` (squares only).
 - **Randomness:** a tiny xorshift64* RNG seeded from `SystemTime` (no
-  dependency); `App::add_square_at(center)` picks a random side 16–42 (new
+  dependency); `ImageView::add_square_at(center)` picks a random side 16–42 (new
   objects are squares) — the color is the next of the fixed 6-color
   palette (a deterministic cycle) and the **position is the cursor
   position** (Add tool click, converted to SVG units at the current view),
@@ -427,9 +433,10 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   unchanged (see *Aspect invariant*), so the texture is re-rasterized
   when the window is resized (the "raster size changes" trigger already
   covered above).
-- **Dynamic viewBox (view-exact texture):** state is
-  `App::doc.view: egui::Rect` (top-left `min` + size) plus `App::render.rendered: egui::Rect`
-  (region the texture covers — always exactly the view at the moment of
+- **Dynamic viewBox (view-exact texture):** state is the `ImageView`'s
+  `Document.view: egui::Rect` (top-left `min` + size) plus
+  `RenderState.rendered: egui::Rect` (region the texture covers — always
+  exactly the view at the moment of
   the last rasterization), `svg_texture: Option<TextureHandle>`, and
   `tex_size: egui::Vec2` (both raster dimensions). `build_screen_svg` sets the
   `viewBox` attribute and the raster
@@ -460,8 +467,9 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `w' = w·(W'/W)`, `h' = w'·a`, center preserved — and on an
   already-fitted view it is a no-op, so it cannot cause jitter
   (unit-tested). The caller passes
-  `App::render.img_size` (previous frame's image size, stored and updated every
-  frame) and the current one; a degenerate old size (first frame) means
+  the `RenderState`'s `img_size` (previous frame's image size, stored and
+  updated every frame) and the current one; a degenerate old size (first
+  frame) means
   ratio 1. Then the width is clamped to `view_width_limits(a)` so
   **both** dimensions stay inside `[MIN_VIEW, MAX_VIEW]` (for `a = 1`
   exactly the legacy 20–640), and `clamp_view` keeps the view inside the
@@ -492,7 +500,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `interact_pos()` (frontmost square first — reverse document order;
   band = 6 px, capped per axis at a quarter of the on-screen width/height;
   only positions inside the image rect count)
-  sets `App::interaction.drag_state: Option<DragState>` (`Move { id }` or
+  sets the `InteractionState`'s `drag_state: Option<DragState>` (`Move { id }` or
   `Resize { id, zone, anchor, dir }`):
   - **center → move:** while the grab is held and the pointer moved,
     `sq.center += pointer.delta() / scale` (per axis kept inside the
@@ -514,7 +522,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
 - **Hover cues (screen aid only):** every frame, the frontmost square
   under the pointer — with its zone, or the grabbed square's id + zone
   while a drag is held (only over the image — the same hit-test limit as
-  the press) — becomes `App::interaction.hint: Option<SquareHint>` (the square's
+  the press) — becomes the `InteractionState`'s `hint: Option<SquareHint>` (the square's
   id + zone).
   `build_screen_svg` restyles that one `<rect>` in place: center → fill
   `#2563eb`, outline → stroke `#0f172a` @ 1.6 (default: the square's own
@@ -524,13 +532,13 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   hint — the cues are never saved. The **Delete** tool computes the same hint (its
   `update_delete` sets it from the frontmost square under the pointer), so
   the user sees which square a click would remove.
-- **Add tool (click-to-place):** `App::update_add` — while `Tool::Add` is
+- **Add tool (click-to-place):** `ImageView::update_add` — while `Tool::Add` is
   active, a raw `primary_pressed()` one-shot inside the image rect (the
   press frame, no egui claim — the same idiom as the Select-tool drag and
   the right-drag pan) converts the cursor's screen point to SVG units at
   the current view (`view.min + (pos − img.min) / (img.width() / view.width())`) and
   calls `add_square_at(center)`. Before the click, while the pointer is
-  over the image and no button is held, `App::interaction.preview` holds the ghost of
+  over the image and no button is held, the `InteractionState`'s `preview` holds the ghost of
   the square the click would place — centered on the cursor, side
   `next_square_side`, the exact next palette color (`next_square_color`,
   shared with `add_square_at`): `add_square_at` places exactly
@@ -541,10 +549,10 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   (one re-raster, the hover-hint idiom); the ghost is hidden while the
   button is really held (the commit frame and real holds) — the
   *phantom* hold left when the WM eats the terminating release of a
-  native move/resize we started is not one: `native_grab_release_lost`
-  is set by `window_move_or_resize` and the pure gate
-  `primary_really_held` (unit-tested in
-  [tests/unit/interaction_tests.rs](../tests/unit/interaction_tests.rs))
+  native move/resize we started is not one: the `Window`'s
+  `grab_release_lost` flag is set by `Window::move_or_resize` and the
+  pure gate `primary_really_held` (unit-tested in
+  [tests/unit/image_view_tests.rs](../tests/unit/image_view_tests.rs))
   clears it once the down state recovers or a fresh press lands over the
   image — a press that cannot have initiated the native op — so the
   ghost is not dead after a window drag/resize — and it is cleared when
@@ -564,7 +572,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   at the view's own size restores the 2× supersample (one ~1.5 ms pass
   in release, constant 2× raster) — the display never upsamples the
   texture, so the image stays sharp after a zoom-out → zoom-in cycle.
-- **Save:** `App::save_svg` builds the SVG via `build_save_svg` —
+- **Save:** `ImageView::save_svg` builds the SVG via `build_save_svg` —
   squares only, transparent background (the grid and hover hint are
   screen aids and are never saved), **with the reconstruction
   metadata** (a `<metadata>` element right after the `<svg>` tag
@@ -581,12 +589,12 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   comes from
   `rfd::FileDialog::new().set_title("Save SVG image").set_file_name("squares.svg").save_file()`
   (`None` = user cancelled → nothing happens). Transient feedback lives in
-  `App::feedback.save: Option<Feedback>` (a struct with time, success,
+  the `ImageView`'s `feedback.save: Option<Feedback>` (a struct with time,
   detail) and is compared against `InputState::time` — a plain `f64` in
   egui 0.29 (the `Option<f64>` at `data/input.rs:49` is
   `RawInput::time`). The dialog blocks the UI thread while open — standard
   for egui apps.
-- **Load:** `App::load_svg` opens
+- **Load:** `ImageView::load_svg` opens
   `rfd::FileDialog::new().set_title("Load SVG image").set_file_name("squares.svg").pick_file()`
   (`None` = cancelled → no-op), reads the file, and parses it with
   `parse_saved_svg`: `metadata_text` extracts the `<metadata>` element
@@ -612,7 +620,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   file cannot produce a reversed slice), and `color_from_hex` validates
   the hex digits as ASCII before slicing (a multi-byte “6-digit” value is
   rejected instead of panicking on a char boundary). Transient
-  feedback lives in `App::feedback.load` (same pattern as
+  feedback lives in the `ImageView`'s `feedback.load` (same pattern as
   `feedback.save`) — the button briefly shows `Loaded`/`Failed` (hover
   for the full message), then reverts to `Load`. The dialog blocks the
   UI thread while open — standard for egui apps.

@@ -1,0 +1,160 @@
+//! The app shell: composes the three domain classes — the window
+//! ([`crate::window::Window`]), the top-row buttons
+//! ([`crate::buttons::Buttons`]), and the SVG image
+//! ([`crate::image_view::ImageView`]) — and drives them in the
+//! per-frame order egui's registration and hit tests expect.
+//!
+//! The shell owns no app state of its own (eframe needs one concrete
+//! root type). It only *routes* between the classes:
+//!
+//! - Save/Load clicks (`Buttons::save_load_buttons` → [`IoAction`]) are
+//!   routed to `ImageView::save_svg` / `load_svg`;
+//! - the active tool (`Buttons::tool`) is passed to the image view's
+//!   per-frame interaction methods;
+//! - the phantom-hold flag (`Window::grab_release_lost_mut`) is threaded
+//!   into `ImageView::show_svg` → `update_add`.
+
+use eframe::egui;
+
+use crate::buttons::{button_row, Buttons, IoAction};
+use crate::feedback::Feedback;
+use crate::image_view::{image_rect, ImageView};
+use crate::window::{Window, WIN_RADIUS};
+
+/// The app shell (see the module docs): the window, the buttons and the
+/// image view, composed into the single type eframe drives.
+pub struct App {
+    /// Whole-window move/resize, the resize-band cursor, and the Close /
+    /// Minimize / Fullscreen control buttons.
+    window: Window,
+    /// Save / Load / Add / Select / Delete and the active tool.
+    buttons: Buttons,
+    /// The SVG image: document, texture, zoom/pan, square interaction.
+    image: ImageView,
+}
+
+impl App {
+    /// Construct the app: seeds the image view's RNG from the system time
+    /// (so "Add" differs between runs); the domain classes start in their
+    /// default states.
+    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        // Seed the RNG so "Add" differs between runs; keep it non-zero
+        // (xorshift needs state != 0).
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() ^ (d.subsec_nanos() as u64))
+            .unwrap_or(0x9E37_79B9_7F4A_7C15_u64)
+            | 1_u64;
+        Self {
+            window: Window::new(),
+            buttons: Buttons::new(),
+            image: ImageView::from_seed(seed),
+        }
+    }
+}
+
+impl eframe::App for App {
+    /// eframe's default clear color is nearly OPAQUE (rgba 12,12,12,180) —
+    /// that is why the corners of the rounded window looked black.
+    /// Clearing with alpha 0 makes everything egui does not paint (the
+    /// corners outside the rounded rectangle) truly see-through to the
+    /// desktop.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The Save/Load labels depend on the image view's feedback
+        // entries + the current time; compute them before the panel
+        // closure (which borrows `self` mutably for `show_svg` / the
+        // button widgets).
+        let now = ctx.input(|i| i.time);
+        let (save_label, save_hover) = Feedback::label(
+            self.image.save_feedback(),
+            now,
+            "Save",
+            "Saved",
+            "Save the current image as an SVG file",
+        );
+        let (load_label, load_hover) = Feedback::label(
+            self.image.load_feedback(),
+            now,
+            "Load",
+            "Loaded",
+            "Load a saved SVG image (replaces the current image)",
+        );
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none()) // transparent: we paint the background ourselves
+            .show(ctx, |ui| {
+            // Rounded window background: the OS window is transparent, so
+            // only this rounded rect is visible and the four corners stay
+            // see-through.
+            ui.painter().rect_filled(
+                ui.max_rect().shrink2(egui::vec2(1.0, 1.0)),
+                egui::Rounding::same(WIN_RADIUS),
+                egui::Color32::from_gray(30),
+            );
+
+            let panel = ui.max_rect();
+
+            // The image rect and the button rects are computed *before*
+            // the window interactions below, so the hit tests and the
+            // rendering share one source of truth.
+            let img_rect = image_rect(panel.width(), panel.height());
+            let row = button_row(panel.width());
+            let buttons = row.all();
+
+            // Window move/resize, the resize-band cursor, and the
+            // Add/Delete tool cursor — all claim-free (see the methods).
+            // In full screen the window cannot be moved or resized (the
+            // WM owns the full-screen state), so the window-level
+            // interactions are inert: no StartDrag/BeginResize on press
+            // (a press at the screen edge would otherwise be swallowed
+            // by a resize band instead of reaching the image), no resize
+            // cursor at the screen edges — the cursor is left unchanged —
+            // and the Add/Delete crosshair is not shadowed by the bands.
+            let full_screen = Window::is_full_screen(ctx);
+            if !full_screen {
+                self.window.move_or_resize(ctx, ui, panel, img_rect, &buttons);
+                self.window.update_band_cursor(ui, panel, &buttons);
+            }
+            self.image.update_tool_cursor(
+                ui,
+                panel,
+                img_rect,
+                &buttons,
+                !full_screen,
+                self.buttons.tool(),
+            );
+
+            // The SVG image with its movable squares (positioned below
+            // the top button row, so it does not overlap the buttons).
+            // Registered *before* the button widgets, so the buttons win
+            // the corner slivers they share (for the claimed widgets,
+            // egui registration order = hit priority, last = topmost).
+            self.image
+                .show_svg(ui, img_rect, self.buttons.tool(), self.window.grab_release_lost_mut());
+
+            // Top row (12 px gaps at the default 508 px width, shrinking
+            // to 8 px at the minimum width): Save, Load, Add, Select,
+            // Delete, Minimize, Fullscreen, Close — all y 10–38 (see
+            // `button_row`).
+            self.buttons.tool_buttons(ui, row.add, row.select, row.delete);
+            // Save/Load: the buttons report the click, the shell routes
+            // it to the image view's file I/O.
+            match self.buttons.save_load_buttons(
+                ui,
+                (row.save, &save_label, &save_hover),
+                (row.load, &load_label, &load_hover),
+            ) {
+                Some(IoAction::Save) => self.image.save_svg(ctx),
+                Some(IoAction::Load) => self.image.load_svg(ctx),
+                None => {}
+            }
+            self.window.minimize_button(ctx, ui, row.minimize);
+            self.window.full_screen_button(ctx, ui, row.fullscreen);
+            self.window.close_button(ctx, ui, row.close);
+        });
+    }
+}

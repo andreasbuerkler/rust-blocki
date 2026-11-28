@@ -1,9 +1,9 @@
-//! Unit tests for the `layout` module — the code under test is
-//! [src/layout.rs](../../src/layout.rs).
+//! Unit tests for the `buttons` module — the code under test is
+//! [src/buttons.rs](../../src/buttons.rs).
 //!
 //! This file is not compiled on its own: it is pulled into the
-//! crate as `crate::layout::tests` by the `#[path]` declaration at
-//! the end of `src/layout.rs`, so `use super::*;` below still
+//! crate as `crate::buttons::tests` by the `#[path]` declaration at
+//! the end of `src/buttons.rs`, so `use super::*;` below still
 //! reaches the module's private items.
 
 use super::*;
@@ -55,26 +55,4 @@ fn button_row_stays_inside_and_ordered_at_any_width() {
         assert!(full.max.x <= close.min.x + 1e-6);
         assert!(close.max.x <= width + 1e-6);
     }
-}
-
-#[test]
-fn image_rect_fits_the_window_with_margins() {
-    // The default 508×464 window → the 488×408 rect at (10,48):
-    assert_eq!(
-        image_rect(508.0_f32, 464.0_f32),
-        egui::Rect::from_min_max(egui::pos2(10.0, 48.0), egui::pos2(498.0, 456.0))
-    );
-    // The image follows the window's shape (rectangular, not square) —
-    // width and height are limited independently:
-    let r = image_rect(760.0_f32, 396.0_f32);
-    assert_eq!(r.size(), egui::vec2(740.0, 340.0));
-    let r = image_rect(360.0_f32, 796.0_f32);
-    assert_eq!(r.size(), egui::vec2(340.0, 740.0));
-    // Margins: 10 px left/right, 48 px top (button row), 8 px bottom:
-    let r = image_rect(500.0_f32, 800.0_f32);
-    assert_eq!(r.left_top(), egui::pos2(10.0, 48.0));
-    assert_eq!(r.right_bottom(), egui::pos2(490.0, 792.0));
-    // Each dimension is floored at 10 px:
-    let r = image_rect(20.0_f32, 20.0_f32);
-    assert!(r.width() >= 10.0_f32 && r.height() >= 10.0_f32);
 }

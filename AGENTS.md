@@ -1,14 +1,20 @@
 # AGENTS.md
 
 egui/eframe app, split into modules under [gui-example/src/](gui-example/src/):
-`main.rs` (app shell: `App` state, frame loop, top-row buttons),
-`interaction.rs` (square/pan/tool/window interaction),
-`fileio.rs` (save/load + feedback label),
-`render.rs` (SVG texture render, zoom, square add),
+`main.rs` (entry point only: window options + `App::new`),
+`app.rs` (the thin `App` shell composing the three domain classes and
+routing Save/Load clicks, the active tool and the phantom-hold flag
+between them),
+`window.rs` (the `Window` class: window move/resize bands, band cursor,
+Close/Minimize/Fullscreen, `WIN_*`/`RESIZE_*` consts),
+`buttons.rs` (the `Buttons` class: Save/Load/tool buttons, active tool,
+`button_row` geometry, `round_button`/`text_button`),
+`image_view.rs` (the `ImageView` class: SVG texture render, zoom/pan,
+square add/move/resize/delete, save/load, `image_rect`,
+`primary_really_held`),
+`feedback.rs` (Save/Load feedback label),
 `model.rs` (`Square`/`Zone`/`Tool`, hit-testing, resize math, domain consts),
-`view.rs` (view/zoom/pan/aspect math), `svg.rs` (SVG build + metadata save/load),
-`layout.rs` (button row, image rect, round button), `window.rs` (window
-drag/resize bands). Cross-module helpers are `pub(crate)`. Unit tests live
+`view.rs` (view/zoom/pan/aspect math), `svg.rs` (SVG build + metadata save/load). Cross-module helpers are `pub(crate)`. Unit tests live
 in [gui-example/tests/unit/](gui-example/tests/unit/) as `<module>_tests.rs`,
 pulled into the crate as `crate::<module>::tests` by a
 `#[cfg(test)] #[path = "../tests/unit/<module>_tests.rs"] mod tests;`
@@ -107,7 +113,7 @@ intentional for binary size — keep it.
   `Save 10–74, Load 86–150, Add 162–226, Select 238–302, Delete 314–378,
   Minimize 390–418, Fullscreen 430–458, Close 470–498`
   (all y 10–38, 12 px gaps; the gaps shrink to 8 px at the minimum width).
-  `App::load_svg` opens a native open dialog (rfd `pick_file()`,
+  `ImageView::load_svg` opens a native open dialog (rfd `pick_file()`,
   cancel = no-op), reads the file, and parses the `<metadata>` JSON via
   `parse_saved_svg` (helpers `metadata_text`, `MetaDoc`/`MetaRect` serde
   structs, `color_from_hex`; deps `serde`/`serde_json`). The loaded image
@@ -118,8 +124,8 @@ intentional for binary size — keep it.
   aspect on the next frame — see the aspect-invariant bullet below), any
   in-flight drag/hint is dropped, `content_dirty` set. Files without a
   parseable `<metadata>` element are rejected with `Failed` feedback +
-  hover reason (`App::load_feedback`, same pattern as `save_feedback`,
-  ~2.5 s). Tests: `load_roundtrip_restores_squares_and_view`,
+  hover reason (`ImageView::load_feedback`, same pattern as
+  `save_feedback`, ~2.5 s). Tests: `load_roundtrip_restores_squares_and_view`,
   `load_rejects_files_without_usable_metadata`,
   `load_empty_metadata_yields_no_squares`,
   `load_clamps_an_out_of_range_saved_view`,
@@ -134,7 +140,7 @@ intentional for binary size — keep it.
   **on** = the window covers the current monitor, **off** = the window
   returns to its remembered size *and* position (winit restores the
   position itself). The state is read from `viewport().fullscreen`
-  (`App::is_full_screen`) — the real window state the backend reports
+  (`Window::is_full_screen`) — the real window state the backend reports
   every frame — which drives the button's solid "selected" state (the
   `active` flag) and hover text ("Exit full screen" while active); there
   is no App-side state copy to keep in sync. The old resize-based exit
@@ -171,7 +177,7 @@ intentional for binary size — keep it.
   zone test against `interact_pos()`) with grab-and-hold semantics — no
   egui claims either.
 - **Tool model — Add / Select / Delete (user-requested):** `enum Tool {
-  Select, Add, Delete }` + `App::tool` (default `Tool::Select`). The
+  Select, Add, Delete }` + `Buttons::tool` (default `Tool::Select`). The
   top-row **Add**, **Select** and **Delete** buttons are *tool* buttons:
   the active one renders
   in a solid "selected" state (accent background, brighter on hover, white
@@ -183,8 +189,8 @@ intentional for binary size — keep it.
   claim-free like the drag — random side 16–42 + palette color; the square
   is a new `<rect>` inside the SVG, never an egui widget/painter shape).
   Before the click, a **placement preview** guides the position: while
-  the pointer is over the image and no button is held, `App::preview`
-  holds the ghost of the square the click would place (centered on the
+  the pointer is over the image and no button is held, the `ImageView`
+  `preview` state holds the ghost of the square the click would place (centered on the
   cursor, side `next_square_side` — the exact size the click will place:
   pre-rolled from the 16–42 range, consumed and re-rolled by
   `add_square_at` — the click's own palette color via
@@ -195,16 +201,18 @@ intentional for binary size — keep it.
   `content_dirty` — one re-raster, the hover-hint idiom), the ghost is
   hidden while the button is *really* held (the commit frame and real
   holds — the pure gate `primary_really_held`, unit-tested in
-  `interaction_tests.rs`; the *phantom* hold left when the WM eats the
+  `image_view_tests.rs`; the *phantom* hold left when the WM eats the
   terminating release of a native move/resize we started is not a real
-  hold — `native_grab_release_lost` is set by `window_move_or_resize`
-  and cleared by the gate once the down state recovers or a fresh press
+  hold — the `Window`'s `grab_release_lost` flag is set by
+  `Window::move_or_resize` and cleared by the gate once the down state
+  recovers or a fresh press
   lands over the image — a press that cannot have initiated the native
   op — so the ghost is not dead after a window drag/resize) and cleared
   when the tool switches away, and `build_save_svg` takes no preview
   (never saved). While **Delete** is active, a left click on the image removes the
   highlighted (frontmost) square under the cursor — the hover hint is the
-  same SVG screen aid as the Select tool (`App::hint`), so the user sees
+  same SVG screen aid as the Select tool (the `ImageView` `hint` state),
+  so the user sees
   which square a click would remove; `update_delete` — raw
   `primary_pressed()` one-shot over the image rect, claim-free, the same
   raw-pointer idiom as `update_add` (a click on empty image space is a
@@ -233,7 +241,8 @@ intentional for binary size — keep it.
   pointer for as long as the button is held; sets `content_dirty` → one
   re-raster per applied frame); **hover cues are
   screen aids only** (center hover → fill `#2563eb`, outline hover →
-  stroke `#0f172a` @ 1.6, restyled *inside the SVG* via `App::hint`;
+  stroke `#0f172a` @ 1.6, restyled *inside the SVG* via the `ImageView`
+  `hint` state;
   never drawn with egui, never saved — `build_save_svg` takes no hint; the
   re-raster happens only when the hint changes); **right-drag pans the
   whole image, limited to the placeable region** (raw secondary-pointer state, so it works starting over a
@@ -265,9 +274,9 @@ intentional for binary size — keep it.
   would chase floating-point/sub-pixel noise): a resize preserves the
   **zoom level** (SVG units per pixel) — the view scales with the image
   size (`w' = w·(W'/W)`, `h' = w'·a`), center preserved — and on an
-  already-fitted view it is a no-op. The caller passes `App::img_size`
-  (previous frame's image size, stored and updated every frame; a
-  degenerate old size means ratio 1). Then the width is clamped to
+  already-fitted view it is a no-op. The caller passes the `ImageView`
+  render state's `img_size` (previous frame's image size, stored and
+  updated every frame; a degenerate old size means ratio 1). Then the width is clamped to
   `view_width_limits(a)` and `clamp_view`-ed into the placeable region
   (test `fit_view_aspect_keeps_the_zoom_level_across_resizes`).
   Helpers, all unit-tested: `view_width_limits(a) =
@@ -277,8 +286,8 @@ intentional for binary size — keep it.
   survives crossing bounds (aspect beyond 32:1, where `f32::clamp` panics
   in debug): the closer bound, `x` itself when exactly halfway (test
   `clampf_clamps_and_survives_crossing_bounds`); `reset_view(a)` (test
-  `reset_view_shows_the_whole_canvas_centered`). `App::tex_size` is
-  `egui::Vec2` (both raster dimensions); the raster is 2× the image size
+  `reset_view_shows_the_whole_canvas_centered`). The `ImageView` render
+  state's `tex_size` is `egui::Vec2` (both raster dimensions); the raster is 2× the image size
   (both dimensions). The texture is re-rasterized when the view leaves
   the rendered region, when it zooms in past the raster's 2× headroom
   (`view_past_zoom_in_headroom` in `view.rs` — a deeper crop would

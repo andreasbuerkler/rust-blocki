@@ -1,0 +1,120 @@
+//! Unit tests for the `image_view` module — the code under test is
+//! [src/image_view.rs](../../src/image_view.rs).
+//!
+//! This file is not compiled on its own: it is pulled into the
+//! crate as `crate::image_view::tests` by the `#[path]` declaration at
+//! the end of `src/image_view.rs`, so `use super::*;` below still
+//! reaches the module's private items.
+//!
+//! These tests pin the **pre-rolled placement side** contract:
+//! `next_square_side` is the exact side the next Add click will place —
+//! the placement preview shows it and `add_square_at` consumes it, then
+//! rolls a fresh one (the same idiom as `next_square_color`, which the
+//! preview also shows). `App::new` seeds the RNG from the system time,
+//! so the tests use `ImageView::from_seed` with a constant.
+//!
+//! They also pin the `primary_really_held` gate — the Add tool's
+//! "is the primary button really held" decision that hides the
+//! placement ghost. A real hold must hide the ghost (the commit frame);
+//! a *phantom* hold — egui's down state stuck `true` after the WM ate
+//! the terminating release of a native move/resize we started — must
+//! *not* hide it (the "preview ghost stays dead after a window
+//! move/resize" bug), and the phantom must end when the down state
+//! recovers or a fresh press lands over the image.
+//!
+//! And the `image_rect` layout: margins and the 10 px floor.
+
+use super::*;
+
+fn image() -> ImageView {
+    ImageView::from_seed(0x9E37_79B9_7F4A_7C15_u64)
+}
+
+#[test]
+fn the_initial_placement_side_is_inside_the_range() {
+    // the first Add click's side is already rolled (so the preview can
+    // show it before the first click) and lies in the placement range:
+    let image = image();
+    assert!(SQ_SIDE_MIN <= image.doc.next_square_side && image.doc.next_square_side <= SQ_SIDE_MAX);
+}
+
+#[test]
+fn add_square_at_places_the_pre_rolled_side_and_rolls_the_next() {
+    let mut image = image();
+    // the placed square is exactly the size the preview showed:
+    let side1 = image.doc.next_square_side;
+    image.add_square_at(egui::pos2(50.0, 50.0));
+    assert_eq!(image.doc.squares.len(), 1);
+    assert_eq!(image.doc.squares[0].size, egui::vec2(side1, side1));
+    // and a fresh in-range side is already rolled for the next
+    // placement (and thus for the next preview):
+    assert!(SQ_SIDE_MIN <= image.doc.next_square_side && image.doc.next_square_side <= SQ_SIDE_MAX);
+    let side2 = image.doc.next_square_side;
+    image.add_square_at(egui::pos2(60.0, 60.0));
+    assert_eq!(image.doc.squares.len(), 2);
+    assert_eq!(image.doc.squares[1].size, egui::vec2(side2, side2));
+    assert!(SQ_SIDE_MIN <= image.doc.next_square_side && image.doc.next_square_side <= SQ_SIDE_MAX);
+}
+
+#[test]
+fn real_hold_hides_the_ghost() {
+    // A plain hold (no lost release) is real → held:
+    assert_eq!(primary_really_held(true, false, false), (true, false));
+    // The commit frame of an Add click (press over the image, no lost
+    // release): held — the ghost stays hidden while the click commits:
+    assert_eq!(primary_really_held(true, true, false), (true, false));
+    // No hold at all → not held:
+    assert_eq!(primary_really_held(false, false, false), (false, false));
+}
+
+#[test]
+fn a_phantom_hold_does_not_hide_the_ghost() {
+    // After the native move/resize we started, the WM has eaten the
+    // terminating release: the down state is stuck `true`, but there is
+    // no new press (or a press elsewhere — the initiating press itself,
+    // a button, empty space). That must *not* count as a hold — the
+    // ghost must not stay dead until the next real click — and the
+    // phantom flag is kept (it ends only on recovery or an image
+    // press):
+    assert_eq!(primary_really_held(true, false, true), (false, true));
+}
+
+#[test]
+fn a_fresh_press_over_the_image_clears_the_phantom_and_holds() {
+    // A press over the image cannot have initiated the native op
+    // (`window_action_at` never fires over the image) — so the down
+    // state is real again: the hold is honored (the click commits) and
+    // the phantom flag is cleared:
+    assert_eq!(primary_really_held(true, true, true), (true, false));
+    // And once cleared, ordinary holds are real again:
+    assert_eq!(primary_really_held(true, false, false), (true, false));
+}
+
+#[test]
+fn a_recovered_down_state_clears_the_phantom() {
+    // When the missing release finally lands (the down state recovers),
+    // the phantom ends and the flag is cleared:
+    assert_eq!(primary_really_held(false, false, true), (false, false));
+}
+
+#[test]
+fn image_rect_fits_the_window_with_margins() {
+    // The default 508×464 window → the 488×408 rect at (10,48):
+    assert_eq!(
+        image_rect(508.0_f32, 464.0_f32),
+        egui::Rect::from_min_max(egui::pos2(10.0, 48.0), egui::pos2(498.0, 456.0))
+    );
+    // The image follows the window's shape (rectangular, not square) —
+    // width and height are limited independently:
+    let r = image_rect(760.0_f32, 396.0_f32);
+    assert_eq!(r.size(), egui::vec2(740.0, 340.0));
+    let r = image_rect(360.0_f32, 796.0_f32);
+    assert_eq!(r.size(), egui::vec2(340.0, 740.0));
+    // Margins: 10 px left/right, 48 px top (button row), 8 px bottom:
+    let r = image_rect(500.0_f32, 800.0_f32);
+    assert_eq!(r.left_top(), egui::pos2(10.0, 48.0));
+    assert_eq!(r.right_bottom(), egui::pos2(490.0, 792.0));
+    // Each dimension is floored at 10 px:
+    let r = image_rect(20.0_f32, 20.0_f32);
+    assert!(r.width() >= 10.0_f32 && r.height() >= 10.0_f32);
+}
