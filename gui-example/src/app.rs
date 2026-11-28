@@ -1,14 +1,15 @@
-//! The app shell: composes the three domain classes — the window
+//! The app shell: composes the four domain classes — the window
 //! ([`crate::window::Window`]), the top-row buttons
-//! ([`crate::buttons::Buttons`]), and the SVG image
-//! ([`crate::image_view::ImageView`]) — and drives them in the
+//! ([`crate::buttons::Buttons`]), the SVG image
+//! ([`crate::image_view::ImageView`]), and the file I/O
+//! ([`crate::file_io::FileIo`]) — and drives them in the
 //! per-frame order egui's registration and hit tests expect.
 //!
 //! The shell owns no app state of its own (eframe needs one concrete
 //! root type). It only *routes* between the classes:
 //!
 //! - Save/Load clicks (`Buttons::save_load_buttons` → [`IoAction`]) are
-//!   routed to `ImageView::save_svg` / `load_svg`;
+//!   routed to the `FileIo` class's `save` / `load`;
 //! - the active tool (`Buttons::tool`) is passed to the image view's
 //!   per-frame interaction methods;
 //! - the phantom-hold flag (`Window::grab_release_lost_mut`) is threaded
@@ -18,11 +19,13 @@ use eframe::egui;
 
 use crate::buttons::{button_row, Buttons, IoAction};
 use crate::feedback::Feedback;
+use crate::file_io::FileIo;
 use crate::image_view::{image_rect, ImageView};
 use crate::window::{Window, WIN_RADIUS};
 
-/// The app shell (see the module docs): the window, the buttons and the
-/// image view, composed into the single type eframe drives.
+/// The app shell (see the module docs): the window, the buttons, the
+/// image view and the file I/O, composed into the single type eframe
+/// drives.
 pub struct App {
     /// Whole-window move/resize, the resize-band cursor, and the Close /
     /// Minimize / Fullscreen control buttons.
@@ -31,6 +34,9 @@ pub struct App {
     buttons: Buttons,
     /// The SVG image: document, texture, zoom/pan, square interaction.
     image: ImageView,
+    /// The file I/O: Save/Load dialogs, file read/write, the saved-file
+    /// format, and the feedback labels shown on the two buttons.
+    io: FileIo,
 }
 
 impl App {
@@ -49,6 +55,7 @@ impl App {
             window: Window::new(),
             buttons: Buttons::new(),
             image: ImageView::from_seed(seed),
+            io: FileIo::new(),
         }
     }
 }
@@ -64,20 +71,20 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // The Save/Load labels depend on the image view's feedback
+        // The Save/Load labels depend on the file I/O's feedback
         // entries + the current time; compute them before the panel
         // closure (which borrows `self` mutably for `show_svg` / the
         // button widgets).
         let now = ctx.input(|i| i.time);
         let (save_label, save_hover) = Feedback::label(
-            self.image.save_feedback(),
+            self.io.save_feedback(),
             now,
             "Save",
             "Saved",
             "Save the current image as an SVG file",
         );
         let (load_label, load_hover) = Feedback::label(
-            self.image.load_feedback(),
+            self.io.load_feedback(),
             now,
             "Load",
             "Loaded",
@@ -142,14 +149,14 @@ impl eframe::App for App {
             // `button_row`).
             self.buttons.tool_buttons(ui, row.add, row.select, row.delete);
             // Save/Load: the buttons report the click, the shell routes
-            // it to the image view's file I/O.
+            // it to the file I/O class.
             match self.buttons.save_load_buttons(
                 ui,
                 (row.save, &save_label, &save_hover),
                 (row.load, &load_label, &load_hover),
             ) {
-                Some(IoAction::Save) => self.image.save_svg(ctx),
-                Some(IoAction::Load) => self.image.load_svg(ctx),
+                Some(IoAction::Save) => self.io.save(ctx, &self.image),
+                Some(IoAction::Load) => self.io.load(ctx, &mut self.image),
                 None => {}
             }
             self.window.minimize_button(ctx, ui, row.minimize);

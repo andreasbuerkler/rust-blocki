@@ -3,10 +3,77 @@ classDiagram
     class BuildOptions {
         -with_grid: bool
         -with_metadata: bool
-        -hint: Option~SquareHint~
-        -preview: Option~Square~
-        +screen(hint: Option~SquareHint~, preview: Option~Square~) Self
+        -hint: Option~RectangleHint~
+        -preview: Option~Rectangle~
+        +screen(hint: Option~RectangleHint~, preview: Option~Rectangle~) Self
         +save() Self
+    }
+    class Feedback {
+        +time: f64
+        +ok: bool
+        +detail: String
+        +success(time: f64, detail: impl Into~String~) Self
+        +failure(time: f64, detail: impl Into~String~) Self
+        +label(feedback: &Option~Feedback~, now: f64, default_label: &str, success_label: &str, default_hover: &str) (String, String)
+    }
+    class Rectangle {
+        -id: u32
+        -center: Pos2
+        -size: Vec2
+        -color: Color32
+        +rect() Rect
+    }
+    class Edges {
+        -left: bool
+        -right: bool
+        -top: bool
+        -bottom: bool
+        +is_edge(self) bool
+        +resizes_width(self) bool
+        +resizes_height(self) bool
+    }
+    class RectangleHint {
+        -id: u32
+        -edges: Edges
+    }
+    class DragState {
+        +hint(self) RectangleHint
+    }
+    class App {
+        -window: Window
+        -buttons: Buttons
+        -image: ImageView
+        -io: FileIo
+        +new(_cc: CreationContext~'_~) Self
+        +clear_color(_visuals: Visuals) [f32; 4]
+        +update(ctx: Context, _frame: Frame) void
+    }
+    class ButtonRects {
+        -save: Rect
+        -load: Rect
+        -add: Rect
+        -select: Rect
+        -delete: Rect
+        -minimize: Rect
+        -fullscreen: Rect
+        -close: Rect
+        +all() Rect; 8]
+    }
+    class Buttons {
+        -tool: Tool
+        +new() Self
+        +tool() Tool
+        +tool_buttons(ui: Ui, add_rect: Rect, select_rect: Rect, delete_rect: Rect) void
+        +save_load_buttons(ui: Ui, save: Rect, &str, &str), load: Rect, &str, &str)) Option~IoAction~
+    }
+    class FileIo {
+        -save_feedback: Option~Feedback~
+        -load_feedback: Option~Feedback~
+        +new() Self
+        +save(ctx: Context, view: &ImageView) void
+        +load(ctx: Context, view: &mut ImageView) void
+        +save_feedback() &Option~Feedback~
+        +load_feedback() &Option~Feedback~
     }
     class MetaDoc {
         -format: String
@@ -32,63 +99,6 @@ classDiagram
         -stroke: Option~String~
         -stroke_width: Option~f64~
     }
-    class Feedback {
-        +time: f64
-        +ok: bool
-        +detail: String
-        +success(time: f64, detail: impl Into~String~) Self
-        +failure(time: f64, detail: impl Into~String~) Self
-        +label(feedback: &Option~Feedback~, now: f64, default_label: &str, success_label: &str, default_hover: &str) (String, String)
-    }
-    class Square {
-        -id: u32
-        -center: Pos2
-        -size: Vec2
-        -color: Color32
-        +rect() Rect
-    }
-    class Edges {
-        -left: bool
-        -right: bool
-        -top: bool
-        -bottom: bool
-        +is_edge(self) bool
-        +resizes_width(self) bool
-        +resizes_height(self) bool
-    }
-    class SquareHint {
-        -id: u32
-        -edges: Edges
-    }
-    class DragState {
-        +hint(self) SquareHint
-    }
-    class App {
-        -window: Window
-        -buttons: Buttons
-        -image: ImageView
-        +new(_cc: CreationContext~'_~) Self
-        +clear_color(_visuals: Visuals) [f32; 4]
-        +update(ctx: Context, _frame: Frame) void
-    }
-    class ButtonRects {
-        -save: Rect
-        -load: Rect
-        -add: Rect
-        -select: Rect
-        -delete: Rect
-        -minimize: Rect
-        -fullscreen: Rect
-        -close: Rect
-        +all() Rect; 8]
-    }
-    class Buttons {
-        -tool: Tool
-        +new() Self
-        +tool() Tool
-        +tool_buttons(ui: Ui, add_rect: Rect, select_rect: Rect, delete_rect: Rect) void
-        +save_load_buttons(ui: Ui, save: Rect, &str, &str), load: Rect, &str, &str)) Option~IoAction~
-    }
     class Window {
         -grab_release_lost: bool
         +new() Self
@@ -102,11 +112,16 @@ classDiagram
         +toggle_full_screen(ctx: Context) void
     }
     class Document {
-        -squares: Vec~Square~
+        -squares: Vec~Rectangle~
         -next_id: u32
         -next_square_side: f32
         -view: Rect
         -rng: u64
+        +new(seed: u64) Self
+        +next_float() f32
+        +next_square_color() Color32
+        +roll_square_side() f32
+        +add_square_at(center: Pos2) void
     }
     class RenderState {
         -rendered: Rect
@@ -119,25 +134,14 @@ classDiagram
     class InteractionState {
         -panning: bool
         -drag_state: Option~DragState~
-        -hint: Option~SquareHint~
-        -preview: Option~Square~
-    }
-    class FeedbackState {
-        -save: Option~Feedback~
-        -load: Option~Feedback~
+        -hint: Option~RectangleHint~
+        -preview: Option~Rectangle~
     }
     class ImageView {
         -doc: Document
         -render: RenderState
         -interaction: InteractionState
-        -feedback: FeedbackState
         +from_seed(seed: u64) Self
-        +save_feedback() &Option~Feedback~
-        +load_feedback() &Option~Feedback~
-        +next_float() f32
-        +next_square_color() Color32
-        +roll_square_side() f32
-        +add_square_at(center: Pos2) void
         +show_svg(ui: Ui, img: Rect, tool: Tool, release_lost: &mut bool) void
         +fit_view(img: Rect) f32
         +reraster_if_needed(ui: Ui, raster: Vec2) void
@@ -149,8 +153,8 @@ classDiagram
         +update_add(ui: Ui, img_rect: Rect, tool: Tool, release_lost: &mut bool) void
         +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
         +update_tool_cursor(ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect], bands_active: bool, tool: Tool) void
-        +save_svg(ctx: Context) void
-        +load_svg(ctx: Context) void
+        +save_inputs() Vec2)
+        +apply_load(squares: Vec~Rectangle~, view: Rect) void
     }
     class PointerFrame {
         -primary_pressed: bool
@@ -162,26 +166,26 @@ classDiagram
         -delta: Vec2
         +snapshot(ui: Ui) Self
     }
-    BuildOptions --> SquareHint
-    BuildOptions --> Square
-    MetaDoc --> MetaCanvas
-    MetaDoc --> MetaRect
-    SquareHint --> Edges
-    DragState ..> SquareHint
+    BuildOptions --> RectangleHint
+    BuildOptions --> Rectangle
+    RectangleHint --> Edges
+    DragState ..> RectangleHint
     App --> Window
     App --> Buttons
     App --> ImageView
-    Document --> Square
+    App --> FileIo
+    FileIo --> Feedback
+    FileIo --> Feedback
+    FileIo ..> Feedback
+    FileIo ..> Feedback
+    MetaDoc --> MetaCanvas
+    MetaDoc --> MetaRect
+    Document --> Rectangle
     InteractionState --> DragState
-    InteractionState --> SquareHint
-    InteractionState --> Square
-    FeedbackState --> Feedback
-    FeedbackState --> Feedback
+    InteractionState --> RectangleHint
+    InteractionState --> Rectangle
     ImageView --> Document
     ImageView --> RenderState
     ImageView --> InteractionState
-    ImageView --> FeedbackState
-    ImageView ..> Feedback
-    ImageView ..> Feedback
 
 ```

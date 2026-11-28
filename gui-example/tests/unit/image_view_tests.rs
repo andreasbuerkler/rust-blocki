@@ -8,7 +8,8 @@
 //!
 //! These tests pin the **pre-rolled placement side** contract:
 //! `next_square_side` is the exact side the next Add click will place —
-//! the placement preview shows it and `add_square_at` consumes it, then
+//! the placement preview shows it and `Document::add_square_at`
+//! consumes it, then
 //! rolls a fresh one (the same idiom as `next_square_color`, which the
 //! preview also shows). `App::new` seeds the RNG from the system time,
 //! so the tests use `ImageView::from_seed` with a constant.
@@ -43,14 +44,14 @@ fn add_square_at_places_the_pre_rolled_side_and_rolls_the_next() {
     let mut image = image();
     // the placed square is exactly the size the preview showed:
     let side1 = image.doc.next_square_side;
-    image.add_square_at(egui::pos2(50.0, 50.0));
+    image.doc.add_square_at(egui::pos2(50.0, 50.0));
     assert_eq!(image.doc.squares.len(), 1);
     assert_eq!(image.doc.squares[0].size, egui::vec2(side1, side1));
     // and a fresh in-range side is already rolled for the next
     // placement (and thus for the next preview):
     assert!(SQ_SIDE_MIN <= image.doc.next_square_side && image.doc.next_square_side <= SQ_SIDE_MAX);
     let side2 = image.doc.next_square_side;
-    image.add_square_at(egui::pos2(60.0, 60.0));
+    image.doc.add_square_at(egui::pos2(60.0, 60.0));
     assert_eq!(image.doc.squares.len(), 2);
     assert_eq!(image.doc.squares[1].size, egui::vec2(side2, side2));
     assert!(SQ_SIDE_MIN <= image.doc.next_square_side && image.doc.next_square_side <= SQ_SIDE_MAX);

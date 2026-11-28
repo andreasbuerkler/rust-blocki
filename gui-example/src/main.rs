@@ -4,15 +4,18 @@
 //! The app itself lives in the domain modules:
 //! [`app`] (shell + frame loop), [`window`] (window move/resize +
 //! window controls), [`buttons`] (top-row buttons + active tool),
-//! [`image_view`] (the SVG image), plus the shared [`model`], [`view`],
-//! [`svg`] and [`feedback`] modules.
+//! [`image_view`] (the SVG image), [`file_io`] (file I/O), plus the
+//! shared [`model`], [`view`], [`svg`], [`layout`] and [`feedback`]
+//! modules.
 
 use eframe::egui;
 
 mod app;
 mod buttons;
 mod feedback;
+mod file_io;
 mod image_view;
+mod layout;
 mod model;
 mod svg;
 mod view;

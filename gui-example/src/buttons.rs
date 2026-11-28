@@ -6,6 +6,7 @@
 
 use eframe::egui;
 
+use crate::layout::{MARGIN, ROW_BOTTOM, ROW_TOP};
 use crate::model::Tool;
 
 /// Corner radius for the pill buttons ([`round_button`]): a value large
@@ -62,12 +63,11 @@ impl ButtonRects {
 pub(crate) fn button_row(width: f32) -> ButtonRects {
     const BTN: f32 = 64.0_f32;
     const CLOSE: f32 = 28.0_f32;
-    const MARGIN: f32 = 10.0_f32;
     const MIN_GAP: f32 = 8.0_f32;
     let gap =
         ((width - 2.0_f32 * MARGIN - (5.0_f32 * BTN + 3.0_f32 * CLOSE)) / 7.0_f32).max(MIN_GAP);
     let rect = |x: f32, w: f32| {
-        egui::Rect::from_min_max(egui::pos2(x, 10.0_f32), egui::pos2(x + w, 38.0_f32))
+        egui::Rect::from_min_max(egui::pos2(x, ROW_TOP), egui::pos2(x + w, ROW_BOTTOM))
     };
     let x_save = MARGIN;
     let x_load = x_save + BTN + gap;
@@ -173,14 +173,14 @@ pub(crate) fn text_button(
     })
 }
 
-/// A Save/Load button click the app shell should route to the image view:
-/// the buttons own only the click detection, not the file I/O (the
-/// `ImageView` owns `save_svg` / `load_svg`).
+/// A Save/Load button click the app shell should route to the file I/O
+/// class: the buttons own only the click detection, not the file I/O
+/// (the `FileIo` class owns `save` / `load`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IoAction {
-    /// The Save button was clicked — the shell calls `ImageView::save_svg`.
+    /// The Save button was clicked — the shell calls `FileIo::save`.
     Save,
-    /// The Load button was clicked — the shell calls `ImageView::load_svg`.
+    /// The Load button was clicked — the shell calls `FileIo::load`.
     Load,
 }
 
@@ -190,9 +190,8 @@ pub enum IoAction {
 /// window-level controls and live in the `Window` class.
 ///
 /// Save/Load clicks are reported back to the app shell as an `IoAction`
-/// (which then calls `ImageView::save_svg` / `load_svg`) instead of
-/// performing the file I/O here — the buttons do not know the image
-/// view's API.
+/// (which then calls `FileIo::save` / `load`) instead of performing the
+/// file I/O here — the buttons do not know the file I/O class's API.
 pub struct Buttons {
     /// The active left-mouse tool over the image (selected with the Add /
     /// Select / Delete buttons in the top row): `Select` (the default)
@@ -262,8 +261,8 @@ impl Buttons {
 
     /// The "Save" and "Load" buttons (top row, left of the tool
     /// buttons): clicking one returns the corresponding `IoAction` — the
-    /// app shell routes it to `ImageView::save_svg` (native save dialog,
-    /// rfd) or `ImageView::load_svg` (native open dialog, rfd). Each
+    /// app shell routes it to `FileIo::save` (native save dialog, rfd) or
+    /// `FileIo::load` (native open dialog, rfd). Each
     /// button is passed as `(rect, label, hover)`, where the label +
     /// hover pair are the (possibly feedback) texts computed in the
     /// shell's `update` (see `Feedback::label`).

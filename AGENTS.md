@@ -2,7 +2,7 @@
 
 egui/eframe app, split into modules under [gui-example/src/](gui-example/src/):
 `main.rs` (entry point only: window options + `App::new`),
-`app.rs` (the thin `App` shell composing the three domain classes and
+`app.rs` (the thin `App` shell composing the four domain classes and
 routing Save/Load clicks, the active tool and the phantom-hold flag
 between them),
 `window.rs` (the `Window` class: window move/resize bands, band cursor,
@@ -10,11 +10,21 @@ Close/Minimize/Fullscreen, `WIN_*`/`RESIZE_*` consts),
 `buttons.rs` (the `Buttons` class: Save/Load/tool buttons, active tool,
 `button_row` geometry, `round_button`/`text_button`),
 `image_view.rs` (the `ImageView` class: SVG texture render, zoom/pan,
-square add/move/resize/delete, save/load, `image_rect`,
+square add/move/resize/delete, `image_rect`,
 `primary_really_held`),
+`file_io.rs` (the `FileIo` class: Save/Load dialogs, file read/write,
+saved-file format — the save flavor of the SVG build + the
+`<metadata>` JSON schema and its parser — and the Save/Load feedback
+labels),
+`layout.rs` (window layout geometry: the shared button-row/image
+margins, row height, row/image gap and bottom margin — the single
+source of truth for the y 10–38 row and the y 48 image top),
 `feedback.rs` (Save/Load feedback label),
-`model.rs` (`Square`/`Edges`/`Tool`, hit-testing, resize math, domain consts),
-`view.rs` (view/zoom/pan/aspect math), `svg.rs` (SVG build + metadata save/load). Cross-module helpers are `pub(crate)`. Unit tests live
+`model.rs` (`Rectangle`/`Edges`/`Tool`, hit-testing, resize math, domain consts),
+`view.rs` (view/zoom/pan/aspect math), `svg.rs` (the on-screen SVG
+build + the square render-style consts — stroke/fill hover colors, `RX`,
+stroke widths, `PREVIEW_OPACITY`). Cross-module
+helpers are `pub(crate)`. Unit tests live
 in [gui-example/tests/unit/](gui-example/tests/unit/) as `<module>_tests.rs`,
 pulled into the crate as `crate::<module>::tests` by a
 `#[cfg(test)] #[path = "../tests/unit/<module>_tests.rs"] mod tests;`
@@ -22,7 +32,7 @@ declaration at the end of each source file — the crate is binary-only (no
 lib target), so tests must stay in-crate to see `pub(crate)` items (a file
 directly in `tests/` would be auto-detected by cargo as an integration test
 crate that cannot compile against a binary). `model`'s test module is
-`pub(crate)` so the other modules' tests can reuse its `sample_square`
+`pub(crate)` so the other modules' tests can reuse its `sample_rectangle`
 fixture. `tests/unit/*.rs` are not standalone compile targets: deleting or
 renaming a declaration silently orphans the file.
 Full docs: [gui-example/doc/README.md](gui-example/doc/README.md).
@@ -104,7 +114,7 @@ intentional for binary size — keep it.
   `<metadata>` element with the JSON reconstruction data — per rectangle
   `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/`stroke`/
   `stroke-width`, plus `viewBox` and canvas size — so the image can be
-  rebuilt from the file alone (`build_save_svg` + `svg_metadata`; consts `RX`/`STROKE_WIDTH` are the shared source for
+  rebuilt from the file alone (`build_save_svg` + `svg_metadata` in the `file_io` module; consts `RX`/`STROKE_WIDTH` are the shared source for
   the rendered `<rect>`'s radius/outline; tested:
   `saved_svg_metadata_reconstructs_all_rectangles`; the on-screen build
   never carries it).
@@ -113,10 +123,11 @@ intentional for binary size — keep it.
   `Save 10–74, Load 86–150, Add 162–226, Select 238–302, Delete 314–378,
   Minimize 390–418, Fullscreen 430–458, Close 470–498`
   (all y 10–38, 12 px gaps; the gaps shrink to 8 px at the minimum width).
-  `ImageView::load_svg` opens a native open dialog (rfd `pick_file()`,
+  `FileIo::load` opens a native open dialog (rfd `pick_file()`,
   cancel = no-op), reads the file, and parses the `<metadata>` JSON via
-  `parse_saved_svg` (helpers `metadata_text`, `MetaDoc`/`MetaRect` serde
-  structs, `color_from_hex`; deps `serde`/`serde_json`). The loaded image
+  `parse_saved_svg` (all in the `file_io` module: helpers
+  `metadata_text`, `MetaDoc`/`MetaRect` serde structs,
+  `color_from_hex`; deps `serde`/`serde_json`). The loaded image
   **replaces** the current one: the old squares are discarded, ids
   reassigned `1..n` in document order, `next_id = n + 1`, the saved
   `viewBox` is restored (size clamped to `MIN_VIEW`–`MAX_VIEW`, then
@@ -124,7 +135,7 @@ intentional for binary size — keep it.
   aspect on the next frame — see the aspect-invariant bullet below), any
   in-flight drag/hint is dropped, `content_dirty` set. Files without a
   parseable `<metadata>` element are rejected with `Failed` feedback +
-  hover reason (`ImageView::load_feedback`, same pattern as
+  hover reason (`FileIo`'s `load_feedback`, same pattern as its
   `save_feedback`, ~2.5 s). Tests: `load_roundtrip_restores_squares_and_view`,
   `load_rejects_files_without_usable_metadata`,
   `load_empty_metadata_yields_no_squares`,
@@ -196,7 +207,7 @@ intentional for binary size — keep it.
   `add_square_at` — the click's own palette color via
   `next_square_color`);
   `build_screen_svg` draws it as a 50%-opacity (`PREVIEW_OPACITY`) dashed
-  `<rect>` *inside the SVG*, after the squares (on top) — `Square`
+  `<rect>` *inside the SVG*, after the squares (on top) — `Rectangle`
   derives `PartialEq` so the ghost is change-detected (a change sets
   `content_dirty` — one re-raster, the hover-hint idiom), the ghost is
   hidden while the button is *really* held (the commit frame and real

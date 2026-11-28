@@ -3,7 +3,7 @@
 A small Rust GUI demo with [eframe](https://github.com/emilk/egui) 0.29.
 The app is split into small modules: [src/main.rs](../src/main.rs) (entry
 point only: window options + `App::new`), [src/app.rs](../src/app.rs) (the
-thin `App` shell composing the three domain classes and routing Save/Load
+thin `App` shell composing the four domain classes and routing Save/Load
 clicks, the active tool and the phantom-hold flag between them),
 [src/window.rs](../src/window.rs) (the `Window` class: window move/resize
 bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*`
@@ -11,12 +11,24 @@ consts), [src/buttons.rs](../src/buttons.rs) (the `Buttons` class:
 Save/Load/tool buttons, active tool, `button_row` geometry,
 `round_button`/`text_button`),
 [src/image_view.rs](../src/image_view.rs) (the `ImageView` class: SVG
-texture render, zoom/pan, square add/move/resize/delete, save/load,
-`image_rect`, `primary_really_held`),
-[src/feedback.rs](../src/feedback.rs) (the Save/Load feedback label),
+texture render, zoom/pan, square add/move/resize/delete, `image_rect`,
+`primary_really_held`),
+[src/file_io.rs](../src/file_io.rs) (the `FileIo` class: the native
+Save/Load dialogs, `std::fs` read/write, the saved-file format — the save
+flavor of the SVG build plus the `<metadata>` JSON schema and its parser —
+and the Save/Load feedback labels),
+[src/layout.rs](../src/layout.rs) (window layout geometry: the shared
+button-row/image margins, row height, row/image gap and bottom margin —
+the single source of truth for the y 10–38 button row and the y 48
+image top),
+[src/feedback.rs](../src/feedback.rs) (the shared Save/Load
+feedback label type: `Feedback` + the `FEEDBACK_SECS` timeout),
 [src/model.rs](../src/model.rs) (shapes, tools, hit-testing,
 resize math, domain consts), [src/view.rs](../src/view.rs) (view/zoom/pan/aspect math),
-[src/svg.rs](../src/svg.rs) (SVG build + metadata save/load)
+[src/svg.rs](../src/svg.rs) (the on-screen SVG build —
+`build_screen_svg` on top of the shared `build_svg` builder — + the
+square render-style consts: stroke/fill hover colors, `RX`, stroke
+widths, `PREVIEW_OPACITY`)
 (deps: `eframe` 0.29, `egui_extras` 0.29 with the `svg` feature, `rfd` 0.15
 for the native file dialogs, `serde` + `serde_json` for parsing the
 saved-file metadata). Unit tests for each module live in
@@ -171,7 +183,7 @@ shared texture.
   `pub(crate)` items; a file directly in `tests/` would be auto-detected by
   cargo as a separate integration test crate, which is why the `unit/`
   subdirectory matters). `model`'s test module is declared `pub(crate)` so
-  the other modules' tests can reuse its `sample_square` fixture. They
+  the other modules' tests can reuse its `sample_rectangle` fixture. They
   cover the SVG builder (grid-only render,
   grid-free save, one `<rect>` per square, custom viewBox/raster size,
   hover-hint styling (center fill, per-edge highlight lines),
@@ -352,7 +364,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   10 px below them); a click on a button can never fall through to a window
   drag or a resize, because `window_action_at` returns no window action over
   a button and the button's own `click_and_drag` claim handles the click.
-- **Squares (SVG-only):** `struct Square { id, center, size, color }` in
+- **Squares (SVG-only):** `struct Rectangle { id, center, size, color }` in
   SVG units (the canvas is `0..160`; the visible view can extend beyond
   it — zoom/pan — and squares may live anywhere in the visible image);
   `size` is the (width, height) pair — new objects start as equal-sized
@@ -382,7 +394,8 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   on-screen render (`build_screen_svg`); the saved file is built by
   `build_save_svg` (squares only).
 - **Randomness:** a tiny xorshift64* RNG seeded from `SystemTime` (no
-  dependency); `ImageView::add_square_at(center)` picks a random side 16–42 (new
+  dependency; the state and the roll methods live in the `Document`);
+  `Document::add_square_at(center)` picks a random side 16–42 (new
   objects are squares) — the color is the next of the fixed 6-color
   palette (a deterministic cycle) and the **position is the cursor
   position** (Add tool click, converted to SVG units at the current view),
@@ -527,7 +540,7 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
 - **Hover cues (screen aid only):** every frame, the frontmost square
   under the pointer — with its edges, or the grabbed square's id + edges
   while a drag is held (only over the image — the same hit-test limit as
-  the press) — becomes the `InteractionState`'s `hint: Option<SquareHint>` (the square's
+  the press) — becomes the `InteractionState`'s `hint: Option<RectangleHint>` (the square's
   id + the edge(s) the pointer is near, all `false` = its center).
   `build_screen_svg` applies it *inside the SVG*: center → that one
   `<rect>`'s fill → `#2563eb`; edge → one `<line>` per edge the pointer
@@ -581,7 +594,8 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   at the view's own size restores the 2× supersample (one ~1.5 ms pass
   in release, constant 2× raster) — the display never upsamples the
   texture, so the image stays sharp after a zoom-out → zoom-in cycle.
-- **Save:** `ImageView::save_svg` builds the SVG via `build_save_svg` —
+- **Save:** `FileIo::save` (the `file_io` module) builds the SVG via
+  `build_save_svg` —
   squares only, transparent background (the grid and hover hint are
   screen aids and are never saved), **with the reconstruction
   metadata** (a `<metadata>` element right after the `<svg>` tag
@@ -591,19 +605,20 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   all numbers are rounded to at most 2 decimals — the same precision as
   the `{:.2}` `<rect>` attributes, since the `f32 → f64` conversion would
   otherwise leak a 15-digit tail into the JSON),
-  current `view` as `viewBox`, raster = 2 × the on-screen image size
+  current `view` as `viewBox` (read from the `ImageView` via
+  `save_inputs`), raster = 2 × the on-screen image size
   (both dimensions), and writes it
   with
   `std::fs::write`; the destination
   comes from
   `rfd::FileDialog::new().set_title("Save SVG image").set_file_name("squares.svg").save_file()`
   (`None` = user cancelled → nothing happens). Transient feedback lives in
-  the `ImageView`'s `feedback.save: Option<Feedback>` (a struct with time,
+  the `FileIo`'s `save_feedback: Option<Feedback>` (a struct with time,
   detail) and is compared against `InputState::time` — a plain `f64` in
   egui 0.29 (the `Option<f64>` at `data/input.rs:49` is
   `RawInput::time`). The dialog blocks the UI thread while open — standard
   for egui apps.
-- **Load:** `ImageView::load_svg` opens
+- **Load:** `FileIo::load` (the `file_io` module) opens
   `rfd::FileDialog::new().set_title("Load SVG image").set_file_name("squares.svg").pick_file()`
   (`None` = cancelled → no-op), reads the file, and parses it with
   `parse_saved_svg`: `metadata_text` extracts the `<metadata>` element
@@ -620,8 +635,8 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   `0 0 160 160`), size clamped to `MIN_VIEW`–`MAX_VIEW` and then
   `clamp_view`-ed into the placeable region (and re-fitted to the image
   area's aspect on the next frame — see *Aspect invariant*); any
-  in-flight
-  move/resize/hint/pan is dropped and `content_dirty = true` (one
+  in-flight move/resize/hint/pan is dropped and `content_dirty = true` —
+  the result is applied to the `ImageView` via `apply_load` (one
   re-raster). Files without a `<metadata>` element, with an empty one, or
   with invalid JSON are rejected with a human-readable error. Malformed
   files are rejected, never fatal: `metadata_text` only searches for the
@@ -629,9 +644,10 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
   file cannot produce a reversed slice), and `color_from_hex` validates
   the hex digits as ASCII before slicing (a multi-byte “6-digit” value is
   rejected instead of panicking on a char boundary). Transient
-  feedback lives in the `ImageView`'s `feedback.load` (same pattern as
-  `feedback.save`) — the button briefly shows `Loaded`/`Failed` (hover
-  for the full message), then reverts to `Load`. The dialog blocks the
+  feedback lives in the `FileIo`'s `load_feedback: Option<Feedback>`
+  (same pattern as `save_feedback`) — the button briefly shows
+  `Loaded`/`Failed` (hover for the full message), then reverts to
+  `Load`. The dialog blocks the
   UI thread while open — standard for egui apps.
 - **Drawing:** `egui::Image::new(&TextureHandle)` +
   `.fit_to_exact_size(img.size())` + `.uv(view sub-rect)` — egui UV and

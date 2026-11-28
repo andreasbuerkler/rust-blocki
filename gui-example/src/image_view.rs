@@ -2,8 +2,7 @@
 //! squares, the view, the next-Add roll, the RNG), the render state (the
 //! resvg texture and the rebuild bookkeeping), the live pointer
 //! interaction (right-drag pan, wheel zoom, double-click reset, the
-//! Select / Add / Delete left-click handling), and the Save/Load
-//! feedback.
+//! Select / Add / Delete left-click handling).
 //!
 //! The active tool is *not* owned here: the `Buttons` class owns it and
 //! the app shell passes it to the interaction methods each frame. The
@@ -18,12 +17,12 @@
 
 use eframe::egui;
 
-use crate::feedback::Feedback;
+use crate::layout::{BOTTOM_MARGIN, IMAGE_TOP, MARGIN};
 use crate::model::{
     anchor_and_dir, frontmost_hit, resize_square, screen_to_svg, DragState, IMG_SIZE, PALETTE,
-    Square, SquareHint, SQ_SIDE_MAX, SQ_SIDE_MIN, Tool,
+    Rectangle, RectangleHint, SQ_SIDE_MAX, SQ_SIDE_MIN, Tool,
 };
-use crate::svg::{build_save_svg, build_screen_svg, parse_saved_svg};
+use crate::svg::build_screen_svg;
 use crate::view::{
     clamp_view, clampf, fit_view_aspect, needs_refit, RASTER_OVERSAMPLE, reset_view, view_inside,
     view_past_zoom_in_headroom, view_width_limits,
@@ -37,10 +36,15 @@ const ZOOM_SPEED: f32 = 0.001_f32;
 /// The document being edited: the squares, the current view, and the
 /// roll for the next **Add** (its id and pre-rolled side), plus the RNG
 /// state behind the random sides.
-struct Document {
+///
+/// `squares` and `view` are `pub(crate)` because the `FileIo` class (the
+/// file I/O domain) reads them for the save
+/// (`ImageView::save_inputs`) and writes them for the load
+/// (`ImageView::apply_load`).
+pub(crate) struct Document {
     /// Squares drawn inside the SVG (SVG units, image space `0..160`).
     /// Empty at startup — the image starts with just the background.
-    squares: Vec<Square>,
+    pub(crate) squares: Vec<Rectangle>,
     /// Id for the next square to add.
     next_id: u32,
     /// Side (SVG units) the next **Add** click will place: pre-rolled
@@ -58,12 +62,82 @@ struct Document {
     /// and a double-click resets it to the view showing the whole 160×160
     /// canvas at the image's aspect (`reset_view`; exactly `0 0 160 160`
     /// for a square image).
-    view: egui::Rect,
+    pub(crate) view: egui::Rect,
     /// xorshift64* RNG state (no extra dependency): the random side of
     /// the squares added (pre-rolled into `next_square_side`; the
     /// position is the cursor position and the color is the next of a
     /// fixed palette cycle — see `add_square_at`).
     rng: u64,
+}
+
+impl Document {
+    /// An empty document with the RNG seeded: the first Add click's side
+    /// is already rolled (`next_square_side`) so the placement preview
+    /// can show the exact size the click will place before it happens.
+    pub(crate) fn new(seed: u64) -> Self {
+        let mut doc = Self {
+            squares: Vec::new(),
+            next_id: 1,
+            next_square_side: 0.0,
+            view: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(IMG_SIZE, IMG_SIZE)),
+            rng: seed,
+        };
+        doc.next_square_side = doc.roll_square_side();
+        doc
+    }
+
+    /// xorshift64*: next uniform float in `0.0 ..= 1.0`.
+    pub(crate) fn next_float(&mut self) -> f32 {
+        let mut x = self.rng;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng = x;
+        let n = (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as u32;
+        (n as f32) / (u32::MAX as f32)
+    }
+
+    /// The color of the next square to be added: the fixed `PALETTE`
+    /// cycled by id — shared by `add_square_at` and the Add tool's
+    /// placement preview (`update_add`), so the preview shows the exact
+    /// color the click will place.
+    pub(crate) fn next_square_color(&self) -> egui::Color32 {
+        PALETTE[(self.next_id as usize) % PALETTE.len()]
+    }
+
+    /// A fresh random side (`SQ_SIDE_MIN`–`SQ_SIDE_MAX`, SVG units) from
+    /// the document RNG. `Document::new` rolls the first one and
+    /// `add_square_at` rolls the next after placing: the pre-rolled side
+    /// is exactly what the placement preview shows, so the preview and
+    /// the placed square match in size (the same idiom as
+    /// `next_square_color`).
+    pub(crate) fn roll_square_side(&mut self) -> f32 {
+        SQ_SIDE_MIN + (SQ_SIDE_MAX - SQ_SIDE_MIN) * self.next_float()
+    }
+
+    /// Add a new square centered at `center` (SVG units) with the
+    /// pre-rolled side `next_square_side` — the exact size the Add
+    /// tool's placement preview showed (the preview and the placed square
+    /// match) — and the next `PALETTE` color (see
+    /// `next_square_color`); a fresh side is rolled for the next
+    /// placement (see `roll_square_side`). The caller marks the SVG
+    /// content dirty (`ImageView` owns the render bookkeeping) so the
+    /// texture is re-rasterized on the next frame (the square appears as
+    /// a new `<rect>` inside the image — no egui widget is involved).
+    pub(crate) fn add_square_at(&mut self, center: egui::Pos2) {
+        let side = self.next_square_side;
+        self.next_square_side = self.roll_square_side();
+        self.squares.push(Rectangle {
+            id: self.next_id,
+            center,
+            // New squares start as true squares (equal width and height);
+            // an edge/corner drag (Select tool) can stretch them into a
+            // rectangle.
+            size: egui::vec2(side, side),
+            color: self.next_square_color(),
+        });
+        self.next_id += 1;
+    }
 }
 
 // Texture raster strategy. Raster pass cost (resvg, measured 2026-11-21
@@ -137,9 +211,9 @@ struct InteractionState {
     /// square. Passed to [`crate::svg::build_screen_svg`], which changes the hovered square's
     /// fill (center) or the edge(s) the pointer is near (a corner →
     /// both of its edges) *inside the SVG*: nothing
-    /// is drawn with egui, and the saved file (`build_save_svg`) never
-    /// carries a hint.
-    hint: Option<SquareHint>,
+    /// is drawn with egui, and the saved file (the `file_io` module's
+    /// `build_save_svg`) never carries a hint.
+    hint: Option<RectangleHint>,
     /// Placement preview (screen aid): the ghost of the square a click
     /// with the **Add** tool would place — centered on the cursor, side
     /// `next_square_side` (the exact size the click will place —
@@ -153,26 +227,14 @@ struct InteractionState {
     /// Passed to [`crate::svg::build_screen_svg`], which draws it
     /// *inside the SVG* as a 50%-opacity (`PREVIEW_OPACITY`) dashed
     /// `<rect>` after the squares (on top): nothing is drawn with egui,
-    /// and the saved file (`build_save_svg`) never carries a preview.
-    preview: Option<Square>,
-}
-
-/// The feedback of the last Save and Load attempt: each is shown on its
-/// button for a couple of seconds, then the label reverts.
-struct FeedbackState {
-    /// Last save attempt ([`Feedback`]: time, success, detail message).
-    /// Shown on the Save button for a couple of seconds, then the label
-    /// reverts to "Save".
-    save: Option<Feedback>,
-    /// Last load attempt ([`Feedback`]: time, success, detail message).
-    /// Shown on the Load button for a couple of seconds, then the label
-    /// reverts to "Load".
-    load: Option<Feedback>,
+    /// and the saved file (the `file_io` module's `build_save_svg`) never
+    /// carries a preview.
+    preview: Option<Rectangle>,
 }
 
 /// The SVG image: the document being edited (`doc`), its rasterized
-/// texture and rebuild bookkeeping (`render`), the live pointer state
-/// (`interaction`), and the Save/Load feedback labels (`feedback`).
+/// texture and rebuild bookkeeping (`render`), and the live pointer
+/// state (`interaction`).
 ///
 /// The active tool is owned by the `Buttons` class (passed in per
 /// frame); the phantom-hold flag is owned by the `Window` class
@@ -184,23 +246,17 @@ pub struct ImageView {
     render: RenderState,
     /// The live pointer state (pan, drag, hint, preview).
     interaction: InteractionState,
-    /// The last Save/Load feedback labels.
-    feedback: FeedbackState,
 }
 
 impl ImageView {
     /// Construct the image view from a fixed RNG seed: the app shell
     /// seeds from the system time (so "Add" differs between runs); the
-    /// unit tests use a constant.
+    /// unit tests use a constant. The document starts empty with the
+    /// first Add click's side already rolled (`Document::new`), so the
+    /// placement preview can show it before the first click.
     pub fn from_seed(seed: u64) -> Self {
-        let mut image = Self {
-            doc: Document {
-                squares: Vec::new(),
-                next_id: 1,
-                next_square_side: 0.0,
-                view: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(IMG_SIZE, IMG_SIZE)),
-                rng: seed,
-            },
+        Self {
+            doc: Document::new(seed),
             render: RenderState {
                 rendered: egui::Rect::NOTHING,
                 tex_size: egui::vec2(0.0_f32, 0.0_f32),
@@ -215,81 +271,7 @@ impl ImageView {
                 hint: None,
                 preview: None,
             },
-            feedback: FeedbackState {
-                save: None,
-                load: None,
-            },
-        };
-        // Pre-roll the side the first Add click will place: the placement
-        // preview shows exactly that size (`add_square_at` consumes it
-        // and rolls the next):
-        image.doc.next_square_side = image.roll_square_side();
-        image
-    }
-
-    /// The last save attempt (for the shell to compute the Save button's
-    /// label via `Feedback::label`).
-    pub fn save_feedback(&self) -> &Option<Feedback> {
-        &self.feedback.save
-    }
-
-    /// The last load attempt (for the shell to compute the Load button's
-    /// label via `Feedback::label`).
-    pub fn load_feedback(&self) -> &Option<Feedback> {
-        &self.feedback.load
-    }
-
-    /// xorshift64*: next uniform float in `0.0 ..= 1.0`.
-    pub(crate) fn next_float(&mut self) -> f32 {
-        let mut x = self.doc.rng;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.doc.rng = x;
-        let n = (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as u32;
-        (n as f32) / (u32::MAX as f32)
-    }
-
-    /// The color of the next square to be added: the fixed `PALETTE`
-    /// cycled by id — shared by `add_square_at` and the Add tool's
-    /// placement preview (`update_add`), so the preview shows the exact
-    /// color the click will place.
-    pub(crate) fn next_square_color(&self) -> egui::Color32 {
-        PALETTE[(self.doc.next_id as usize) % PALETTE.len()]
-    }
-
-    /// A fresh random side (`SQ_SIDE_MIN`–`SQ_SIDE_MAX`, SVG units) from
-    /// the app RNG. `from_seed` rolls the first one and `add_square_at`
-    /// rolls the next after placing: the pre-rolled side is exactly what
-    /// the placement preview shows, so the preview and the placed square
-    /// match in size (the same idiom as `next_square_color`).
-    pub(crate) fn roll_square_side(&mut self) -> f32 {
-        SQ_SIDE_MIN + (SQ_SIDE_MAX - SQ_SIDE_MIN) * self.next_float()
-    }
-
-    /// Add a new square centered at `center` (SVG units) with the
-    /// pre-rolled side `next_square_side` — the exact size the Add
-    /// tool's placement preview showed (the preview and the placed square
-    /// match) — and the next `PALETTE` color (see
-    /// `next_square_color`); a fresh side is rolled for the next
-    /// placement (see `roll_square_side`). Marks the SVG content dirty
-    /// so the texture is re-rasterized on the next frame (the square
-    /// appears as a new `<rect>` inside the image — no egui widget is
-    /// involved).
-    pub(crate) fn add_square_at(&mut self, center: egui::Pos2) {
-        let side = self.doc.next_square_side;
-        self.doc.next_square_side = self.roll_square_side();
-        self.doc.squares.push(Square {
-            id: self.doc.next_id,
-            center,
-            // New squares start as true squares (equal width and height);
-            // an edge/corner drag (Select tool) can stretch them into a
-            // rectangle.
-            size: egui::vec2(side, side),
-            color: self.next_square_color(),
-        });
-        self.doc.next_id += 1;
-        self.render.content_dirty = true;
+        }
     }
 
     /// Show the dynamically generated SVG image, below the top button row
@@ -357,7 +339,10 @@ impl ImageView {
         // source of truth.
         let aspect = self.fit_view(img);
 
-        ui.add_space(48.0_f32);
+        // Skip the button row's space: the image starts `IMAGE_TOP` (y 48)
+        // below the top of the panel — the row (y 10–38) plus the 10 px
+        // gap (the same geometry `image_rect` places the rect at).
+        ui.add_space(IMAGE_TOP);
         // The texture covers exactly the current view and is always
         // rasterized at 2× the image size (both dimensions) (a 2×
         // supersample, one ~1.5 ms pass in release) — the same in every
@@ -709,7 +694,7 @@ impl ImageView {
         // edges) — the shared hit test (see `frontmost_hit`), which only
         // hits inside the image rect.
         if frame.primary_pressed && let Some(pos) = frame.pos
-            && let Some(SquareHint { id, edges }) = frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect)
+            && let Some(RectangleHint { id, edges }) = frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect)
             && let Some(sq) = self.doc.squares.iter().find(|s| s.id == id)
         {
             if edges.is_edge() {
@@ -770,7 +755,8 @@ impl ImageView {
     /// [`crate::svg::build_screen_svg`] draws it as a 50%-opacity
     /// (`PREVIEW_OPACITY`) dashed `<rect>` *inside the SVG*, after the
     /// squares (on top): nothing is drawn with egui, and the saved file
-    /// (`build_save_svg`) never carries a preview. A preview change sets
+    /// (the `file_io` module's `build_save_svg`) never carries a preview.
+    /// A preview change sets
     /// `content_dirty` → one re-raster (the hover-hint idiom).
     ///
     /// Driven from the raw primary-pointer state, exactly like the
@@ -800,7 +786,8 @@ impl ImageView {
             // Cursor screen point → SVG units at the current view (the
             // same mapping `update_square_drag` uses for its hit test).
             let center = screen_to_svg(self.doc.view, img_rect, pos);
-            self.add_square_at(center);
+            self.doc.add_square_at(center);
+            self.render.content_dirty = true;
         }
         // Is the primary button *really* held? A real hold hides the
         // ghost (on the press frame the click commits — the ghost would
@@ -826,11 +813,11 @@ impl ImageView {
         let preview = if held {
             None
         } else {
-            frame.pos.filter(|p| img_rect.contains(*p)).map(|p| Square {
+            frame.pos.filter(|p| img_rect.contains(*p)).map(|p| Rectangle {
                 id: 0, // a ghost, not a real square — the id is unused
                 center: screen_to_svg(self.doc.view, img_rect, p),
                 size: egui::vec2(self.doc.next_square_side, self.doc.next_square_side),
-                color: self.next_square_color(),
+                color: self.doc.next_square_color(),
             })
         };
         if preview != self.interaction.preview {
@@ -869,7 +856,7 @@ impl ImageView {
             self.interaction.hint = hit;
             self.render.content_dirty = true;
         }
-        if frame.primary_pressed && let Some(SquareHint { id, .. }) = hit {
+        if frame.primary_pressed && let Some(RectangleHint { id, .. }) = hit {
             self.doc.squares.retain(|s| s.id != id);
             self.interaction.hint = None;
             self.render.content_dirty = true;
@@ -904,107 +891,30 @@ impl ImageView {
         }
     }
 
-    /// Save the current image (all squares on a transparent background,
-    /// current `viewBox`) as an SVG file.
-    ///
-    /// The destination is picked in a native save dialog (rfd); the file is
-    /// the same dynamically generated SVG the app renders, minus the
-    /// on-screen grid (the grid is a screen aid only), with the `viewBox`
-    /// and raster size swapped to the current view, so it shows exactly what
-    /// is on screen (zoom/pan included). It also carries a `<metadata>`
-    /// element with a JSON document — position, size and style of every
-    /// rectangle plus the viewBox — enough to reconstruct the image.
-    /// The outcome is reported briefly on the Save button
-    /// (`save_feedback`).
-    pub fn save_svg(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
-
-        // The raster size is the displayed image's raster size
-        // (`tex_size` — always 2× the image rect, set by `show_svg`), so
-        // the saved file uses exactly the same convention as the screen.
-        let pixel_size = self.render.tex_size;
-        // No grid and no hover hint in the saved file — both are screen
-        // aids — but with the reconstruction metadata:
-        // the position/size/style of every rectangle, as JSON in a
-        // `<metadata>` element (see [`crate::svg::svg_metadata`]).
-        let svg = build_save_svg(&self.doc.squares, self.doc.view, pixel_size);
-
-        // Native "Save as" dialog (blocks until the user picks a path or
-        // cancels; `None` = cancelled → nothing to do).
-        let path = match rfd::FileDialog::new()
-            .set_title("Save SVG image")
-            .set_file_name("squares.svg")
-            .save_file()
-        {
-            Some(path) => path,
-            None => return,
-        };
-
-        match std::fs::write(&path, svg) {
-            Ok(()) => self.feedback.save =
-                Some(Feedback::success(now, format!("Saved to {}", path.display()))),
-            Err(err) => {
-                self.feedback.save = Some(Feedback::failure(now, format!("Save failed: {err}")))
-            }
-        }
+    /// The save inputs for the `FileIo` class (`FileIo::save`): the
+    /// document — the squares and the current view — plus the raster
+    /// size (`tex_size`, always 2× the image rect, set by `show_svg`),
+    /// so the saved file uses exactly the same raster convention as the
+    /// screen.
+    pub(crate) fn save_inputs(&self) -> (&Document, egui::Vec2) {
+        (&self.doc, self.render.tex_size)
     }
 
-    /// Load a saved SVG image and make it the current session image.
-    ///
-    /// The source is picked in a native open dialog (rfd); the file's
-    /// `<metadata>` element (the JSON document written by `save_svg`,
-    /// see [`crate::svg::svg_metadata`]) is parsed and the current image is
-    /// **replaced** by it: the current squares are discarded, every
-    /// rectangle comes back with its position, size and color, the saved
-    /// `viewBox` is restored (clamped into the zoom/placement limits), and
-    /// the texture is rebuilt on the next frame (`content_dirty`). Files
-    /// without a parseable metadata element are rejected. The outcome is
-    /// reported briefly on the Load button (`load_feedback`).
-    pub fn load_svg(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
-
-        // Native "Open" dialog (blocks until the user picks a file or
-        // cancels; `None` = cancelled → nothing to do).
-        let path = match rfd::FileDialog::new()
-            .set_title("Load SVG image")
-            .set_file_name("squares.svg")
-            .pick_file()
-        {
-            Some(path) => path,
-            None => return,
-        };
-
-        match std::fs::read_to_string(&path)
-            .map_err(|err| format!("cannot read file: {err}"))
-            .and_then(|svg| {
-                parse_saved_svg(&svg)
-                    .map_err(|err| format!("no usable metadata in {}: {err}", path.display()))
-            }) {
-            Ok((squares, view)) => {
-                // Replace the current image wholesale (the old squares are
-                // discarded) and restore the saved view; the texture is
-                // rebuilt on the next frame.
-                self.doc.squares = squares;
-                self.doc.view = view;
-                self.doc.next_id = self.doc.squares.len() as u32 + 1;
-                // Drop any in-flight interaction (the ids changed) and the
-                // stale hover hint — including a right-drag pan that was
-                // started before the load.
-                self.interaction.drag_state = None;
-                self.interaction.panning = false;
-                self.interaction.hint = None;
-                self.render.content_dirty = true;
-                self.feedback.load = Some(Feedback::success(
-                    now,
-                    format!(
-                        "Loaded {} rectangle(s) from {}",
-                        self.doc.squares.len(),
-                        path.display()
-                    ),
-                ));
-            }
-            Err(err) => self.feedback.load = Some(Feedback::failure(now, err)),
-        }
+    /// Apply a loaded image (for the `FileIo` class, `FileIo::load`):
+    /// replace the current squares with `squares` (ids already reassigned
+    /// `1..n` in document order by the parser) and restore the saved
+    /// `view`; drop any in-flight interaction — an in-flight drag and a
+    /// right-drag pan started before the load — and the stale hover hint
+    /// (the ids changed); mark the content dirty so the texture is
+    /// rebuilt on the next frame.
+    pub(crate) fn apply_load(&mut self, squares: Vec<Rectangle>, view: egui::Rect) {
+        self.doc.squares = squares;
+        self.doc.view = view;
+        self.doc.next_id = self.doc.squares.len() as u32 + 1;
+        self.interaction.drag_state = None;
+        self.interaction.panning = false;
+        self.interaction.hint = None;
+        self.render.content_dirty = true;
     }
 }
 
@@ -1076,18 +986,20 @@ pub(crate) fn primary_really_held(
 }
 
 /// On-screen rect (px) of the SVG image for a window of the given size:
-/// 10 px margin on the left and right, below the 48 px button row, and
-/// 8 px above the bottom border — `(10, 48)` to `(width − 10, height − 8)`,
-/// with each dimension floored at 10 px. The image is therefore
-/// *rectangular* — it follows the window's shape (no more square). At
-/// the default 508×464 window it is 488×408 (bottom edge y 456, all four
-/// corners inside the rounded window).
+/// `MARGIN` (10 px) on the left and right, below the button row
+/// (`IMAGE_TOP` = y 48), and `BOTTOM_MARGIN` (8 px) above the bottom
+/// border — `(10, 48)` to `(width − 10, height − 8)`, with each
+/// dimension floored at 10 px. The image is therefore *rectangular* —
+/// it follows the window's shape (no more square). At the default
+/// 508×464 window it is 488×408 (bottom edge y 456, all four corners
+/// inside the rounded window).
 pub(crate) fn image_rect(width: f32, height: f32) -> egui::Rect {
-    let w = (width - 20.0_f32).max(10.0_f32);
-    let h = (height - 56.0_f32).max(10.0_f32);
+    const MIN_SIZE: f32 = 10.0_f32;
+    let w = (width - 2.0_f32 * MARGIN).max(MIN_SIZE);
+    let h = (height - IMAGE_TOP - BOTTOM_MARGIN).max(MIN_SIZE);
     egui::Rect::from_min_max(
-        egui::pos2(10.0_f32, 48.0_f32),
-        egui::pos2(10.0_f32 + w, 48.0_f32 + h),
+        egui::pos2(MARGIN, IMAGE_TOP),
+        egui::pos2(MARGIN + w, IMAGE_TOP + h),
     )
 }
 

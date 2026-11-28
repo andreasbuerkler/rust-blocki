@@ -37,10 +37,10 @@ pub(crate) const WORLD_MAX: f32 = IMG_SIZE / 2.0 + MAX_VIEW / 2.0; // 400
 /// both of its edges — see [`hit_edges`]).
 ///
 /// `PartialEq` is derived so the Add tool's placement preview (a ghost
-/// `Square` in `App::preview`) can be change-detected against the stored
-/// one — the same idiom as `SquareHint`.
+/// `Rectangle` in `App::preview`) can be change-detected against the stored
+/// one — the same idiom as `RectangleHint`.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Square {
+pub(crate) struct Rectangle {
     /// Stable id (identifies the square while it is being dragged).
     pub(crate) id: u32,
     /// Center in SVG units (image space — the canvas is `0..160`, but a
@@ -53,7 +53,7 @@ pub(crate) struct Square {
     pub(crate) color: egui::Color32,
 }
 
-impl Square {
+impl Rectangle {
     /// The square's rect in SVG units.
     pub(crate) fn rect(&self) -> egui::Rect {
         egui::Rect::from_center_size(self.center, self.size)
@@ -108,10 +108,10 @@ impl Edges {
 /// The hover highlight of one square: which square (`id`) and which of
 /// its edges the pointer is near (all `false` = its center) — or the drag
 /// is grabbing. A screen aid restyled *inside the SVG* (see
-/// `build_screen_svg`): never drawn with egui, never saved
-/// (`build_save_svg` takes no hint).
+/// `build_screen_svg`): never drawn with egui, never saved (the
+/// `file_io` module's `build_save_svg` takes no hint).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct SquareHint {
+pub(crate) struct RectangleHint {
     /// The highlighted square's id.
     pub(crate) id: u32,
     /// The highlighted part of the square: the edges the pointer is near
@@ -172,10 +172,10 @@ pub(crate) enum DragState {
 impl DragState {
     /// The hover highlight (`App::hint`) a drag represents: a move
     /// highlights the center (no edges), a resize the grabbed edges.
-    pub(crate) fn hint(self) -> SquareHint {
+    pub(crate) fn hint(self) -> RectangleHint {
         match self {
-            DragState::Move { id } => SquareHint { id, edges: Edges::NONE },
-            DragState::Resize { id, edges, .. } => SquareHint { id, edges },
+            DragState::Move { id } => RectangleHint { id, edges: Edges::NONE },
+            DragState::Resize { id, edges, .. } => RectangleHint { id, edges },
         }
     }
 }
@@ -190,42 +190,14 @@ pub(crate) const MIN_SIDE: f32 = 4.0_f32;
 /// that axis, so even a small square keeps a usable center.
 pub(crate) const EDGE_BAND_PX: f32 = 6.0_f32;
 
-/// Square outline (stroke), default: a subtle dark line.
-pub(crate) const STROKE_DEFAULT: (u8, u8, u8) = (71, 85, 105); // #475569
-
-/// Square outline when the outline band is hovered / being resized:
-/// clearly darker (and thicker), so a left press there reads as "resize".
-pub(crate) const STROKE_EDGE_HOVER: (u8, u8, u8) = (15, 23, 42); // #0f172a
-
-/// Square fill when the center is hovered / being moved: a strong
-/// highlight, so a left press there reads as "move".
-pub(crate) const FILL_CENTER_HOVER: (u8, u8, u8) = (37, 99, 235); // #2563eb
-
-/// Corner radius of every `<rect>` (SVG units) — shared by the rendered
-/// rect and the saved-file metadata (one source of truth).
-pub(crate) const RX: f32 = 3.0_f32;
-
-/// Default outline width of a square (SVG units).
-pub(crate) const STROKE_WIDTH: f32 = 0.8_f32;
-
-/// Outline width when a square's outline band is hovered / being resized
-/// (SVG units): clearly wider than the default, so a left press there
-/// reads as "resize" (the restyle in `build_svg`).
-pub(crate) const STROKE_EDGE_HOVER_WIDTH: f32 = 1.6_f32;
-
 /// Side of a new square (SVG units): a random draw from this range when
-/// a square is placed (`App::add_square_at`) — new objects start as
-/// true squares.
+/// a square is placed (`Document::add_square_at`) — new objects start
+/// as true squares.
 pub(crate) const SQ_SIDE_MIN: f32 = 16.0_f32;
 
 pub(crate) const SQ_SIDE_MAX: f32 = 42.0_f32;
 
-/// Opacity of the Add tool's placement preview (a screen aid restyled
-/// *inside the SVG* — see `build_screen_svg`): a 50% ghost — never
-/// drawn with egui, never saved (`build_save_svg` takes no preview).
-pub(crate) const PREVIEW_OPACITY: f32 = 0.5_f32;
-
-/// The palette of new squares (cycled by id, see `App::add_square_at`):
+/// The palette of new squares (cycled by id, see `Document::add_square_at`):
 /// fixed colors — egui 0.29's `Color32` has no HSV constructor.
 /// `PALETTE[0]` is also the fallback fill when a saved SVG's rectangle
 /// color is missing or unparseable (see `parse_saved_svg`).
@@ -242,7 +214,7 @@ pub(crate) const PALETTE: [egui::Color32; 6] = [
 /// into `img_rect`. (Built from min/max — `from_center_size` with a
 /// top-left point as the "center" would shift the rect up-left by half
 /// the square.)
-pub(crate) fn sq_screen_rect(view: egui::Rect, sq: &Square, img_rect: egui::Rect) -> egui::Rect {
+pub(crate) fn sq_screen_rect(view: egui::Rect, sq: &Rectangle, img_rect: egui::Rect) -> egui::Rect {
     let scale = img_rect.width() / view.width(); // points per SVG unit
     let r = sq.rect();
     let min = img_rect.left_top()
@@ -304,10 +276,10 @@ pub(crate) fn hit_edges(rect: egui::Rect, pos: egui::Pos2, band: egui::Vec2) -> 
 /// square a pointer over the image means.
 pub(crate) fn frontmost_hit(
     view: egui::Rect,
-    squares: &[Square],
+    squares: &[Rectangle],
     pos: egui::Pos2,
     img_rect: egui::Rect,
-) -> Option<SquareHint> {
+) -> Option<RectangleHint> {
     // Only positions inside the image rect can hit a square — a square
     // bigger than the current view projects past it (see the doc above).
     if !img_rect.contains(pos) {
@@ -319,7 +291,7 @@ pub(crate) fn frontmost_hit(
             EDGE_BAND_PX.min(sq_rect.width() * 0.25_f32),
             EDGE_BAND_PX.min(sq_rect.height() * 0.25_f32),
         );
-        hit_edges(sq_rect, pos, band).map(|edges| SquareHint { id: sq.id, edges })
+        hit_edges(sq_rect, pos, band).map(|edges| RectangleHint { id: sq.id, edges })
     })
 }
 
@@ -330,7 +302,7 @@ pub(crate) fn frontmost_hit(
 /// side (dir +1); same top/bottom — so the grabbed edge follows the
 /// pointer while the opposite edge stays put. (For a single-edge grab only
 /// the grabbed axis matters; the other axis is left untouched.)
-pub(crate) fn anchor_and_dir(sq: &Square, grab: egui::Pos2) -> (egui::Pos2, egui::Vec2) {
+pub(crate) fn anchor_and_dir(sq: &Rectangle, grab: egui::Pos2) -> (egui::Pos2, egui::Vec2) {
     let r = sq.rect();
     let (ax, dx) = if grab.x < sq.center.x {
         (r.max.x, -1.0_f32)
@@ -357,7 +329,7 @@ pub(crate) fn anchor_and_dir(sq: &Square, grab: egui::Pos2) -> (egui::Pos2, egui
 /// stretched into a rectangle (and back). (`Edges::NONE` never resizes;
 /// keep the function total.)
 pub(crate) fn resize_square(
-    sq: &mut Square,
+    sq: &mut Rectangle,
     anchor: egui::Pos2,
     dir: egui::Vec2,
     edges: Edges,
@@ -393,7 +365,7 @@ pub(crate) fn resize_square(
 }
 
 // `pub(crate)` so the other modules' tests (e.g. `svg`) can reuse
-// the `sample_square` fixture defined in the test file.
+// the `sample_rectangle` fixture defined in the test file.
 #[cfg(test)]
 #[path = "../tests/unit/model_tests.rs"]
 pub(crate) mod tests;

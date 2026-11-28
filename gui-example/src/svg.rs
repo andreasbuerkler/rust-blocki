@@ -1,11 +1,41 @@
 use eframe::egui;
 
-use crate::model::{
-    FILL_CENTER_HOVER, IMG_SIZE, MAX_VIEW, MIN_VIEW, PALETTE, PREVIEW_OPACITY, RX,
-    STROKE_DEFAULT, STROKE_EDGE_HOVER, STROKE_EDGE_HOVER_WIDTH, STROKE_WIDTH,
-    Edges, Square, SquareHint,
-};
-use crate::view::clamp_view;
+use crate::file_io::svg_metadata;
+use crate::model::{Edges, Rectangle, RectangleHint};
+
+/// The render style of every square: the `<rect>` attributes both the
+/// on-screen build (`build_screen_svg`) and the saved-file metadata
+/// (the `file_io` module's `svg_metadata`) are formatted from these —
+/// one source of truth.
+
+/// Rectangle outline (stroke), default: a subtle dark line.
+pub(crate) const STROKE_DEFAULT: (u8, u8, u8) = (71, 85, 105); // #475569
+
+/// Rectangle outline when the outline band is hovered / being resized:
+/// clearly darker (and thicker), so a left press there reads as "resize".
+pub(crate) const STROKE_EDGE_HOVER: (u8, u8, u8) = (15, 23, 42); // #0f172a
+
+/// Rectangle fill when the center is hovered / being moved: a strong
+/// highlight, so a left press there reads as "move".
+pub(crate) const FILL_CENTER_HOVER: (u8, u8, u8) = (37, 99, 235); // #2563eb
+
+/// Corner radius of every `<rect>` (SVG units) — shared by the rendered
+/// rect and the saved-file metadata (one source of truth).
+pub(crate) const RX: f32 = 3.0_f32;
+
+/// Default outline width of a square (SVG units).
+pub(crate) const STROKE_WIDTH: f32 = 0.8_f32;
+
+/// Outline width when a square's outline band is hovered / being resized
+/// (SVG units): clearly wider than the default, so a left press there
+/// reads as "resize" (the restyle in `build_svg`).
+pub(crate) const STROKE_EDGE_HOVER_WIDTH: f32 = 1.6_f32;
+
+/// Opacity of the Add tool's placement preview (a screen aid restyled
+/// *inside the SVG* — see `build_screen_svg`): a 50% ghost — never
+/// drawn with egui, never saved (the `file_io` module's `build_save_svg`
+/// takes no preview).
+pub(crate) const PREVIEW_OPACITY: f32 = 0.5_f32;
 
 /// `#rrggbb` from a `Color32` (`r()`/`g()`/`b()` are methods in egui 0.29).
 pub(crate) fn hex_color(c: egui::Color32) -> String {
@@ -39,68 +69,6 @@ pub(crate) fn grid_line_d(view: egui::Rect, step: f32) -> String {
     d
 }
 
-/// Compact JSON document describing the saved image well enough to
-/// reconstruct it (see [`build_save_svg`]): every rectangle's id, shape,
-/// position, size, corner radius and colors, plus the `viewBox` and the
-/// canvas size.
-///
-/// The document is serialized from [`MetaDoc`] and [`MetaRect`] — the
-/// same structs the loader deserializes (see [`parse_saved_svg`]) — so
-/// the saved format has a single source. It contains no XML-special
-/// characters (`<`, `>`, `&`), so it can be embedded as plain text in
-/// the SVG's `<metadata>` element.
-///
-/// Every number is rounded to at most 2 decimals ([`round2`]) — the same
-/// precision the `{:.2}` `<rect>` attributes use. Without it, the
-/// `f32 → f64` conversion leaks a 15-digit tail into the JSON (e.g.
-/// `12.831699371337891`).
-///
-/// Test: `saved_svg_metadata_numbers_use_at_most_two_decimals`.
-pub(crate) fn svg_metadata(squares: &[Square], view: egui::Rect) -> String {
-    let doc = MetaDoc {
-        format: "squares-svg".into(),
-        version: 1,
-        generator: "gui-example".into(),
-        view_box: Some([
-            round2(view.min.x as f64),
-            round2(view.min.y as f64),
-            round2(view.width() as f64),
-            round2(view.height() as f64),
-        ]),
-        canvas: Some(MetaCanvas {
-            width: round2(IMG_SIZE as f64),
-            height: round2(IMG_SIZE as f64),
-        }),
-        rectangles: squares
-            .iter()
-            .map(|sq| {
-                let r = sq.rect();
-                MetaRect {
-                    id: Some(sq.id),
-                    shape: Some("rect".into()),
-                    x: round2(r.min.x as f64),
-                    y: round2(r.min.y as f64),
-                    width: round2(r.width() as f64),
-                    height: round2(r.height() as f64),
-                    rx: Some(round2(RX as f64)),
-                    fill: Some(hex_color(sq.color)),
-                    stroke: Some(hex_rgb(STROKE_DEFAULT)),
-                    stroke_width: Some(round2(STROKE_WIDTH as f64)),
-                }
-            })
-            .collect(),
-    };
-    // Only strings and numbers — serialization cannot fail.
-    serde_json::to_string(&doc).expect("metadata is plain strings and numbers")
-}
-
-/// Round to 2 decimals: the saved file's number precision (the `<rect>`
-/// attributes are formatted with `{:.2}`; the metadata JSON matches it —
-/// see [`svg_metadata`]).
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
-
 /// Build the on-screen SVG: the grid background (a screen aid) plus one
 /// `<rect>` per square, with the current `view` as `viewBox` and
 /// `pixel_size` as the raster size (see [`build_svg`]). `hint` restyles
@@ -109,46 +77,33 @@ fn round2(v: f64) -> f64 {
 /// path) is drawn as a 50%-opacity dashed `<rect>` after the squares
 /// (on top). No metadata — the on-screen build never carries it.
 pub(crate) fn build_screen_svg(
-    squares: &[Square],
+    squares: &[Rectangle],
     view: egui::Rect,
     pixel_size: egui::Vec2,
-    hint: Option<SquareHint>,
-    preview: Option<Square>,
+    hint: Option<RectangleHint>,
+    preview: Option<Rectangle>,
 ) -> String {
     build_svg(squares, view, pixel_size, BuildOptions::screen(hint, preview))
-}
-
-/// Build the saved-file SVG: the squares on a transparent background — no
-/// grid — plus the `<metadata>` element carrying the JSON reconstruction
-/// data (see [`svg_metadata`]), so the image can be rebuilt from the file
-/// alone. The hover hint and the placement preview are screen aids and
-/// are never saved.
-pub(crate) fn build_save_svg(
-    squares: &[Square],
-    view: egui::Rect,
-    pixel_size: egui::Vec2,
-) -> String {
-    build_svg(squares, view, pixel_size, BuildOptions::save())
 }
 
 /// What to include in an SVG build (see [`build_svg`]): named options
 /// instead of a positional run of booleans and `Option`s — the two build
 /// flavors (on-screen vs. saved file) each set a small, self-describing
 /// subset via the [`BuildOptions::screen`] / [`BuildOptions::save`] constructors.
-struct BuildOptions {
+pub(crate) struct BuildOptions {
     /// Graph-paper grid background (a screen aid — on-screen builds only).
     with_grid: bool,
     /// The `<metadata>` reconstruction element (saved files only).
     with_metadata: bool,
     /// The hover highlight: hovered square + edges (a screen aid — on-screen builds only).
-    hint: Option<SquareHint>,
+    hint: Option<RectangleHint>,
     /// The Add tool's placement ghost (a screen aid — on-screen builds only).
-    preview: Option<Square>,
+    preview: Option<Rectangle>,
 }
 
 impl BuildOptions {
     /// The on-screen flavor: grid + hover hint + placement ghost, never metadata.
-    fn screen(hint: Option<SquareHint>, preview: Option<Square>) -> Self {
+    fn screen(hint: Option<RectangleHint>, preview: Option<Rectangle>) -> Self {
         Self {
             with_grid: true,
             with_metadata: false,
@@ -158,7 +113,7 @@ impl BuildOptions {
     }
 
     /// The saved-file flavor: no grid, no screen aids, with metadata.
-    fn save() -> Self {
+    pub(crate) fn save() -> Self {
         Self {
             with_grid: false,
             with_metadata: true,
@@ -168,18 +123,18 @@ impl BuildOptions {
     }
 }
 
-/// The single SVG builder behind [`build_screen_svg`] and
-/// [`build_save_svg`]: the optional grid background plus one `<rect>`
-/// per square, with a custom `viewBox` (the region to rasterize) and
-/// raster size.
+/// The single SVG builder behind [`build_screen_svg`] and the
+/// `file_io` module's `build_save_svg`: the optional grid background
+/// plus one `<rect>` per square, with a custom `viewBox` (the region to
+/// rasterize) and raster size.
 ///
 /// The grid (when `with_grid`) spans the full `view` (see [`grid_line_d`]),
 /// so it stays visible while the view pans; it has no base fill, so the
 /// panel shows through. The saved file is built with `with_grid = false`
 /// — just the squares on a transparent background — and with
 /// `with_metadata = true`: a `<metadata>` element carrying the JSON
-/// reconstruction data (see [`svg_metadata`]). The on-screen build never
-/// carries the metadata.
+/// reconstruction data (see the `file_io` module's `svg_metadata`). The
+/// on-screen build never carries the metadata.
 ///
 /// Every square carries a subtle outline (`STROKE_DEFAULT`); `hint`
 /// (the hovered square + edges, a screen aid — never passed by the save
@@ -228,8 +183,8 @@ fn edge_hint_lines(r: egui::Rect, edges: Edges) -> String {
 
 /// The squares are plain SVG elements — the app draws nothing itself; the
 /// only pixels come from this string being rasterized by resvg.
-fn build_svg(
-    squares: &[Square],
+pub(crate) fn build_svg(
+    squares: &[Rectangle],
     view: egui::Rect,
     pixel_size: egui::Vec2,
     opts: BuildOptions,
@@ -273,7 +228,7 @@ fn build_svg(
     for sq in squares {
         let r = sq.rect();
         let hint = hint.filter(|h| h.id == sq.id);
-        let center_hint = matches!(hint, Some(SquareHint { edges: Edges::NONE, .. }));
+        let center_hint = matches!(hint, Some(RectangleHint { edges: Edges::NONE, .. }));
         let fill = if center_hint {
             hex_rgb(FILL_CENTER_HOVER)
         } else {
@@ -292,7 +247,7 @@ fn build_svg(
             hex_rgb(STROKE_DEFAULT),
             STROKE_WIDTH
         ));
-        if let Some(SquareHint { edges, .. }) = hint {
+        if let Some(RectangleHint { edges, .. }) = hint {
             svg.push_str(&edge_hint_lines(r, edges));
         }
     }
@@ -318,154 +273,6 @@ fn build_svg(
     }
     svg.push_str("</svg>");
     svg
-}
-
-/// Parse a `#rgb` or `#rrggbb` hex color (as stored in the saved-file
-/// metadata) into a `Color32`.
-pub(crate) fn color_from_hex(s: &str) -> Option<egui::Color32> {
-    let hex = s.trim().strip_prefix('#')?;
-    let hex = match hex.len() {
-        3 => hex.chars().flat_map(|c| [c, c]).collect(),
-        6 => hex.to_owned(),
-        _ => return None,
-    };
-    // `hex.len()` above counts *bytes*, so a multi-byte 6-byte input
-    // (e.g. `#你123`) would slip through and the byte slices below would
-    // split a character — a panic. Requiring every byte to be an ASCII
-    // hex digit first makes the slices safe (and the parses infallible).
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(egui::Color32::from_rgb(
-        u8::from_str_radix(&hex[0..2], 16).ok()?,
-        u8::from_str_radix(&hex[2..4], 16).ok()?,
-        u8::from_str_radix(&hex[4..6], 16).ok()?,
-    ))
-}
-
-/// The saved-file metadata document (see [`svg_metadata`]): the single
-/// source for the schema — both the writer and the loader
-/// ([`parse_saved_svg`]) serialize/deserialize these structs, so the
-/// saved format cannot drift between the two.
-///
-/// The loader only *reads* `viewBox` and each rectangle's `x`/`y`/
-/// `width`/`height`/`fill`; the rest (`format`, `version`, `generator`,
-/// `canvas`, `id`, `shape`, `rx`, `stroke`, `stroke-width`) is written
-/// for completeness so the saved file stays a self-describing standalone
-/// SVG, but is deserialized and never used by the app. All of it is
-/// tolerated when missing (`#[serde(default)]`), so hand-written or
-/// older files still load.
-#[derive(serde::Deserialize, serde::Serialize)]
-pub(crate) struct MetaDoc {
-    #[serde(default)]
-    format: String,
-    #[serde(default)]
-    version: u32,
-    #[serde(default)]
-    generator: String,
-    #[serde(rename = "viewBox", default)]
-    view_box: Option<[f64; 4]>,
-    #[serde(default)]
-    canvas: Option<MetaCanvas>,
-    #[serde(default)]
-    rectangles: Vec<MetaRect>,
-}
-
-/// The canvas size recorded in the metadata: informational — the loader
-/// ignores it (the view comes from `viewBox`).
-#[derive(serde::Deserialize, serde::Serialize)]
-pub(crate) struct MetaCanvas {
-    width: f64,
-    height: f64,
-}
-
-/// One rectangle entry of the saved-file metadata. `x`, `y`, `width`,
-/// `height` are required (an entry without geometry is malformed and is
-/// rejected by serde); `fill` is optional (a missing or unparseable
-/// color falls back to a default); the rest are written for
-/// completeness and may be missing in hand-written files.
-#[derive(serde::Deserialize, serde::Serialize)]
-pub(crate) struct MetaRect {
-    #[serde(default)]
-    id: Option<u32>,
-    #[serde(default)]
-    shape: Option<String>,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    #[serde(default)]
-    rx: Option<f64>,
-    #[serde(default)]
-    fill: Option<String>,
-    #[serde(default)]
-    stroke: Option<String>,
-    #[serde(rename = "stroke-width", default)]
-    stroke_width: Option<f64>,
-}
-
-/// The content of the `<metadata>` element of `svg`, or `None` when the
-/// element is missing or empty.
-pub(crate) fn metadata_text(svg: &str) -> Option<&str> {
-    let start = svg.find("<metadata>")? + "<metadata>".len();
-    // Search for the close tag *after* the open one: a stray
-    // `</metadata>` earlier in the file would otherwise give
-    // `end < start` and panic on the slice below.
-    let end = svg[start..].find("</metadata>").map(|i| i + start)?;
-    let content = &svg[start..end];
-    (!content.trim().is_empty()).then_some(content)
-}
-
-/// Parse the reconstruction metadata of a saved SVG file (see
-/// [`svg_metadata`]) into the image it describes: the squares (ids
-/// reassigned `1..n`, in document order) and the saved view (the
-/// `viewBox`, size clamped to `MIN_VIEW`–`MAX_VIEW`, then
-/// [`clamp_view`]-ed into the placeable region).
-///
-/// Fails with a human-readable message when the file has no `<metadata>`
-/// element or its JSON is not the expected document — the Load button
-/// reports that on itself (`Failed` + hover message).
-pub(crate) fn parse_saved_svg(svg: &str) -> Result<(Vec<Square>, egui::Rect), String> {
-    let json = metadata_text(svg).ok_or_else(|| {
-        "no <metadata> element — is this a file saved by the Squares app?".to_owned()
-    })?;
-    let doc: MetaDoc =
-        serde_json::from_str(json).map_err(|err| format!("invalid metadata JSON: {err}"))?;
-    let mut squares = Vec::new();
-    for (i, rect) in doc.rectangles.iter().enumerate() {
-        let w = rect.width as f32;
-        let h = rect.height as f32;
-        if w <= 0.0_f32 || h <= 0.0_f32 {
-            continue; // skip malformed entries
-        }
-        let color = rect
-            .fill
-            .as_deref()
-            .and_then(color_from_hex)
-            .unwrap_or(PALETTE[0]); // first palette color, like a new square
-        squares.push(Square {
-            id: (i + 1) as u32,
-            center: egui::pos2(rect.x as f32 + w / 2.0_f32, rect.y as f32 + h / 2.0_f32),
-            size: egui::vec2(w, h),
-            color,
-        });
-    }
-    let mut view = doc
-        .view_box
-        .map(|[x, y, w, h]| {
-            egui::Rect::from_min_size(egui::pos2(x as f32, y as f32), egui::vec2(w as f32, h as f32))
-        })
-        .unwrap_or(egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            egui::vec2(IMG_SIZE, IMG_SIZE),
-        ));
-    let size = egui::vec2(
-        view.width().clamp(MIN_VIEW, MAX_VIEW),
-        view.height().clamp(MIN_VIEW, MAX_VIEW),
-    );
-    view = egui::Rect::from_min_size(view.min, size);
-    view = clamp_view(view);
-    Ok((squares, view))
 }
 
 #[cfg(test)]

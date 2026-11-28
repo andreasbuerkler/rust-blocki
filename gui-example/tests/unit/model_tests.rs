@@ -8,8 +8,8 @@
 
 use super::*;
 
-pub(crate) fn sample_square(id: u32) -> Square {
-    Square {
+pub(crate) fn sample_rectangle(id: u32) -> Rectangle {
+    Rectangle {
         id,
         center: egui::pos2(80.0, 80.0),
         size: egui::vec2(20.0, 20.0),
@@ -106,31 +106,31 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
     let img = egui::Rect::from_min_max(egui::pos2(10.0, 48.0), egui::pos2(418.0, 456.0));
     // sq1 (center 80,80, 20×20) → screen (188.5,226.5)–(239.5,277.5),
     // outline band 6 px (51·0.25 > 6):
-    let sq1 = sample_square(1);
+    let sq1 = sample_rectangle(1);
     assert_eq!(
         frontmost_hit(view, &[sq1], egui::pos2(214.0, 252.0), img),
-        Some(SquareHint {
+        Some(RectangleHint {
             id: 1,
             edges: Edges::NONE
         })
     );
     assert_eq!(
         frontmost_hit(view, &[sq1], egui::pos2(192.0, 252.0), img),
-        Some(SquareHint {
+        Some(RectangleHint {
             id: 1,
             edges: Edges { left: true, ..Edges::NONE }
         })
     );
     assert_eq!(
         frontmost_hit(view, &[sq1], egui::pos2(214.0, 230.0), img),
-        Some(SquareHint {
+        Some(RectangleHint {
             id: 1,
             edges: Edges { top: true, ..Edges::NONE }
         })
     );
     assert_eq!(
         frontmost_hit(view, &[sq1], egui::pos2(192.0, 230.0), img),
-        Some(SquareHint {
+        Some(RectangleHint {
             id: 1,
             edges: Edges { left: true, top: true, ..Edges::NONE }
         })
@@ -144,7 +144,7 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
     // (122.2,160.2): the band is capped at ¼ of its on-screen size
     // (5.1 px, not 6), so (107.0,150.0) is still the center — without
     // the cap it would be the left outline band:
-    let small = Square {
+    let small = Rectangle {
         id: 2,
         center: egui::pos2(40.0, 40.0),
         size: egui::vec2(8.0, 8.0),
@@ -152,14 +152,14 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
     };
     assert_eq!(
         frontmost_hit(view, &[small], egui::pos2(107.0, 150.0), img),
-        Some(SquareHint {
+        Some(RectangleHint {
             id: 2,
             edges: Edges::NONE
         })
     );
     assert_eq!(
         frontmost_hit(view, &[small], egui::pos2(104.0, 150.0), img),
-        Some(SquareHint {
+        Some(RectangleHint {
             id: 2,
             edges: Edges { left: true, ..Edges::NONE }
         })
@@ -168,7 +168,7 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
     // (last in document order) one wins wherever both cover the
     // pointer, and it is the only one hit where they do not — sq3
     // (center 90,90, 20×20) → screen (214,252)–(265,303):
-    let sq3 = Square {
+    let sq3 = Rectangle {
         id: 3,
         center: egui::pos2(90.0, 90.0),
         size: egui::vec2(20.0, 20.0),
@@ -179,7 +179,7 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
     // own edges):
     assert_eq!(
         frontmost_hit(view, &both, egui::pos2(230.0, 260.0), img),
-        Some(SquareHint {
+        Some(RectangleHint {
             id: 3,
             edges: Edges::NONE
         })
@@ -187,7 +187,7 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
     // (260,260) is only over sq3, near its right edge:
     assert_eq!(
         frontmost_hit(view, &both, egui::pos2(260.0, 260.0), img),
-        Some(SquareHint {
+        Some(RectangleHint {
             id: 3,
             edges: Edges { right: true, ..Edges::NONE }
         })
@@ -195,7 +195,7 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
     // (200,250) is only over sq1 (sq3 does not cover it):
     assert_eq!(
         frontmost_hit(view, &both, egui::pos2(200.0, 250.0), img),
-        Some(SquareHint {
+        Some(RectangleHint {
             id: 1,
             edges: Edges::NONE
         })
@@ -213,7 +213,7 @@ fn frontmost_hit_ignores_positions_outside_the_image_rect() {
     let view =
         egui::Rect::from_min_size(egui::pos2(0.0_f32, 0.0_f32), egui::vec2(20.0_f32, 20.0_f32));
     let img = egui::Rect::from_min_max(egui::pos2(10.0, 48.0), egui::pos2(50.0, 88.0));
-    let big = Square {
+    let big = Rectangle {
         id: 1,
         center: egui::pos2(0.0, 0.0),
         size: egui::vec2(20.0, 20.0),
@@ -229,7 +229,7 @@ fn frontmost_hit_ignores_positions_outside_the_image_rect() {
     // (15, 50): inside the image rect and the square → hits:
     assert_eq!(
         frontmost_hit(view, &[big], egui::pos2(15.0, 50.0), img),
-        Some(SquareHint {
+        Some(RectangleHint {
             id: 1,
             edges: Edges::NONE
         })
@@ -279,7 +279,7 @@ fn screen_to_svg_maps_the_image_into_the_view() {
         egui::vec2(100.0_f32, 50.0_f32),
     );
     let img = egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(410.0, 210.0));
-    let sq = sample_square(1); // center (80,80)
+    let sq = sample_rectangle(1); // center (80,80)
     assert!(near(
         screen_to_svg(view, img, sq_screen_rect(view, &sq, img).center()),
         egui::pos2(80.0, 80.0)
@@ -288,7 +288,7 @@ fn screen_to_svg_maps_the_image_into_the_view() {
 
 #[test]
 fn anchor_and_dir_pick() {
-    let sq = sample_square(1); // center (80,80), 20×20 → x 70..90, y 70..90
+    let sq = sample_rectangle(1); // center (80,80), 20×20 → x 70..90, y 70..90
     // grab on the left edge → the right side stays fixed (dir −1);
     // the grab point is on the center line vertically → the bottom
     // side (min_y, dir +1):
@@ -311,7 +311,7 @@ fn anchor_and_dir_pick() {
 
 #[test]
 fn resize_square_edge_and_corner() {
-    let mut sq = sample_square(1); // center (80,80), 20×20 → x 70..90, y 70..90
+    let mut sq = sample_rectangle(1); // center (80,80), 20×20 → x 70..90, y 70..90
     // left edge (the right side x=90 stays fixed, dir −1), grow to x=50:
     // the width becomes 40, the height stays 20:
     resize_square(
@@ -339,7 +339,7 @@ fn resize_square_edge_and_corner() {
     // top edge of a fresh square (the bottom side y=90 stays fixed,
     // dir −1), grow upward to y=40: the height becomes 50, the width
     // stays 20 — an edge drag resizes one axis only:
-    let mut sq = sample_square(2);
+    let mut sq = sample_rectangle(2);
     resize_square(
         &mut sq,
         egui::pos2(70.0, 90.0),
@@ -353,7 +353,7 @@ fn resize_square_edge_and_corner() {
     // a corner grab resizes both axes independently (a square becomes
     // a rectangle): anchor at the bottom-right corner (90,90),
     // dir (−1,−1), grab to (60,50):
-    let mut sq = sample_square(3);
+    let mut sq = sample_rectangle(3);
     resize_square(
         &mut sq,
         egui::pos2(90.0, 90.0),
@@ -366,7 +366,7 @@ fn resize_square_edge_and_corner() {
     assert_eq!(sq.size, egui::vec2(30.0, 40.0));
     // the view edge limits the growth (view = the 160×160 canvas
     // here; bottom edge y=110, dir +1):
-    let mut sq = Square {
+    let mut sq = Rectangle {
         id: 4,
         center: egui::pos2(80.0, 100.0),
         size: egui::vec2(20.0, 20.0),
@@ -384,7 +384,7 @@ fn resize_square_edge_and_corner() {
     assert_eq!(sq.size, egui::vec2(20.0, 50.0));
     // extending away from the canvas is limited by the anchor itself
     // (left edge x=80, anchor at x=100, dir −1):
-    let mut sq = Square {
+    let mut sq = Rectangle {
         id: 5,
         center: egui::pos2(90.0, 80.0),
         size: egui::vec2(20.0, 20.0),
@@ -401,11 +401,11 @@ fn resize_square_edge_and_corner() {
     assert_eq!(sq.center, egui::pos2(60.0, 80.0));
     assert_eq!(sq.size, egui::vec2(80.0, 20.0));
     // zoomed-out view (640×640): the limit follows the view, not the
-    // 160×160 canvas. Square at (300,300), 20×20 → x 290..310;
+    // 160×160 canvas. Rectangle at (300,300), 20×20 → x 290..310;
     // right-edge grab → anchor at the left side (290), dir +1, grab
     // to x = 500 → width 210 (the old canvas limit would have been
     // 160 − 290 < 0 and broken this):
-    let mut sq = Square {
+    let mut sq = Rectangle {
         id: 6,
         center: egui::pos2(300.0, 300.0),
         size: egui::vec2(20.0, 20.0),
@@ -446,7 +446,7 @@ fn resize_keeps_min_side_when_the_view_edge_is_closer() {
     // code let both sides shrink to 3, below MIN_SIDE. A side must
     // never end up under the minimum — the square keeps its
     // MIN_SIDE×MIN_SIDE size, anchored at the opposite corner (14, 74).
-    let mut sq = Square {
+    let mut sq = Rectangle {
         id: 1,
         center: egui::pos2(12.0, 72.0),
         size: egui::vec2(4.0, 4.0),
