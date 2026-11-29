@@ -403,7 +403,8 @@ a button.
   on-screen render (`build_screen_svg`); the saved file is built by
   `build_save_svg` (squares and lines).
 - **Randomness:** a tiny xorshift64* RNG seeded from `SystemTime` (no
-  dependency; the state and the roll methods live in the `Document`);
+  dependency; the state and the roll methods live in `AddState`, the
+  Add-roll part of the `document` module);
   `Document::add_square_at(center)` picks a random side 16–42 (new
   objects are squares) — the color is the next of the fixed 6-color
   palette (a deterministic cycle) and the **position is the cursor

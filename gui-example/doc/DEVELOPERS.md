@@ -35,11 +35,13 @@ split into small modules:
 | [src/main.rs](../src/main.rs) | entry point only: window options + `App::new` |
 | [src/app.rs](../src/app.rs) | the thin `App` shell composing the four domain classes and routing Save/Load clicks, the active tool and the phantom-hold flag between them |
 | [src/window.rs](../src/window.rs) | the `Window` class: window move/resize bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*` consts |
-| [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, `button_rows` two-row geometry, `round_button` + the shape-drawn `*_icon` fns |
-| [src/image_view.rs](../src/image_view.rs) | the `ImageView` class: SVG texture render, zoom/pan, square add/move/resize/delete, `image_rect`, `primary_really_held` |
+| [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, `button_rows` two-row geometry, `round_button` (the `*_icon` draws live in `icons`) |
+| [src/document.rs](../src/document.rs) | the `Document` class: the squares, the lines between them, the view, and the **Add** roll machinery (`AddState`: the next square/line ids, the pre-rolled placement side, the xorshift64* RNG) |
+| [src/image_view.rs](../src/image_view.rs) | the `ImageView` class (over the `Document`): SVG texture render, zoom/pan, square add/move/resize/delete, `image_rect`, `primary_really_held` |
 | [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the `<metadata>` JSON schema and its parser) and the Save/Load feedback status |
 | [src/layout.rs](../src/layout.rs) | window layout geometry: the shared button-rows/image margins, row height, row gaps and bottom margin — the single source of truth for the y 10–38 / y 48–76 button rows and the y 86 image top |
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
+| [src/icons.rs](../src/icons.rs) | the nine button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments |
 | [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
 | [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts |
@@ -100,15 +102,21 @@ position/size/style + every line's endpoints) and its parsing (round-trip
 load, orphan/self/duplicate lines dropped on load, rejection of files
 without or with invalid metadata, malformed rectangle entries skipped
 with ids kept contiguous 1..n, out-of-range saved-view clamping,
-hex-color parsing); the Add tool's pre-rolled placement side (the placed
-square is exactly the size the preview showed; a fresh side is rolled for
-the next placement) and its "really held" ghost gate (`primary_really_held`:
-a real hold hides the ghost on the commit frame, the phantom hold left by
-the WM's eaten release after a native move/resize does not, and the phantom
-ends on a recovered down state or a fresh press over the image); the
-interaction math (edge hit-test, per-axis anchor, per-axis anchored resize)
-plus the view-inside check and the view clamp that keeps pan/zoom inside the
-placeable region (`[-240, 400]²`); the image-area and view-aspect math
+hex-color parsing); the document's Add roll (the pre-rolled placement side
+— the placed square is exactly the size the preview showed, a fresh side is
+rolled for the next placement — and the line bookkeeping: `add_line` dedupes
+the unordered pair and rejects self-loops, `remove_line` removes exactly one
+line by id, `remove_lines_for_rect` drops exactly the attached lines,
+`square_center` resolves ids to centers); the Add tool's "really held" ghost
+gate (`primary_really_held`: a real hold hides the ghost on the commit frame,
+the phantom hold left by the WM's eaten release after a native move/resize
+does not, and the phantom ends on a recovered down state or a fresh press
+over the image); the interaction math (edge hit-test, per-axis anchor,
+per-axis anchored resize) plus the view-inside check, the `needs_rebuild`
+raster gate (fires when the view leaves the rendered region, zooms in past
+the 2× headroom, the raster size changes by more than 0.5 px, or the content
+is dirty — and stays quiet on idle frames), and the view clamp that keeps
+pan/zoom inside the placeable region (`[-240, 400]²`); the image-area and view-aspect math
 (`image_rect` fits the window with its margins, `clampf` survives crossing
 zoom bounds, `view_width_limits` keeps both dimensions inside 20–640,
 `fit_view_aspect` keeps the zoom level and the center across window resizes

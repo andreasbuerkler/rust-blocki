@@ -136,24 +136,6 @@ classDiagram
         +is_full_screen(ctx: Context) bool
         +toggle_full_screen(ctx: Context) void
     }
-    class Document {
-        -squares: Vec~Rectangle~
-        -lines: Vec~Line~
-        -next_id: u32
-        -next_line_id: u32
-        -next_square_side: f32
-        -view: Rect
-        -rng: u64
-        +new(seed: u64) Self
-        +next_float() f32
-        +next_square_color() Color32
-        +roll_square_side() f32
-        +add_square_at(center: Pos2) void
-        +add_line(from: u32, to: u32) bool
-        +remove_line(id: u32) bool
-        +remove_lines_for_rect(id: u32) void
-        +square_center(id: u32) Option~egui::Pos2~
-    }
     class RenderState {
         -rendered: Rect
         -tex_size: Vec2
@@ -185,6 +167,9 @@ classDiagram
         +update_pan(ui: Ui, img_rect: Rect) void
         +clear_non_select_state() void
         +update_square_drag(ui: Ui, img_rect: Rect, tool: Tool) void
+        +apply_drag_frame(frame: &PointerFrame, img_rect: Rect) void
+        +start_grab(frame: &PointerFrame, img_rect: Rect) void
+        +update_square_hint(frame: &PointerFrame, img_rect: Rect) void
         +update_add(ui: Ui, img_rect: Rect, tool: Tool, release_lost: &mut bool) void
         +clear_line_hint() void
         +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
@@ -204,6 +189,28 @@ classDiagram
         -delta: Vec2
         +snapshot(ui: Ui) Self
     }
+    class AddState {
+        -next_id: u32
+        -next_line_id: u32
+        -next_square_side: f32
+        -rng: u64
+        +new(seed: u64) Self
+        +next_float() f32
+        +next_square_color() Color32
+        +roll_square_side() f32
+    }
+    class Document {
+        -squares: Vec~Rectangle~
+        -lines: Vec~Line~
+        -view: Rect
+        -add: AddState
+        +new(seed: u64) Self
+        +add_square_at(center: Pos2) void
+        +add_line(from: u32, to: u32) bool
+        +remove_line(id: u32) bool
+        +remove_lines_for_rect(id: u32) void
+        +square_center(id: u32) Option~egui::Pos2~
+    }
     ScreenAids --> RectangleHint
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
@@ -221,13 +228,14 @@ classDiagram
     MetaDoc --> MetaCanvas
     MetaDoc --> MetaRect
     MetaDoc --> MetaLine
-    Document --> Rectangle
-    Document --> Line
     InteractionState --> DragState
     InteractionState --> RectangleHint
     InteractionState --> Rectangle
     ImageView --> Document
     ImageView --> RenderState
     ImageView --> InteractionState
+    Document --> Rectangle
+    Document --> Line
+    Document --> AddState
 
 ```

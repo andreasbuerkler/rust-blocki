@@ -116,6 +116,40 @@ pub(crate) fn view_past_zoom_in_headroom(view: egui::Rect, rendered: egui::Rect)
         || rendered.height() > RASTER_OVERSAMPLE * view.height()
 }
 
+/// `true` when the rasterized texture must be rebuilt for `view` — the
+/// pure geometry half of the rebuild decision the egui-side wrapper
+/// (`ImageView::reraster_if_needed`) makes each frame:
+///
+/// - the view *left* the rendered region (a zoom-out, or a pan past its
+///   edge) — `view_inside`;
+/// - the view zoomed *in* past the raster's `RASTER_OVERSAMPLE`×
+///   headroom (displaying the region's raster cropped to the view would
+///   upsample it — the zoom-out → zoom-in blur) —
+///   `view_past_zoom_in_headroom`;
+/// - the raster size changed by more than `0.5` px in either axis (a
+///   window resize; the tolerance keeps sub-pixel noise from
+///   re-rastering every frame);
+/// - the SVG content changed (a square added/moved/resized, the hover
+///   hint changed — the caller's `content_dirty`).
+///
+/// The wrapper adds one disjunct this predicate cannot see:
+/// `svg_texture.is_none()` — the first frame and the retry after a failed
+/// raster (the failed texture was dropped) — which depends on the
+/// texture's existence, not on the geometry.
+pub(crate) fn needs_rebuild(
+    rendered: egui::Rect,
+    view: egui::Rect,
+    tex_size: egui::Vec2,
+    raster: egui::Vec2,
+    content_dirty: bool,
+) -> bool {
+    !view_inside(view, rendered)
+        || view_past_zoom_in_headroom(view, rendered)
+        || (tex_size.x - raster.x).abs() > 0.5_f32
+        || (tex_size.y - raster.y).abs() > 0.5_f32
+        || content_dirty
+}
+
 /// Clamp a view (top-left `min` + size) so it lies entirely inside the
 /// placeable region `[WORLD_MIN, WORLD_MAX]²` (the `MAX_VIEW`×`MAX_VIEW`
 /// square centered on the `IMG_SIZE`×`IMG_SIZE` canvas — the region where

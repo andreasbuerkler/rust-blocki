@@ -9,18 +9,18 @@
 //! and the pure two-row geometry (`ButtonRects`, `button_rows`,
 //! `round_button`).
 //!
-//! Every button is a shape-drawn icon (`round_button` + one of the
-//! `*_icon` draw functions) — never a text label: Save a down arrow
-//! into a tray, Load an up arrow out of a tray, Add a rectangle outline,
-//! Select a
-//! cursor arrow, Delete a trash can, Line two dots joined by a segment
-//! (row 1 in `window.rs`: Minimize a short horizontal line, Fullscreen
-//! a screen outline, Close an ×).
+//! Every button is a shape-drawn icon (`round_button` + one of the icon
+//! fns in `icons.rs`) — never a text label: Save a down arrow into a
+//! tray, Load an up arrow out of a tray, Add a rectangle outline, Select
+//! a cursor arrow, Delete a trash can, Line two dots joined by a segment
+//! (row 1: Minimize a short horizontal line, Fullscreen a screen outline,
+//! Close an ×).
 
 use std::borrow::Cow;
 
 use eframe::egui;
 
+use crate::icons::{add_icon, delete_icon, line_icon, load_icon, save_icon, select_icon};
 use crate::layout::{MARGIN, ROW_1_BOTTOM, ROW_2_BOTTOM, ROW_2_TOP, ROW_HEIGHT, ROW_TOP};
 use crate::model::Tool;
 
@@ -183,97 +183,6 @@ pub(crate) fn round_button(
     ui.painter().rect_filled(rect, egui::Rounding::same(PILL_RADIUS), bg); // fully round
     draw(ui.painter(), rect.center(), fg);
     response
-}
-
-// The row-2 icon draws — a simple shape picture of each function
-// (never a text glyph: the same shape-drawn idiom as the Minimize,
-// Fullscreen and Close icons in `window.rs`, and shapes stay
-// geometrically centered regardless of font metrics). Each matches
-// `round_button`'s draw arguments `(painter, center, foreground)`, so
-// it can be passed to `round_button` as-is.
-
-/// Save: a down arrow into a tray — "write the image out to a file".
-fn save_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
-    let stroke = egui::Stroke::new(1.8_f32, fg);
-    // Shaft and arrowhead (pointing down), then the tray below.
-    p.line_segment([c + egui::vec2(0.0, -6.5), c + egui::vec2(0.0, 2.5)], stroke);
-    p.line_segment([c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, 2.5)], stroke);
-    p.line_segment([c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, 2.5)], stroke);
-    p.line_segment([c + egui::vec2(-6.0, 5.5), c + egui::vec2(6.0, 5.5)], stroke);
-}
-
-/// Load: an up arrow out of a tray — "read an image in from a file"
-/// (the mirror of [`save_icon`]).
-fn load_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
-    let stroke = egui::Stroke::new(1.8_f32, fg);
-    // Shaft and arrowhead (pointing up), then the tray below.
-    p.line_segment([c + egui::vec2(0.0, 2.5), c + egui::vec2(0.0, -5.5)], stroke);
-    p.line_segment([c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, -5.5)], stroke);
-    p.line_segment([c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, -5.5)], stroke);
-    p.line_segment([c + egui::vec2(-6.0, 5.5), c + egui::vec2(6.0, 5.5)], stroke);
-}
-
-/// Add: a rectangle outline — "place a new square" (the object the
-/// tool adds).
-fn add_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
-    let stroke = egui::Stroke::new(1.5_f32, fg);
-    p.rect_stroke(
-        egui::Rect::from_center_size(c, egui::vec2(13.0_f32, 9.0_f32)),
-        0.0,
-        stroke,
-    );
-}
-
-/// Select: the outline of a classic cursor arrow — the pointer a mouse
-/// click uses. The polygon is not convex, so it is drawn as line
-/// segments (not a filled shape).
-fn select_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
-    let stroke = egui::Stroke::new(1.5_f32, fg);
-    let points: [egui::Pos2; 7] = [
-        c + egui::vec2(-6.0, -7.0), // tip
-        c + egui::vec2(-6.0, 7.0),  // left side, down
-        c + egui::vec2(-2.0, 2.5),  // notch in
-        c + egui::vec2(0.0, 7.5),   // tail, lower left
-        c + egui::vec2(2.0, 6.5),   // tail, lower right
-        c + egui::vec2(0.0, 2.0),   // notch back
-        c + egui::vec2(4.5, 2.0),   // right wing
-    ];
-    for w in points.windows(2) {
-        p.line_segment([w[0], w[1]], stroke);
-    }
-    p.line_segment([points[6], points[0]], stroke); // close the outline
-}
-
-/// Delete: a trash can — lid, handle, body and two ribs.
-fn delete_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
-    let stroke = egui::Stroke::new(1.5_f32, fg);
-    // Lid.
-    p.line_segment([c + egui::vec2(-6.5, -4.5), c + egui::vec2(6.5, -4.5)], stroke);
-    // Handle.
-    p.rect_stroke(
-        egui::Rect::from_min_max(c + egui::vec2(-2.0, -7.0), c + egui::vec2(2.0, -4.5)),
-        egui::Rounding::same(1.0_f32),
-        stroke,
-    );
-    // Body.
-    p.rect_stroke(
-        egui::Rect::from_min_max(c + egui::vec2(-4.5, -2.5), c + egui::vec2(4.5, 6.5)),
-        egui::Rounding::same(1.0_f32),
-        stroke,
-    );
-    // Ribs.
-    p.line_segment([c + egui::vec2(-1.5, -0.5), c + egui::vec2(-1.5, 4.5)], stroke);
-    p.line_segment([c + egui::vec2(1.5, -0.5), c + egui::vec2(1.5, 4.5)], stroke);
-}
-
-/// Line: two dots (the connected centers) joined by a segment.
-fn line_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
-    let stroke = egui::Stroke::new(1.5_f32, fg);
-    let left = c + egui::vec2(-6.0, 0.0);
-    let right = c + egui::vec2(6.0, 0.0);
-    p.line_segment([left, right], stroke);
-    p.circle_filled(left, 2.5_f32, fg);
-    p.circle_filled(right, 2.5_f32, fg);
 }
 
 /// Draw the fresh Save/Load outcome (`Saved`/`Loaded`/`Failed`) as plain

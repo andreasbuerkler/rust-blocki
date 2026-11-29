@@ -413,22 +413,36 @@ pub(crate) fn metadata_text(svg: &str) -> Option<&str> {
 /// Fails with a human-readable message when the file has no `<metadata>`
 /// element or its JSON is not the expected document — the Load button
 /// reports that on itself (`Failed` + hover message).
+///
+/// The three phases are their own functions: `parse_rectangles` (the
+/// squares + the saved-id → new-id remap), `remap_lines` (the lines'
+/// invariants) and `clamp_saved_view` (the `viewBox` clamps).
 pub(crate) fn parse_saved_svg(svg: &str) -> Result<(Vec<Rectangle>, Vec<Line>, egui::Rect), String> {
     let json = metadata_text(svg).ok_or_else(|| {
         "no <metadata> element — is this a file saved by the Squares app?".to_owned()
     })?;
     let doc: MetaDoc =
         serde_json::from_str(json).map_err(|err| format!("invalid metadata JSON: {err}"))?;
+    let (squares, remap) = parse_rectangles(&doc.rectangles);
+    let lines = remap_lines(&doc.lines, &remap);
+    let view = clamp_saved_view(doc.view_box);
+    Ok((squares, lines, view))
+}
+
+/// The squares of the saved file, in document order: the well-formed
+/// entries (width and height > 0), with ids reassigned contiguously
+/// `1..n` — the count of kept squares, not the list index, drives the
+/// id, so a skipped malformed entry cannot open a gap that collides
+/// with the caller's `next_id = n + 1` — and the saved-id → new-id
+/// remap the lines' endpoint ids (written against the saved ids) are
+/// remapped through (the first entry with a saved id wins when ids are
+/// duplicated).
+fn parse_rectangles(rectangles: &[MetaRect]) -> (Vec<Rectangle>, HashMap<u32, u32>) {
     let mut squares = Vec::new();
-    // Saved-id → new-id: the new ids are reassigned contiguously (1..n)
-    // in document order over the *kept* entries — the count of kept
-    // squares, not the list index, drives the id, so a skipped
-    // malformed entry cannot open a gap that collides with the
-    // caller's `next_id = n + 1` — and the lines' endpoint ids (written
-    // against the saved ids) are remapped through this — the first
-    // entry with a saved id wins when ids are duplicated.
+    // Saved-id → new-id (see the doc comment): the first entry with a
+    // saved id wins when ids are duplicated.
     let mut remap = HashMap::new();
-    for rect in doc.rectangles.iter() {
+    for rect in rectangles {
         let w = rect.width as f32;
         let h = rect.height as f32;
         if w <= 0.0_f32 || h <= 0.0_f32 {
@@ -450,12 +464,16 @@ pub(crate) fn parse_saved_svg(svg: &str) -> Result<(Vec<Rectangle>, Vec<Line>, e
             color,
         });
     }
-    // The lines between the rectangles: remap the saved endpoint ids to
-    // the new ones (a `0` endpoint or a missing one drops the line),
-    // drop self-loops, keep each unordered pair once (the app's
-    // invariant — see `Line::same_pair`), and assign ids `1..n`.
+    (squares, remap)
+}
+
+/// The lines between the parsed rectangles: the saved endpoint ids
+/// remapped to the new ones (a `0` endpoint or a missing one drops the
+/// line), self-loops dropped, each unordered pair kept once (the app's
+/// invariant — see `Line::same_pair`), and ids assigned `1..n`.
+fn remap_lines(meta: &[MetaLine], remap: &HashMap<u32, u32>) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
-    for line in doc.lines {
+    for line in meta {
         let from = remap.get(&line.from).copied();
         let to = remap.get(&line.to).copied();
         let (from, to) = match (from, to) {
@@ -472,8 +490,15 @@ pub(crate) fn parse_saved_svg(svg: &str) -> Result<(Vec<Rectangle>, Vec<Line>, e
             to,
         });
     }
-    let mut view = doc
-        .view_box
+    lines
+}
+
+/// The saved view: the `viewBox` (a missing one is the fresh
+/// `IMG_SIZE` × `IMG_SIZE` view at the origin), its size clamped to
+/// `MIN_VIEW`–`MAX_VIEW`, then [`clamp_view`]-ed into the placeable
+/// region.
+fn clamp_saved_view(view_box: Option<[f64; 4]>) -> egui::Rect {
+    let mut view = view_box
         .map(|[x, y, w, h]| {
             egui::Rect::from_min_size(egui::pos2(x as f32, y as f32), egui::vec2(w as f32, h as f32))
         })
@@ -486,8 +511,7 @@ pub(crate) fn parse_saved_svg(svg: &str) -> Result<(Vec<Rectangle>, Vec<Line>, e
         view.height().clamp(MIN_VIEW, MAX_VIEW),
     );
     view = egui::Rect::from_min_size(view.min, size);
-    view = clamp_view(view);
-    Ok((squares, lines, view))
+    clamp_view(view)
 }
 
 #[cfg(test)]

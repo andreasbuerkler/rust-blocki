@@ -1,9 +1,9 @@
-//! The SVG image domain: the `ImageView` class — the document (the
-//! squares, the lines between them, the view, the next-Add roll, the
-//! RNG), the render state (the resvg texture and the rebuild
-//! bookkeeping), the live pointer interaction (right-drag pan, wheel
-//! zoom, double-click reset, the Select / Add / Delete / Line
-//! left-click handling).
+//! The SVG image domain: the `ImageView` class — the render state (the
+//! resvg texture and the rebuild bookkeeping), the live pointer
+//! interaction (right-drag pan, wheel zoom, double-click reset, the
+//! Select / Add / Delete / Line left-click handling) — over the document
+//! from the [`crate::document`] module (the squares, the lines between
+//! them, the view, the Add roll).
 //!
 //! The active tool is *not* owned here: the `Buttons` class owns it and
 //! the app shell passes it to the interaction methods each frame. The
@@ -18,179 +18,22 @@
 
 use eframe::egui;
 
+use crate::document::Document;
 use crate::layout::{BOTTOM_MARGIN, IMAGE_TOP, MARGIN};
 use crate::model::{
     anchor_and_dir, frontmost_hit, point_segment_distance, resize_square, screen_to_svg,
-    svg_to_screen, DragState, IMG_SIZE, Line, LINE_HIT_PX, PALETTE, Rectangle, RectangleHint,
-    SQ_SIDE_MAX, SQ_SIDE_MIN, Tool,
+    svg_to_screen, DragState, Line, LINE_HIT_PX, Rectangle, RectangleHint, Tool,
 };
 use crate::svg::{build_screen_svg, ScreenAids};
 use crate::view::{
-    clamp_view, clampf, fit_view_aspect, needs_refit, RASTER_OVERSAMPLE, reset_view, view_inside,
-    view_past_zoom_in_headroom, view_width_limits,
+    clamp_view, clampf, fit_view_aspect, needs_rebuild, needs_refit, RASTER_OVERSAMPLE, reset_view,
+    view_width_limits,
 };
 use crate::window::resize_dir_at;
 
 /// Wheel-zoom speed (per scroll pixel): the view is scaled by
 /// `(-ZOOM_SPEED * scroll.y).exp()` (the zoom block in `show_svg`).
 const ZOOM_SPEED: f32 = 0.001_f32;
-
-/// The document being edited: the squares, the lines between them, the
-/// current view, and the roll for the next **Add** (its id and
-/// pre-rolled side), plus the RNG state behind the random sides.
-///
-/// `squares`, `lines` and `view` are `pub(crate)` because the `FileIo`
-/// class (the file I/O domain) reads them for the save
-/// (`ImageView::save_inputs`) and writes them for the load
-/// (`ImageView::apply_load`).
-pub(crate) struct Document {
-    /// Squares drawn inside the SVG (SVG units, image space `0..160`).
-    /// Empty at startup — the image starts with just the background.
-    pub(crate) squares: Vec<Rectangle>,
-    /// Lines between the squares (each a [`Line`] whose endpoints are
-    /// the **ids** of the two rectangles it connects — resolved to their
-    /// centers at render time, so moving a rectangle later moves its
-    /// lines). Empty at startup.
-    pub(crate) lines: Vec<Line>,
-    /// Id for the next square to add.
-    next_id: u32,
-    /// Id for the next line to add.
-    next_line_id: u32,
-    /// Side (SVG units) the next **Add** click will place: pre-rolled
-    /// from the `SQ_SIDE_MIN`–`SQ_SIDE_MAX` range (see
-    /// `roll_square_side`) so the placement preview shows the exact size
-    /// the click will place; `add_square_at` consumes it and rolls a
-    /// fresh one (the same idiom as `next_square_color`).
-    next_square_side: f32,
-    /// Current visible viewBox of the SVG: top-left `min` + size, in SVG
-    /// units. The view always keeps the image area's aspect ratio
-    /// (uniform scale, no distortion — see `fit_view_aspect`); a window
-    /// resize keeps the zoom level (SVG units per pixel) constant — the
-    /// view scales with the image size instead.
-    /// Right-dragging over the image pans it, the scroll wheel zooms it,
-    /// and a double-click resets it to the view showing the whole 160×160
-    /// canvas at the image's aspect (`reset_view`; exactly `0 0 160 160`
-    /// for a square image).
-    pub(crate) view: egui::Rect,
-    /// xorshift64* RNG state (no extra dependency): the random side of
-    /// the squares added (pre-rolled into `next_square_side`; the
-    /// position is the cursor position and the color is the next of a
-    /// fixed palette cycle — see `add_square_at`).
-    rng: u64,
-}
-
-impl Document {
-    /// An empty document with the RNG seeded: the first Add click's side
-    /// is already rolled (`next_square_side`) so the placement preview
-    /// can show the exact size the click will place before it happens.
-    pub(crate) fn new(seed: u64) -> Self {
-        let mut doc = Self {
-            squares: Vec::new(),
-            lines: Vec::new(),
-            next_id: 1,
-            next_line_id: 1,
-            next_square_side: 0.0,
-            view: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(IMG_SIZE, IMG_SIZE)),
-            rng: seed,
-        };
-        doc.next_square_side = doc.roll_square_side();
-        doc
-    }
-
-    /// xorshift64*: next uniform float in `0.0 ..= 1.0`.
-    pub(crate) fn next_float(&mut self) -> f32 {
-        let mut x = self.rng;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.rng = x;
-        let n = (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as u32;
-        (n as f32) / (u32::MAX as f32)
-    }
-
-    /// The color of the next square to be added: the fixed `PALETTE`
-    /// cycled by id — shared by `add_square_at` and the Add tool's
-    /// placement preview (`update_add`), so the preview shows the exact
-    /// color the click will place.
-    pub(crate) fn next_square_color(&self) -> egui::Color32 {
-        PALETTE[(self.next_id as usize) % PALETTE.len()]
-    }
-
-    /// A fresh random side (`SQ_SIDE_MIN`–`SQ_SIDE_MAX`, SVG units) from
-    /// the document RNG. `Document::new` rolls the first one and
-    /// `add_square_at` rolls the next after placing: the pre-rolled side
-    /// is exactly what the placement preview shows, so the preview and
-    /// the placed square match in size (the same idiom as
-    /// `next_square_color`).
-    pub(crate) fn roll_square_side(&mut self) -> f32 {
-        SQ_SIDE_MIN + (SQ_SIDE_MAX - SQ_SIDE_MIN) * self.next_float()
-    }
-
-    /// Add a new square centered at `center` (SVG units) with the
-    /// pre-rolled side `next_square_side` — the exact size the Add
-    /// tool's placement preview showed (the preview and the placed square
-    /// match) — and the next `PALETTE` color (see
-    /// `next_square_color`); a fresh side is rolled for the next
-    /// placement (see `roll_square_side`). The caller marks the SVG
-    /// content dirty (`ImageView` owns the render bookkeeping) so the
-    /// texture is re-rasterized on the next frame (the square appears as
-    /// a new `<rect>` inside the image — no egui widget is involved).
-    pub(crate) fn add_square_at(&mut self, center: egui::Pos2) {
-        let side = self.next_square_side;
-        self.next_square_side = self.roll_square_side();
-        self.squares.push(Rectangle {
-            id: self.next_id,
-            center,
-            // New squares start as true squares (equal width and height);
-            // an edge/corner drag (Select tool) can stretch them into a
-            // rectangle.
-            size: egui::vec2(side, side),
-            color: self.next_square_color(),
-        });
-        self.next_id += 1;
-    }
-
-    /// Connect the two rectangles `from` and `to` (their **ids**) with a
-    /// new line: its endpoints are the two rectangles' centers, resolved
-    /// at render time — moving a rectangle later moves its lines.
-    /// Returns `false`, leaving the document unchanged, when the
-    /// unordered pair is already connected (a line has no direction —
-    /// [`Line::same_pair`]) or `from == to` (a self-loop is
-    /// meaningless).
-    pub(crate) fn add_line(&mut self, from: u32, to: u32) -> bool {
-        if from == to || self.lines.iter().any(|l| l.same_pair(Line { id: 0, from, to })) {
-            return false;
-        }
-        self.lines.push(Line {
-            id: self.next_line_id,
-            from,
-            to,
-        });
-        self.next_line_id += 1;
-        true
-    }
-
-    /// Remove the line `id`: `true` when a line with that id existed.
-    pub(crate) fn remove_line(&mut self, id: u32) -> bool {
-        let before = self.lines.len();
-        self.lines.retain(|l| l.id != id);
-        self.lines.len() != before
-    }
-
-    /// Remove every line attached to the rectangle `id` — a deleted
-    /// rectangle must not leave its lines behind (their endpoints are
-    /// resolved at render time, so they would silently stop drawing).
-    pub(crate) fn remove_lines_for_rect(&mut self, id: u32) {
-        self.lines.retain(|l| l.from != id && l.to != id);
-    }
-
-    /// The center (SVG units) of the rectangle `id`, `None` when it does
-    /// not exist — the Delete tool maps it to a screen point
-    /// (`svg_to_screen`) for its line-removal hit test.
-    pub(crate) fn square_center(&self, id: u32) -> Option<egui::Pos2> {
-        self.squares.iter().find(|s| s.id == id).map(|s| s.center)
-    }
-}
 
 // Texture raster strategy. Raster pass cost (resvg, measured 2026-11-21
 // on this machine, 0–25 squares): dev profile 340² ≈ 21 ms, 680² ≈ 46 ms;
@@ -490,12 +333,19 @@ impl ImageView {
     /// changed (window resize), or on the first frame / after an error.
     fn reraster_if_needed(&mut self, ui: &mut egui::Ui, raster: egui::Vec2) {
         let region = self.doc.view;
+        // The pure geometry condition is `needs_rebuild` (unit-tested in
+        // `view_tests.rs`). The `svg_texture.is_none()` disjunct stays
+        // here: it is the first frame and the retry after a failed raster
+        // (the failed texture was dropped) — it depends on the texture's
+        // existence, not on the geometry.
         let needs_render = self.render.svg_texture.is_none()
-            || !view_inside(self.doc.view, self.render.rendered)
-            || view_past_zoom_in_headroom(self.doc.view, self.render.rendered)
-            || (self.render.tex_size.x - raster.x).abs() > 0.5_f32
-            || (self.render.tex_size.y - raster.y).abs() > 0.5_f32
-            || self.render.content_dirty;
+            || needs_rebuild(
+                self.render.rendered,
+                self.doc.view,
+                self.render.tex_size,
+                raster,
+                self.render.content_dirty,
+            );
         if needs_render {
             // Free the old GPU texture before uploading the new one.
             self.render.svg_texture = None;
@@ -782,13 +632,37 @@ impl ImageView {
         let frame = PointerFrame::snapshot(ui);
 
         // A held grab follows the pointer (even if the pointer leaves the
-        // square or the image — like egui's drag capture).
+        // square or the image — like egui's drag capture): a move follows
+        // the pointer delta, a resize extends the anchored square to the
+        // pointer's position.
+        self.apply_drag_frame(&frame, img_rect);
+
+        // Release drops the grab (after the final frame above was applied).
+        if frame.primary_released {
+            self.interaction.drag_state = None;
+        }
+
+        // A left press grabs the frontmost square under the pointer — its
+        // center (move) or an edge (resize — a corner grabs both of its
+        // edges).
+        self.start_grab(&frame, img_rect);
+
+        // Hover highlight (screen aid): the frontmost square under the
+        // pointer with its edges — or the square being grabbed, so the
+        // highlight stays on it while a drag is held.
+        self.update_square_hint(&frame, img_rect);
+    }
+
+    /// One frame of a held grab (the arms of the `drag_state` machine):
+    /// a **move** follows the pointer delta, a **resize** extends the
+    /// anchored square to the pointer's SVG position.
+    fn apply_drag_frame(&mut self, frame: &PointerFrame, img_rect: egui::Rect) {
         if let Some(state) = self.interaction.drag_state {
             match state {
                 // Move: the grabbed square follows the pointer delta
                 // (points per SVG unit at the current zoom). Applied on the
                 // release frame too, if that frame still has a delta — the
-                // grab is dropped only after this (below).
+                // grab is dropped only after this (in `update_square_drag`).
                 DragState::Move { id }
                     if (frame.delta.x != 0.0_f32 || frame.delta.y != 0.0_f32)
                         && let Some(sq) = self.doc.squares.iter_mut().find(|s| s.id == id) =>
@@ -823,16 +697,13 @@ impl ImageView {
                 _ => {}
             }
         }
+    }
 
-        // Release drops the grab (after the final state above was applied).
-        if frame.primary_released {
-            self.interaction.drag_state = None;
-        }
-
-        // A left press grabs the frontmost square under the pointer — its
-        // center (move) or an edge (resize — a corner grabs both of its
-        // edges) — the shared hit test (see `frontmost_hit`), which only
-        // hits inside the image rect.
+    /// A left press grabs the frontmost square under the pointer — its
+    /// center (move) or an edge (resize — a corner grabs both of its
+    /// edges) — the shared hit test (see `frontmost_hit`), which only
+    /// hits inside the image rect.
+    fn start_grab(&mut self, frame: &PointerFrame, img_rect: egui::Rect) {
         if frame.primary_pressed && let Some(pos) = frame.pos
             && let Some(RectangleHint { id, edges }) = frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect)
             && let Some(sq) = self.doc.squares.iter().find(|s| s.id == id)
@@ -847,12 +718,14 @@ impl ImageView {
                 self.interaction.drag_state = Some(DragState::Move { id });
             }
         }
+    }
 
-        // Hover highlight (screen aid): the frontmost square under the
-        // pointer with its edges — or the square being grabbed, so the
-        // highlight stays on it while a drag is held. Only the SVG changes
-        // (the hint is passed to `build_screen_svg`); the re-raster happens only
-        // when the hint actually changes.
+    /// The hover highlight (screen aid): the frontmost square under the
+    /// pointer with its edges — or the square being grabbed, so the
+    /// highlight stays on it while a drag is held. Only the SVG changes
+    /// (the hint is passed to `build_screen_svg`); the re-raster happens
+    /// only when the hint actually changes.
+    fn update_square_hint(&mut self, frame: &PointerFrame, img_rect: egui::Rect) {
         let hint = self
             .interaction
             .drag_state
@@ -956,8 +829,8 @@ impl ImageView {
             frame.pos.filter(|p| img_rect.contains(*p)).map(|p| Rectangle {
                 id: 0, // a ghost, not a real square — the id is unused
                 center: screen_to_svg(self.doc.view, img_rect, p),
-                size: egui::vec2(self.doc.next_square_side, self.doc.next_square_side),
-                color: self.doc.next_square_color(),
+                size: egui::vec2(self.doc.add.next_square_side, self.doc.add.next_square_side),
+                color: self.doc.add.next_square_color(),
             })
         };
         if preview != self.interaction.preview {
@@ -1256,8 +1129,8 @@ impl ImageView {
         self.doc.squares = squares;
         self.doc.lines = lines;
         self.doc.view = view;
-        self.doc.next_id = self.doc.squares.len() as u32 + 1;
-        self.doc.next_line_id = self.doc.lines.len() as u32 + 1;
+        self.doc.add.next_id = self.doc.squares.len() as u32 + 1;
+        self.doc.add.next_line_id = self.doc.lines.len() as u32 + 1;
         self.interaction.drag_state = None;
         self.interaction.panning = false;
         self.interaction.hint = None;

@@ -295,3 +295,48 @@ fn reset_view_shows_the_whole_canvas_centered() {
         assert!(v.width() >= min_w - 1e-6 && v.width() <= max_w + 1e-6);
     }
 }
+
+#[test]
+fn needs_rebuild_fires_on_each_of_the_four_conditions() {
+    // Just rasterized: the texture covers `rendered`, at the current
+    // `raster` size, with clean content:
+    let rendered = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let raster = egui::vec2(896.0, 816.0);
+    let tex = raster;
+    let view = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 80.0));
+    // Idle frame — the view is inside the rendered region, within the
+    // 2× headroom, same raster size, no content change: no re-raster:
+    assert!(!needs_rebuild(rendered, view, tex, raster, false));
+    // 1. The view left the rendered region (a zoom-out, or a pan past
+    // its edge):
+    assert!(needs_rebuild(
+        rendered,
+        egui::Rect::from_min_size(egui::pos2(150.0, 0.0), egui::vec2(180.0, 180.0)),
+        tex,
+        raster,
+        false
+    ));
+    // 2. The view zoomed in past the raster's 2× headroom (the crop
+    // would upsample the texture):
+    assert!(needs_rebuild(
+        rendered,
+        egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(79.0, 79.0)),
+        tex,
+        raster,
+        false
+    ));
+    // 3. The raster size changed by more than 0.5 px in either axis (a
+    // window resize) — but not by 0.5 px exactly (the tolerance keeps
+    // sub-pixel noise from re-rastering every frame):
+    assert!(needs_rebuild(
+        rendered,
+        view,
+        egui::vec2(897.0, 816.0),
+        raster,
+        false
+    ));
+    assert!(needs_rebuild(rendered, view, tex, egui::vec2(896.0, 817.0), false));
+    assert!(!needs_rebuild(rendered, view, egui::vec2(895.5, 816.0), raster, false));
+    // 4. The content changed (a square added/moved, the hint changed):
+    assert!(needs_rebuild(rendered, view, tex, raster, true));
+}
