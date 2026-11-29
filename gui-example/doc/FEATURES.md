@@ -87,9 +87,14 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     removes the highlighted (frontmost) square under the cursor — the
     hover hint (the same screen aid as the Select tool) shows which square
     a click would remove (a deleted square also loses any lines connected
-    to it); a click on empty image space does nothing, and the hint is
-    cleared after a successful delete. While Delete is active, the cursor
-    over the image is a crosshair (as with Add).
+    to it); while no square is under the pointer, a placed line in empty
+    image space (within 3 px of it) is highlighted the same way a square's
+    edge hover is (the same darker, thicker stroke — the same screen aid)
+    and a click on it removes it: the only way to delete a line; a click
+    in space that hits neither does nothing, and the hint is cleared
+    after a successful delete (square hint after a square delete, line
+    hint after a line delete). While Delete is active, the cursor over the
+    image is a crosshair (as with Add).
   - **Line** (right of Add, left of Select; icon: two dots joined by a
     segment): left-click a first rectangle
     to set the *pending endpoint* — highlighted with the same fill as the
@@ -98,9 +103,10 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     center; a click on it commits the line (its endpoints are the two
     rectangles themselves — moving either one later moves the line, and
     it stays center-to-center); clicking the pending rectangle again or
-    on empty space cancels; a duplicate connection does nothing. A click
-    on a *placed* line in empty space (within 3 px of it) removes it.
-    Placed lines are drawn as `<line>` elements below the squares and
+    on empty space cancels; a duplicate connection does nothing. The
+    tool only *adds* lines — removing a placed line is the Delete
+    tool's job. Placed lines are drawn as `<line>` elements below the
+    squares and
     are saved with the file. While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
 - **Move & resize squares (Select tool):** left-drag a square's
@@ -126,7 +132,9 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   highlighted edge over the `<rect>` (the rect keeps its own color and
   default outline), telling the user what a left press will do (move vs.
   resize, and which axis a corner grab will resize); the **Delete** tool
-  shows the same hint — the square a click would remove — and the
+  shows the same hint — the square a click would remove — and, while no
+  square is under the pointer, also highlights the placed line under the
+  cursor (the same darker, thicker stroke as an edge hover) — and the
   **Line** tool highlights its pending endpoint the same way (plus a
   dashed preview line to the rectangle under the cursor). The highlight
   is a screen aid only: it is **not** saved with the file.
@@ -259,11 +267,12 @@ secondary-pointer state. The **Add** tool's click-to-place
 and the **Line** tool's click-to-connect (`update_line`) use the same
 raw-pointer idiom — a one-shot `primary_pressed()` inside the image rect
 on the press frame (Delete removes the frontmost square under the cursor
-— the one the hover hint highlights — and clears the hint on success; a
-click on empty space is a no-op; Line's first click sets the pending
-endpoint, a second click on a different rectangle commits the line, a
-click on the pending rectangle or on empty space cancels — and a placed
-line within 3 px of the cursor in empty space is removed instead). Both drags read `pressed`/`released` + `interact_pos()` +
+— the one the hover hint highlights — and clears the hint on success, or
+a placed line within 3 px of the cursor in empty image space — the
+line's only removal path; Line's first click sets the pending endpoint,
+a second click on a different rectangle commits the line, and a click on
+the pending rectangle or on empty space cancels — the tool never removes
+anything). Both drags read `pressed`/`released` + `interact_pos()` +
 `delta()` from `InputState::pointer`, so:
 
 - a left press over a square grabs it (frontmost wins — later squares paint
@@ -450,8 +459,10 @@ a button.
   crop would upsample the texture and blur the image: the classic
   zoom-out → zoom-in blur), when the document changes (`content_dirty` —
   set by the Add tool, by moving/resizing a square (Select tool), by
-  adding/removing a line (Line tool), or by a hover-hint, Add-preview
-  or Line pending/preview change), when the
+  adding a line (Line tool) or removing a square or line (Delete tool),
+  or by a hover-hint (including the Delete tool's line hover hint),
+  Add-preview or Line pending/preview change), when
+  the
   raster size changes (window resize), after an error, or on the first
   frame — never otherwise per frame. A zoom-in within that headroom and
   a pan inside the rendered region do not re-raster: the UV sub-rect
@@ -543,7 +554,18 @@ a button.
   transition), not per frame. The save path (`build_save_svg`) takes no
   hint — the cues are never saved. The **Delete** tool computes the same hint (its
   `update_delete` sets it from the frontmost square under the pointer), so
-  the user sees which square a click would remove. The **Line** tool's
+  the user sees which square a click would remove; while no square is
+  under the pointer, `update_delete` also sets the `InteractionState`'s
+  `line_hint: Option<u32>` (a screen aid owned by that method — set on
+  its active path, cleared in its own early return and in `apply_load`;
+  `clear_non_select_state` must not clear it, because it also runs every
+  frame while Delete is active) from the placed line under the cursor
+  (the shared `hit_line` test): `build_screen_svg` restyles that one
+  hovered `<line>` in place — stroke `#0f172a` @ `LINE_HOVER_WIDTH` (3.2;
+  the edge-hover idiom: double the placed `LINE_WIDTH` 1.6) — while the
+  other lines keep `LINE_STROKE` (#2563eb) @ 1.6. The square hint wins
+  (squares are hit-tested first), and the re-raster happens only when
+  the hint changes (the hover-hint idiom). The **Line** tool's
   pending endpoint is highlighted the same way (the SVG build's `pending`
   flag applies the center-hover fill to it), and the dashed preview line
   from the pending rectangle to the rectangle under the cursor is drawn on

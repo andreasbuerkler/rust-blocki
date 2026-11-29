@@ -2,6 +2,7 @@
 classDiagram
     class ScreenAids {
         -hint: Option~RectangleHint~
+        -line_hint: Option~u32~
         -preview: Option~Rectangle~
         -pending: Option~u32~
         -preview_line: Option~(u32, u32)~
@@ -11,6 +12,7 @@ classDiagram
         -with_metadata: bool
         -lines: &'a [Line]
         -hint: Option~RectangleHint~
+        -line_hint: Option~u32~
         -preview: Option~Rectangle~
         -pending: Option~u32~
         -preview_line: Option~(u32, u32)~
@@ -162,6 +164,7 @@ classDiagram
         -panning: bool
         -drag_state: Option~DragState~
         -hint: Option~RectangleHint~
+        -line_hint: Option~u32~
         -preview: Option~Rectangle~
         -line_pending: Option~u32~
         -line_preview: Option~(u32, u32)~
@@ -181,6 +184,7 @@ classDiagram
         +clear_non_select_state() void
         +update_square_drag(ui: Ui, img_rect: Rect, tool: Tool) void
         +update_add(ui: Ui, img_rect: Rect, tool: Tool, release_lost: &mut bool) void
+        +clear_line_hint() void
         +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
         +update_line(ui: Ui, img_rect: Rect, tool: Tool) void
         +hit_line(pos: Pos2, img_rect: Rect) Option~u32~

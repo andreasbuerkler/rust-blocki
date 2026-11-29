@@ -185,8 +185,8 @@ impl Document {
     }
 
     /// The center (SVG units) of the rectangle `id`, `None` when it does
-    /// not exist — the Line tool maps it to a screen point
-    /// (`svg_to_screen`) for its click-to-delete hit test.
+    /// not exist — the Delete tool maps it to a screen point
+    /// (`svg_to_screen`) for its line-removal hit test.
     pub(crate) fn square_center(&self, id: u32) -> Option<egui::Pos2> {
         self.squares.iter().find(|s| s.id == id).map(|s| s.center)
     }
@@ -241,8 +241,9 @@ struct RenderState {
 }
 
 /// The interaction state: the live pointer state — an in-flight pan or
-/// square drag, the hover hint, the Add-tool placement preview, and the
-/// Line tool's pending endpoint + dashed preview.
+/// square drag, the hover hint, the Add-tool placement preview, the
+/// Delete tool's hovered-line hint, and the Line tool's pending
+/// endpoint + dashed preview.
 /// (The active tool belongs to the `Buttons` class and the phantom-hold
 /// flag to the `Window` class.)
 struct InteractionState {
@@ -267,6 +268,21 @@ struct InteractionState {
     /// is drawn with egui, and the saved file (the `file_io` module's
     /// `build_save_svg`) never carries a hint.
     hint: Option<RectangleHint>,
+    /// Delete tool (screen aid): the id of the placed line the cursor
+    /// is over (in empty image space — no square under the pointer),
+    /// restyled by [`crate::svg::build_screen_svg`] with a thicker,
+    /// darker stroke (`STROKE_EDGE_HOVER` @ `LINE_HOVER_WIDTH` — the
+    /// same restyle a square's edge hover gets), so the user sees which
+    /// line a left press would remove. Owned by `update_delete`: set on
+    /// its active path (every frame, while the pointer is inside the
+    /// image), cleared in its own early return when the tool switches
+    /// away (the same invariant as the Add tool's ghost and the Line
+    /// tool's aids — `clear_non_select_state` must not touch it,
+    /// because that cleanup also runs every frame while the Delete
+    /// tool is active), and in `apply_load` (the ids changed). Never
+    /// saved (the `file_io` module's `build_save_svg` takes no line
+    /// hint).
+    line_hint: Option<u32>,
     /// Placement preview (screen aid): the ghost of the square a click
     /// with the **Add** tool would place — centered on the cursor, side
     /// `next_square_side` (the exact size the click will place —
@@ -339,6 +355,7 @@ impl ImageView {
                 panning: false,
                 drag_state: None,
                 hint: None,
+                line_hint: None,
                 preview: None,
                 line_pending: None,
                 line_preview: None,
@@ -484,6 +501,7 @@ impl ImageView {
             self.render.svg_texture = None;
             let aids = ScreenAids {
                 hint: self.interaction.hint,
+                line_hint: self.interaction.line_hint,
                 preview: self.interaction.preview,
                 pending: self.interaction.line_pending,
                 preview_line: self.interaction.line_preview,
@@ -494,7 +512,7 @@ impl ImageView {
                 region,
                 raster,
                 aids,
-            ); // grid + hover hint + add preview + line pending/preview, no metadata
+            ); // grid + hover hints + add preview + line pending/preview, no metadata
             let size_hint = egui::SizeHint::Size(raster.x as u32, raster.y as u32);
             match egui_extras::image::load_svg_bytes_with_size(svg.as_bytes(), Some(size_hint)) {
                 Ok(image) => {
@@ -575,9 +593,9 @@ impl ImageView {
         // the Add tool places a new square at the cursor
         // position (see `update_add`); the Delete tool removes
         // the highlighted (frontmost) square under the cursor
-        // (see `update_delete`); the Line tool draws a line
-        // between two rectangles (or removes the line under
-        // the cursor — see `update_line`).
+        // (or a placed line in empty image space — see
+        // `update_delete`); the Line tool only adds lines between
+        // two rectangles (see `update_line`).
         self.update_square_drag(ui, img_rect, tool);
         self.update_add(ui, img_rect, tool, release_lost);
         self.update_delete(ui, img_rect, tool);
@@ -703,6 +721,14 @@ impl ImageView {
     /// nothing happens"). `update_line`'s own early return clears them
     /// when the tool switches away — the single source of truth, like
     /// the Add tool's ghost in `update_add`.
+    ///
+    /// Likewise it does **not** touch the **Delete** tool's line hover
+    /// hint (`line_hint`): the Delete tool is a non-Select tool, so
+    /// this cleanup runs every frame while it is active — clearing the
+    /// hint here would wipe it on the very frame `update_delete` sets
+    /// it (and mark the content dirty every frame while a line is
+    /// hovered). `update_delete`'s own early return clears it when the
+    /// tool switches away — the single source of truth.
     ///
     /// Pure over the interaction state (no `egui::Ui`), so the contract
     /// is unit-tested directly.
@@ -940,11 +966,33 @@ impl ImageView {
         }
     }
 
+    /// Clear the Delete tool's line hover hint (`line_hint`) — the
+    /// screen aid `update_delete` sets while the Delete tool is active.
+    /// Called from `update_delete`'s early return (the single source of
+    /// truth for its lifetime — the same invariant as the Add tool's
+    /// ghost in `update_add` and the Line tool's aids in `update_line`;
+    /// `clear_non_select_state` must *not* clear it, because that
+    /// cleanup also runs every frame while the Delete tool is active)
+    /// and from `apply_load` (the ids changed).
+    ///
+    /// Pure over the interaction state (no `egui::Ui`), so the contract
+    /// is unit-tested directly.
+    pub(crate) fn clear_line_hint(&mut self) {
+        if self.interaction.line_hint.is_some() {
+            self.interaction.line_hint = None;
+            self.render.content_dirty = true;
+        }
+    }
+
     /// Interact with the image with the **left** mouse button while the
     /// **Delete** tool is active: a click on a square removes it (the
     /// frontmost square under the cursor — the one the hover hint
-    /// highlights, the same target the Select tool would grab); a click on
-    /// empty image space does nothing.
+    /// highlights, the same target the Select tool would grab — and its
+    /// lines with it); a click on a placed line in empty image space
+    /// (within `LINE_HIT_PX` of its on-screen segment, see `hit_line`)
+    /// removes the line — the line's only removal path, since the Line
+    /// tool only adds lines; a click in space that hits neither does
+    /// nothing.
     ///
     /// Driven from the raw primary-pointer state, exactly like the Add tool
     /// in [`crate::image_view::ImageView::update_add`] and the right-drag pan in
@@ -953,8 +1001,24 @@ impl ImageView {
     /// hover hint is the same SVG screen aid as in the Select tool
     /// (the `hint` field), so the user sees which square a left click
     /// would remove; the hint is cleared after a successful delete.
+    /// While no square is under the pointer, the line hint
+    /// (`line_hint`, a screen aid owned by this method — set on this
+    /// path, cleared in this method's early return and in `apply_load`;
+    /// `clear_non_select_state` must not touch it, because it also runs
+    /// every frame while the Delete tool is active) highlights the
+    /// placed line under the cursor the same way a square's edge hover
+    /// is highlighted, so the user sees which line a left click would
+    /// remove; it is cleared after a successful line delete.
     pub fn update_delete(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect, tool: Tool) {
         if tool != Tool::Delete {
+            // A stale line hover hint (switched away from the Delete
+            // tool) is a screen aid like the Add tool's ghost: clear it
+            // here — this method's own early return is the single
+            // source of truth (like `update_add` for its preview and
+            // `update_line` for its aids; `clear_non_select_state`
+            // must not clear it, because it also runs every frame while
+            // the Delete tool is active).
+            self.clear_line_hint();
             return;
         }
         let frame = PointerFrame::snapshot(ui);
@@ -970,12 +1034,48 @@ impl ImageView {
             self.interaction.hint = hit;
             self.render.content_dirty = true;
         }
-        if frame.primary_pressed && let Some(RectangleHint { id, .. }) = hit {
-            self.doc.squares.retain(|s| s.id != id);
-            // A deleted rectangle must not leave its lines behind.
-            self.doc.remove_lines_for_rect(id);
-            self.interaction.hint = None;
+        // The line hover hint (screen aid, see `line_hint`): when no
+        // square is under the pointer (the square hint wins — squares
+        // are hit-tested first), the placed line within `LINE_HIT_PX`
+        // of the cursor (see `hit_line`) is highlighted the same way a
+        // square's edge hover is, so the user sees which line a left
+        // click would remove. Gated on the image rect, like the square
+        // hint; the re-raster happens only when the hint actually
+        // changes (the hover-hint idiom).
+        let line_hint = match hit {
+            Some(_) => None,
+            None => frame
+                .pos
+                .filter(|pos| img_rect.contains(*pos))
+                .and_then(|pos| self.hit_line(pos, img_rect)),
+        };
+        if line_hint != self.interaction.line_hint {
+            self.interaction.line_hint = line_hint;
             self.render.content_dirty = true;
+        }
+        if frame.primary_pressed
+            && let Some(pos) = frame.pos
+            && img_rect.contains(pos)
+        {
+            if let Some(RectangleHint { id, .. }) = hit {
+                // The frontmost square under the cursor (the one the
+                // hover hint highlights) is removed…
+                self.doc.squares.retain(|s| s.id != id);
+                // …and a deleted rectangle must not leave its lines
+                // behind.
+                self.doc.remove_lines_for_rect(id);
+                self.interaction.hint = None;
+                self.render.content_dirty = true;
+            } else if let Some(line_id) = self.hit_line(pos, img_rect) {
+                // Empty image space: a placed line within `LINE_HIT_PX`
+                // of the cursor is removed — the line's only removal
+                // path (the Line tool never deletes) — and its hover
+                // hint (the line is gone).
+                self.doc.remove_line(line_id);
+                self.interaction.line_hint = None;
+                self.render.content_dirty = true;
+            }
+            // A press in space that hits neither does nothing.
         }
     }
 
@@ -994,9 +1094,9 @@ impl ImageView {
     ///   position is resolved from their centers at render time, so
     ///   moving a rectangle later moves its lines); a click on the
     ///   pending rectangle again, or on empty image space, **cancels**;
-    /// - a click on an already placed line (within `LINE_HIT_PX` of its
-    ///   on-screen segment) **removes** it — the line's only own
-    ///   interaction, since its endpoints are the rectangles themselves.
+    /// - the tool only **adds** lines: a click in empty image space (even
+    ///   over a placed line) just **cancels** a pending endpoint — removing
+    ///   a line is the Delete tool's job (see `update_delete`).
     ///
     /// The unordered pair is deduped (`Document::add_line`): a second
     /// line between the same two rectangles is a no-op.
@@ -1057,12 +1157,10 @@ impl ImageView {
                     self.render.content_dirty = true;
                 }
                 (_, None) => {
-                    // Empty image space: a placed line under the cursor is
-                    // removed (click-to-delete), and a pending selection
-                    // is cancelled either way.
-                    if let Some(line_id) = self.hit_line(pos, img_rect) {
-                        self.doc.remove_line(line_id);
-                    }
+                    // Empty image space: a pending endpoint is cancelled
+                    // (even over a placed line — the Line tool never
+                    // deletes; the Delete tool removes lines, see
+                    // `update_delete`).
                     self.interaction.line_pending = None;
                     self.interaction.line_preview = None;
                     self.render.content_dirty = true;
@@ -1088,11 +1186,11 @@ impl ImageView {
 
     /// The first placed line whose on-screen segment (the two endpoint
     /// rectangles' centers, mapped to screen points at the current view)
-    /// lies within `LINE_HIT_PX` of `pos` — or `None`. The Line tool's
-    /// click-to-delete hit test: rectangles are hit-tested first (the
-    /// `frontmost_hit` above), so this only sees clicks in empty image
-    /// space — over a line, or off it (a miss cancels the pending
-    /// selection instead of deleting anything).
+    /// lies within `LINE_HIT_PX` of `pos` — or `None`. The Delete tool's
+    /// line-removal hit test: squares are hit-tested first (the
+    /// `frontmost_hit` in `update_delete`), so this only sees clicks in
+    /// empty image space — over a line, or off it (a miss removes
+    /// nothing).
     fn hit_line(&self, pos: egui::Pos2, img_rect: egui::Rect) -> Option<u32> {
         self.doc.lines.iter().find_map(|line| {
             let a = svg_to_screen(self.doc.view, img_rect, self.doc.square_center(line.from)?);
@@ -1105,9 +1203,8 @@ impl ImageView {
     /// claim, so it cannot leave a stale interaction): a crosshair over
     /// the image, outside the buttons and the resize bands, tells the
     /// user a left click acts on the image — Add places a new square at
-    /// the cursor position, Delete removes the square under the cursor,
-    /// Line connects two rectangles (or removes the line under the
-    /// cursor).
+    /// the cursor position, Delete removes the square or the line under
+    /// the cursor, Line connects two rectangles.
     /// With `bands_active = false` (full screen — the caller sends no
     /// BeginResize there) the crosshair covers the whole image: the
     /// 16 px corner bands no longer shadow its corner slivers.
@@ -1146,7 +1243,8 @@ impl ImageView {
     /// (ids already reassigned `1..n` in document order by the parser)
     /// and restore the saved `view`; drop any in-flight interaction —
     /// an in-flight drag, a right-drag pan, and the Line tool's pending
-    /// endpoint / preview — and the stale hover hint (the ids changed);
+    /// endpoint / preview — and the stale hover hint and the Delete
+    /// tool's line hint (the ids changed);
     /// mark the content dirty so the texture is rebuilt on the next
     /// frame.
     pub(crate) fn apply_load(
@@ -1163,6 +1261,7 @@ impl ImageView {
         self.interaction.drag_state = None;
         self.interaction.panning = false;
         self.interaction.hint = None;
+        self.interaction.line_hint = None;
         self.interaction.line_pending = None;
         self.interaction.line_preview = None;
         self.render.content_dirty = true;

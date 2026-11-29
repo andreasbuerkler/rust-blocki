@@ -47,6 +47,14 @@ pub(crate) const LINE_STROKE: (u8, u8, u8) = (37, 99, 235); // #2563eb
 /// next to its endpoint squares.
 pub(crate) const LINE_WIDTH: f32 = 1.6_f32;
 
+/// Stroke width of a placed line hovered with the **Delete** tool
+/// (the `line_hint` screen aid — on-screen builds only): 2× the
+/// default `LINE_WIDTH` — the same "clearly wider" factor a square's
+/// edge hover gets (`STROKE_WIDTH` → `STROKE_EDGE_HOVER_WIDTH`) — with
+/// the same `STROKE_EDGE_HOVER` color, so the line under the cursor
+/// reads as "a left press removes it".
+pub(crate) const LINE_HOVER_WIDTH: f32 = 3.2_f32;
+
 /// `#rrggbb` from a `Color32` (`r()`/`g()`/`b()` are methods in egui 0.29).
 pub(crate) fn hex_color(c: egui::Color32) -> String {
     hex_rgb((c.r(), c.g(), c.b()))
@@ -79,9 +87,10 @@ pub(crate) fn grid_line_d(view: egui::Rect, step: f32) -> String {
     d
 }
 
-/// The four "screen aids" the on-screen build can draw — the Select
-/// tool's hover hint, the Add tool's placement ghost, and the Line
-/// tool's pending-endpoint highlight plus its live preview segment.
+/// The five "screen aids" the on-screen build can draw — the Select
+/// tool's hover hint, the Add tool's placement ghost, the Delete
+/// tool's hovered-line highlight, and the Line tool's
+/// pending-endpoint highlight plus its live preview segment.
 /// Bundled into one argument so [`build_screen_svg`] stays under
 /// clippy's argument limit; the save path never passes any of them
 /// (see [`BuildOptions::save`]). All `None` = a plain image (no aids).
@@ -90,6 +99,12 @@ pub(crate) struct ScreenAids {
     /// The hovered square + the edges the pointer is near
     /// (all `false` = its center).
     pub(crate) hint: Option<RectangleHint>,
+    /// The Delete tool's hovered line (the id of the placed line the
+    /// cursor is over, in empty image space) — restyled in place with a
+    /// thicker, darker stroke (`STROKE_EDGE_HOVER` @
+    /// `LINE_HOVER_WIDTH` — the same restyle a square's edge hover
+    /// gets).
+    pub(crate) line_hint: Option<u32>,
     /// The Add tool's placement ghost (a 50%-opacity dashed rect).
     pub(crate) preview: Option<Rectangle>,
     /// The Line tool's first-selected square (highlighted like a
@@ -105,8 +120,10 @@ pub(crate) struct ScreenAids {
 /// placed lines (below the squares), one `<rect>` per square, with the
 /// current `view` as `viewBox` and `pixel_size` as the raster size (see
 /// [`build_svg`]). `aids` carries the optional press cues (see
-/// [`ScreenAids`]): `hint` restyles the hovered square in place; a
-/// `pending` square is highlighted like a center hover; `preview` (the
+/// [`ScreenAids`]): `hint` restyles the hovered square in place;
+/// `line_hint` restyles the hovered placed line in place (the Delete
+/// tool's "a left press removes it" cue); a `pending` square is
+/// highlighted like a center hover; `preview` (the
 /// Add tool's placement ghost) is drawn as a 50%-opacity dashed
 /// `<rect>` after the squares (on top); `preview_line` (the Line
 /// tool's live center-to-center segment — the two square ids, resolved
@@ -144,6 +161,8 @@ pub(crate) struct BuildOptions<'a> {
     lines: &'a [Line],
     /// The hover highlight: hovered square + edges (a screen aid — on-screen builds only).
     hint: Option<RectangleHint>,
+    /// The Delete tool's hovered line (a screen aid — on-screen builds only).
+    line_hint: Option<u32>,
     /// The Add tool's placement ghost (a screen aid — on-screen builds only).
     preview: Option<Rectangle>,
     /// The Line tool's first-selected square (highlighted like a center
@@ -164,6 +183,7 @@ impl<'a> BuildOptions<'a> {
             with_metadata: false,
             lines,
             hint: aids.hint,
+            line_hint: aids.line_hint,
             preview: aids.preview,
             pending: aids.pending,
             preview_line: aids.preview_line,
@@ -177,6 +197,7 @@ impl<'a> BuildOptions<'a> {
             with_metadata: true,
             lines,
             hint: None,
+            line_hint: None,
             preview: None,
             pending: None,
             preview_line: None,
@@ -255,6 +276,7 @@ pub(crate) fn build_svg(
         with_metadata,
         lines,
         hint,
+        line_hint,
         preview,
         pending,
         preview_line,
@@ -299,14 +321,24 @@ pub(crate) fn build_svg(
             squares.iter().find(|sq| sq.id == line.from),
             squares.iter().find(|sq| sq.id == line.to),
         ) {
+            // The Delete tool's hovered line (the `line_hint` screen
+            // aid — never passed by the save path) is restyled in place
+            // — thicker and darker (the same restyle a square's edge
+            // hover gets), so a left press reads as "remove this line";
+            // the other lines keep the default stroke.
+            let (stroke, width) = if line_hint == Some(line.id) {
+                (hex_rgb(STROKE_EDGE_HOVER), LINE_HOVER_WIDTH)
+            } else {
+                (hex_rgb(LINE_STROKE), LINE_WIDTH)
+            };
             svg.push_str(&format!(
                 r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="{:.1}"/>"##,
                 from.center.x,
                 from.center.y,
                 to.center.x,
                 to.center.y,
-                hex_rgb(LINE_STROKE),
-                LINE_WIDTH
+                stroke,
+                width
             ));
         }
     }

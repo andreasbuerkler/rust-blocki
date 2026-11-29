@@ -224,6 +224,83 @@ fn placed_lines_render_center_to_center_below_the_squares() {
 }
 
 #[test]
+fn the_delete_line_hint_highlights_the_hovered_line() {
+    // sq1 at (80, 80), sq2 at (120, 120), sq3 at (40, 120) — three
+    // distinct endpoints so the two lines differ:
+    let squares = [
+        sample_rectangle(1),
+        Rectangle {
+            id: 2,
+            center: egui::pos2(120.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+        Rectangle {
+            id: 3,
+            center: egui::pos2(40.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        },
+    ];
+    let lines = [
+        Line { id: 1, from: 1, to: 2 },
+        Line { id: 2, from: 1, to: 3 },
+    ];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // no hint → both lines at the default stroke and width:
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
+    assert!(svg.contains(
+        r##"<line x1="80.00" y1="80.00" x2="120.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+    ));
+    assert!(svg.contains(
+        r##"<line x1="80.00" y1="80.00" x2="40.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+    ));
+    // a hint on line 1 → only that line is restyled in place (thicker
+    // and darker — the same restyle a square's edge hover gets), the
+    // other line keeps the default:
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            line_hint: Some(1),
+            ..Default::default()
+        },
+    );
+    assert!(svg.contains(
+        r##"<line x1="80.00" y1="80.00" x2="120.00" y2="120.00" stroke="#0f172a" stroke-width="3.2"/>"##
+    ));
+    assert!(svg.contains(
+        r##"<line x1="80.00" y1="80.00" x2="40.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+    ));
+    // a hint on a non-existent line id restyles nothing:
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            line_hint: Some(99),
+            ..Default::default()
+        },
+    );
+    assert!(!svg.contains("stroke=\"#0f172a\""));
+    // the saved file never carries the line hint (a screen aid):
+    let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
+    assert!(saved.contains(
+        r##"<line x1="80.00" y1="80.00" x2="120.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+    ));
+    assert!(!saved.contains("stroke=\"#0f172a\""));
+}
+
+#[test]
 fn a_line_with_a_missing_endpoint_is_skipped() {
     let squares = [sample_rectangle(1)];
     // sq2 (id 2) is not in the list → the line must not render:

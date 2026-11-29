@@ -155,12 +155,13 @@ pub(crate) struct RectangleHint {
 /// - [`Tool::Add`]: a left click on the image places a new square at the
 ///   cursor position (see `update_add`).
 /// - [`Tool::Delete`]: a left click on the image removes the highlighted
-///   (frontmost) square under the cursor (see `update_delete`).
+///   (frontmost) square under the cursor, or a placed line in empty image
+///   space — the delete target is highlighted on hover (the square's edge
+///   hover, or a darker, thicker stroke on the line) (see `update_delete`).
 /// - [`Tool::Line`]: a left click on a rectangle starts a line from it;
 ///   a second click on another rectangle commits the line between the
 ///   two centers, a click on the first rectangle (or on empty image
-///   space) cancels it, and a click on an already placed line removes
-///   it (see `update_line`).
+///   space) cancels it (see `update_line`).
 ///
 /// The tool only changes what the left button does over the image — the
 /// buttons, the right-drag pan, the wheel zoom and the window move/resize
@@ -173,12 +174,15 @@ pub(crate) enum Tool {
     /// Place new squares: a left click on the image adds a square at the
     /// cursor position.
     Add,
-    /// Remove squares: a left click on the image deletes the square under
-    /// the cursor.
+    /// Remove squares and lines: a left click on the image deletes the
+    /// square under the cursor, or a placed line in empty image space —
+    /// the delete target is highlighted on hover (the square's edge hover,
+    /// or a darker, thicker stroke on the line).
     Delete,
-    /// Draw lines between rectangles: a left click on one rectangle
-    /// starts the line, a second click on another rectangle connects the
-    /// two centers; a click on an existing line removes it.
+    /// Draw lines between rectangles (add-only — removing a line is the
+    /// Delete tool's job): a left click on one rectangle starts the line,
+    /// a second click on another rectangle connects the two centers, a
+    /// click on the first rectangle or on empty image space cancels.
     Line,
 }
 
@@ -226,9 +230,9 @@ pub(crate) const MIN_SIDE: f32 = 4.0_f32;
 /// that axis, so even a small square keeps a usable center.
 pub(crate) const EDGE_BAND_PX: f32 = 6.0_f32;
 
-/// On-screen hit tolerance (px) of a placed line: a left press (Line
+/// On-screen hit tolerance (px) of a placed line: a left press (Delete
 /// tool) within this distance of the line's on-screen segment removes
-/// the line (see `point_segment_distance` and `update_line`).
+/// the line (see `point_segment_distance` and `update_delete`).
 pub(crate) const LINE_HIT_PX: f32 = 3.0_f32;
 
 /// Side of a new square (SVG units): a random draw from this range when
@@ -284,9 +288,9 @@ pub(crate) fn screen_to_svg(view: egui::Rect, img_rect: egui::Rect, pos: egui::P
 /// the image's aspect — see `fit_view_aspect` — so both axes use the same
 /// scale.)
 ///
-/// Used by the Line tool to map a line's rectangle-center endpoints into
-/// screen space for its click-to-delete hit test (`point_segment_distance`
-/// with the `LINE_HIT_PX` tolerance).
+/// Used by the Delete tool to map a line's rectangle-center endpoints
+/// into screen space for its line-removal hit test
+/// (`point_segment_distance` with the `LINE_HIT_PX` tolerance).
 pub(crate) fn svg_to_screen(view: egui::Rect, img_rect: egui::Rect, pos: egui::Pos2) -> egui::Pos2 {
     egui::pos2(
         img_rect.min.x + (pos.x - view.min.x) * (img_rect.width() / view.width()),
@@ -356,7 +360,7 @@ pub(crate) fn frontmost_hit(
 /// segment `a`–`b`: the perpendicular distance to the segment when the
 /// foot of the perpendicular falls between `a` and `b`, otherwise the
 /// distance to the nearer endpoint (a degenerate segment — `a == b` — is
-/// the distance to that point). Used by the Line tool's click-to-delete
+/// the distance to that point). Used by the Delete tool's line-removal
 /// hit test (tolerance `LINE_HIT_PX`).
 pub(crate) fn point_segment_distance(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
     let ab = egui::vec2(b.x - a.x, b.y - a.y);

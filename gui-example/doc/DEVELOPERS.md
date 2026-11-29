@@ -115,9 +115,16 @@ zoom bounds, `view_width_limits` keeps both dimensions inside 20–640,
 and fits a foreign aspect without changing the zoom, `reset_view` shows the
 whole canvas centered); the window-resize geometry (`button_rows` reproduces
 the two-row layout at 508 px and stays ordered and inside the window at any width,
-`resize_dir_at` maps edges/corners/interior); and the Line tool's model math
+`resize_dir_at` maps edges/corners/interior); the Line tool's model math
 (`Line::same_pair` dedup, `point_segment_distance` including the degenerate
-zero-length segment).
+zero-length segment); and the Delete tool's line-removal hit test
+(`hit_line` hits a placed line's on-screen segment within `LINE_HIT_PX`
+and misses beyond it), the Delete tool's line hover hint (the hovered
+placed line is restyled in place with the edge-hover idiom — the darker,
+thicker stroke — while the other lines keep theirs and the save path
+never carries the restyle), and the hint-clearing invariant (the
+`update_delete` early return clears the hint; `clear_non_select_state`
+must not — no spurious per-frame re-raster).
 
 ## Gotchas (egui 0.29)
 

@@ -43,15 +43,23 @@ works, the geometry, the mechanisms, and the test list) are in
 
 - **Add:** cursor-centered placement + ghost preview.
 - **Select** (default): move/resize.
-- **Delete:** click removes the hinted frontmost square.
+- **Delete:** click removes the hinted frontmost square, or a placed
+  line in empty image space. The delete target is highlighted on hover
+  — the square with the usual edge hover, or (while no square is under
+  the pointer) the placed line with the same darker, thicker stroke —
+  screen aids, never saved.
 - **Line:** two clicks → center-to-center line between the two
   rectangles, preview before commit; cancel by re-click or empty space;
-  click a placed line in empty space to remove it; deleting a rectangle
-  removes its lines; never duplicates a pair.
+  add-only — removing a line is the Delete tool's job; deleting a
+  rectangle removes its lines; never duplicates a pair.
 - Crosshair over the image for Add/Delete/Line.
 - Double-click view-reset is **Select-only**.
 - `update_square_drag`’s early return must **not** clear the Line tool’s
   pending endpoint / preview (`update_line` owns those — the per-frame
+  double-clear bug, regression-tested).
+- `update_delete`’s early return must clear the Delete tool’s line hover
+  hint (`line_hint`), and `clear_non_select_state` must **not** clear it
+  (it also runs every frame while Delete is active — the same per-frame
   double-clear bug, regression-tested).
 
 ## View limits

@@ -316,10 +316,12 @@ pub struct Buttons {
     /// image place a new square at the cursor position
     /// (`ImageView::update_add`); `Delete` makes a left click on the
     /// image remove the highlighted (frontmost) square under the cursor
+    /// — or a placed line in empty image space (the delete target is
+    /// highlighted on hover: the square's edge hover, or a darker,
+    /// thicker stroke on the line)
     /// (`ImageView::update_delete`); `Line` makes a left click on a
     /// rectangle connect it with the pending rectangle (center to
-    /// center) and a left click on a placed line remove it
-    /// (`ImageView::update_line`). The active button renders a distinct
+    /// center) (`ImageView::update_line`). The active button renders a distinct
     /// "selected" state (the `active` flag of `round_button`).
     tool: Tool,
 }
@@ -360,8 +362,8 @@ impl Buttons {
         // "Line" tool button (row 2, right of Add, left of Select):
         // selects the Line tool — while it is the active tool, a left
         // click on a rectangle sets or cancels the pending endpoint, a
-        // left click on a second rectangle connects the two centers,
-        // and a left click on a placed line removes it (see
+        // left click on a second rectangle connects the two centers, and
+        // a left click on empty image space cancels (see
         // `ImageView::update_line`). The icon is two small circles (the
         // connected centers) joined by a segment — drawn as shapes,
         // never a glyph (the same idiom as the Minimize, Fullscreen and
@@ -371,7 +373,7 @@ impl Buttons {
             self.tool = Tool::Line;
         }
         line.on_hover_text(
-            "Line tool: left-click two rectangles to connect their centers, or click a placed line to remove it",
+            "Line tool: left-click two rectangles to connect their centers (remove lines with the Delete tool)",
         );
 
         // "Select" tool button (row 2, between Line and Delete): selects
@@ -387,14 +389,15 @@ impl Buttons {
 
         // "Delete" tool button (row 2, right of Select, at the row end):
         // selects the Delete tool — while it is the active tool, the
-        // highlighted (frontmost) square under the cursor is removed
-        // by a left click (see `ImageView::update_delete`).
+        // highlighted (frontmost) square under the cursor is removed by
+        // a left click, as is a placed line in empty image space (see
+        // `ImageView::update_delete`).
         let delete =
             round_button(ui, "delete_button", delete_rect, self.tool == Tool::Delete, delete_icon);
         if delete.clicked() {
             self.tool = Tool::Delete;
         }
-        delete.on_hover_text("Delete tool: left-click a square to remove it");
+        delete.on_hover_text("Delete tool: hover highlights a square or a line, left-click removes it");
     }
 
     /// The "Save" and "Load" buttons (row 2, left of the tool

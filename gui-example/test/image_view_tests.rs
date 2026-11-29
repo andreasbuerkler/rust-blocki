@@ -212,6 +212,38 @@ fn remove_line_and_remove_lines_for_rect() {
     assert!(doc.lines.is_empty());
 }
 
+/// The Delete tool's line-removal hit test (`ImageView::hit_line`): the
+/// first placed line whose on-screen segment lies within `LINE_HIT_PX`
+/// of the point — the only way to remove a line (the Line tool only
+/// adds). With the default full-canvas view (`0 0 160 160`) and a
+/// 160×160 image rect, SVG units and screen px are 1:1, so the segment
+/// from (60, 60) to (100, 60) is the screen segment of the same
+/// coordinates.
+#[test]
+fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
+    let mut image = image();
+    image.doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(60.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.squares.push(Rectangle {
+        id: 2,
+        center: egui::pos2(100.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.add_line(1, 2); // line id 1, endpoints (60, 60) and (100, 60)
+    let img_rect =
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // on the segment (its midpoint) and within tolerance…
+    assert_eq!(image.hit_line(egui::pos2(80.0, 60.0), img_rect), Some(1));
+    assert_eq!(image.hit_line(egui::pos2(80.0, 62.5), img_rect), Some(1));
+    // …but a point beyond `LINE_HIT_PX` (3 px) misses:
+    assert_eq!(image.hit_line(egui::pos2(80.0, 63.5), img_rect), None);
+}
+
 #[test]
 fn square_center_maps_the_rectangle_id_to_its_center() {
     let mut doc = Document::new(42);
@@ -270,4 +302,47 @@ fn the_non_select_cleanup_keeps_the_line_tool_aids() {
     // there for the second click to commit against:
     assert_eq!(image.interaction.line_pending, Some(1));
     assert_eq!(image.interaction.line_preview, Some((1, 2)));
+}
+
+/// Regression: the `update_square_drag` early return (this cleanup)
+/// runs every frame while *any* non-Select tool is active — the Delete
+/// tool included. Clearing the Delete tool's line hover hint here would
+/// wipe it on the very frame `update_delete` sets it (and re-mark the
+/// content dirty every frame while a line is hovered): `update_delete`
+/// owns the hint (its own early return clears it when the tool
+/// switches away).
+#[test]
+fn the_non_select_cleanup_keeps_the_delete_line_hint() {
+    let mut image = image();
+    image.interaction.line_hint = Some(1);
+    image.render.content_dirty = false;
+    // The per-frame non-Select cleanup (what `update_square_drag` runs
+    // while the Delete tool is active):
+    image.clear_non_select_state();
+    // …keeps the Delete tool's line hover hint (and marks no spurious
+    // dirty):
+    assert_eq!(image.interaction.line_hint, Some(1));
+    assert!(!image.render.content_dirty);
+}
+
+/// The Delete tool's line hover hint (`line_hint`) clears when the
+/// Delete tool switches away — the early return of `update_delete` is
+/// the single source of truth (like the Add tool's ghost and the Line
+/// tool's aids), so a stale highlight never survives the tool switch;
+/// and the clear of an already-cleared hint is a no-op (no spurious
+/// `content_dirty` — the per-frame double-clear bug the Line-tool-aid
+/// invariant guards against).
+#[test]
+fn the_delete_line_hint_clears_when_the_tool_switches_away() {
+    let mut image = image();
+    image.interaction.line_hint = Some(1);
+    // The Delete tool's own early return (what `update_delete` runs
+    // while another tool is active):
+    image.clear_line_hint();
+    assert_eq!(image.interaction.line_hint, None);
+    assert!(image.render.content_dirty);
+    // clearing an already-cleared hint is a no-op:
+    image.render.content_dirty = false;
+    image.clear_line_hint();
+    assert!(!image.render.content_dirty);
 }
