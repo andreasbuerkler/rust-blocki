@@ -444,5 +444,5 @@ impl Buttons {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/buttons_tests.rs"]
+#[path = "../test/buttons_tests.rs"]
 mod tests;

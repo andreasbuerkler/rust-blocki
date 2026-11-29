@@ -139,5 +139,5 @@ pub(crate) fn clamp_view(view: egui::Rect) -> egui::Rect {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/view_tests.rs"]
+#[path = "../test/view_tests.rs"]
 mod tests;

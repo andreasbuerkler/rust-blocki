@@ -3,7 +3,7 @@
 How to work on this codebase. What the app **is and does** is described in
 [FEATURES.md](FEATURES.md); what it **must satisfy** (user-confirmed
 invariants and the hard constraints) is in [REQUIREMENTS.md](REQUIREMENTS.md).
-The current class diagram is [diagram.md](diagram.md).
+The current class diagram is [DIAGRAM.md](DIAGRAM.md).
 
 These three files together are the project documentation — keep them in sync
 with the code (see [Conventions](#conventions)).
@@ -49,7 +49,7 @@ feature), `rfd` 0.15 (native file dialogs), `serde` + `serde_json`
 (saved-file metadata).
 
 **Tests:** one `<module>_tests.rs` per module in
-[tests/unit/](../tests/unit/), pulled into the crate as
+[test/](../test/), pulled into the crate as
 `crate::<module>::tests` by a `#[path]` declaration at the end of each
 `src/<module>.rs` (the why and the gotcha are in [Testing](#testing)).
 
@@ -74,14 +74,15 @@ The `[profile.release]` in [Cargo.toml](../Cargo.toml) (lto, strip,
 `cargo test` runs the unit tests; keep them green (see
 [Conventions](#conventions)).
 
-They live in [tests/unit/](../tests/unit/) — one `<module>_tests.rs` per
+They live in [test/](../test/) — one `<module>_tests.rs` per
 module — pulled into the crate as `crate::<module>::tests` by a
-`#[cfg(test)] #[path = "../tests/unit/<module>_tests.rs"] mod tests;`
+`#[cfg(test)] #[path = "../test/<module>_tests.rs"] mod tests;`
 declaration at the end of the corresponding `src/<module>.rs`. The crate is
 binary-only with no lib target, so tests must stay in-crate to see
-`pub(crate)` items; a file directly in `tests/` would be auto-detected by
-cargo as a separate integration test crate, which is why the `unit/`
-subdirectory matters. `model`'s test module is declared `pub(crate)` so the
+`pub(crate)` items. The folder is `test/` (singular) on purpose: cargo
+auto-detects `tests/` (a file directly there would become a separate
+integration test crate), so the `test/` files are compiled solely through
+the `#[path]` declarations. `model`'s test module is declared `pub(crate)` so the
 other modules' tests can reuse its `sample_rectangle` fixture.
 
 **Gotcha:** deleting or renaming a `#[path]` declaration silently orphans
@@ -128,7 +129,7 @@ Coding gotchas learned the hard way:
 - Use `_f32` suffixes on float literals passed to f32 APIs.
 - `egui::Rect` exposes `min`/`max` positions — no `min_x`/`max_x` fields;
   use `rect.min.x`, `rect.max.y`.
-- `tests/unit/*.rs` are **not** standalone compile targets: each is pulled
+- `test/*.rs` are **not** standalone compile targets: each is pulled
   into the crate by a `#[path]` declaration at the end of its
   `src/<module>.rs` — deleting or renaming that declaration silently orphans
   the test file (no compile error).
@@ -176,6 +177,6 @@ notes](FEATURES.md#implementation-notes)):
 - Keep `cargo test` green — it covers the SVG builder and the save/load
   metadata round-trip.
 - After **each code change**, regenerate the class diagram: run
-  `auto-uml --lang rust --code-block --destination doc/diagram.md
+  `auto-uml --lang rust --code-block --destination doc/DIAGRAM.md
   --source-code src` from [gui-example/](../) (its paths are relative) so
-  [diagram.md](diagram.md) stays in sync with the code.
+  [DIAGRAM.md](DIAGRAM.md) stays in sync with the code.

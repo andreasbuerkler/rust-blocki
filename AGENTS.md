@@ -12,4 +12,4 @@ All project documentation lives in [gui-example/doc/](gui-example/doc/):
 - [REQUIREMENTS.md](gui-example/doc/REQUIREMENTS.md) — all requirements:
   the user-confirmed invariants and hard constraints. Do not change their
   behavior without asking.
-- [diagram.md](gui-example/doc/diagram.md) — the current class diagram.
+- [DIAGRAM.md](gui-example/doc/DIAGRAM.md) — the current class diagram.

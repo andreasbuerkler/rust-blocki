@@ -340,5 +340,5 @@ pub(crate) fn cursor_for_dir(dir: egui::ResizeDirection) -> egui::CursorIcon {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/window_tests.rs"]
+#[path = "../test/window_tests.rs"]
 mod tests;

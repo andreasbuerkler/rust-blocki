@@ -438,5 +438,5 @@ pub(crate) fn resize_square(
 // `pub(crate)` so the other modules' tests (e.g. `svg`) can reuse
 // the `sample_rectangle` fixture defined in the test file.
 #[cfg(test)]
-#[path = "../tests/unit/model_tests.rs"]
+#[path = "../test/model_tests.rs"]
 pub(crate) mod tests;

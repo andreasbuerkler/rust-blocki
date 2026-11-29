@@ -4,7 +4,7 @@ What the app **is and does**: features, the interaction model, and the
 implementation notes. How to work on the code (build, test, gotchas,
 conventions) is in [DEVELOPERS.md](DEVELOPERS.md); the hard requirements
 and user-confirmed invariants are in [REQUIREMENTS.md](REQUIREMENTS.md).
-The current class diagram is [diagram.md](diagram.md).
+The current class diagram is [DIAGRAM.md](DIAGRAM.md).
 
 ## Overview
 
@@ -22,7 +22,7 @@ rasterized (resvg) into the shared texture.
 
 The code is split into small modules — the module map is in
 [DEVELOPERS.md → Project structure](DEVELOPERS.md#project-structure),
-and the current class layout is in [diagram.md](diagram.md).
+and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
 
 ## Features
 
@@ -570,7 +570,7 @@ a button.
   native move/resize we started is not one: the `Window`'s
   `grab_release_lost` flag is set by `Window::move_or_resize` and the
   pure gate `primary_really_held` (unit-tested in
-  [tests/unit/image_view_tests.rs](../tests/unit/image_view_tests.rs))
+  [test/image_view_tests.rs](../test/image_view_tests.rs))
   clears it once the down state recovers or a fresh press lands over the
   image — a press that cannot have initiated the native op — so the
   ghost is not dead after a window drag/resize — and it is cleared when

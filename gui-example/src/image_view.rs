@@ -1255,5 +1255,5 @@ pub(crate) fn image_rect(width: f32, height: f32) -> egui::Rect {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/image_view_tests.rs"]
+#[path = "../test/image_view_tests.rs"]
 mod tests;

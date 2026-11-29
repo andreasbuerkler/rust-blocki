@@ -393,5 +393,5 @@ pub(crate) fn build_svg(
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/svg_tests.rs"]
+#[path = "../test/svg_tests.rs"]
 mod tests;

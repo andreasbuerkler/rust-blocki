@@ -454,5 +454,5 @@ pub(crate) fn parse_saved_svg(svg: &str) -> Result<(Vec<Rectangle>, Vec<Line>, e
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/file_io_tests.rs"]
+#[path = "../test/file_io_tests.rs"]
 mod tests;
