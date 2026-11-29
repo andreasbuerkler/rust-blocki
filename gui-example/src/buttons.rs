@@ -4,6 +4,8 @@
 //! six),
 //! the active tool (selected by the Add / Line / Select / Delete tool
 //! buttons),
+//! the row-1 center file-name label (`file_name_label` — the loaded or
+//! last-saved file's name, "not saved" in a fresh session),
 //! and the pure two-row geometry (`ButtonRects`, `button_rows`,
 //! `round_button`).
 //!
@@ -15,9 +17,11 @@
 //! (row 1 in `window.rs`: Minimize a short horizontal line, Fullscreen
 //! a screen outline, Close an ×).
 
+use std::borrow::Cow;
+
 use eframe::egui;
 
-use crate::layout::{MARGIN, ROW_1_BOTTOM, ROW_2_BOTTOM, ROW_2_TOP, ROW_TOP};
+use crate::layout::{MARGIN, ROW_1_BOTTOM, ROW_2_BOTTOM, ROW_2_TOP, ROW_HEIGHT, ROW_TOP};
 use crate::model::Tool;
 
 /// Corner radius for the pill buttons ([`round_button`]): a value large
@@ -285,6 +289,88 @@ fn status_label(ui: &egui::Ui, rect: egui::Rect, status: Option<&str>) {
             egui::FontId::proportional(12.0_f32),
             egui::Color32::from_gray(230),
         );
+    }
+}
+
+/// The maximum width (px) of the row-1 file-name label at a given window
+/// width: the label is centered in the row, and the row's window controls
+/// (see [`button_rows`]) span from the Minimize button to the right
+/// margin — keep the label clear of them (the same span is reserved on
+/// the left; the right side is the binding one). Clamped to 60 px so the
+/// label never gets a zero or negative width at degenerate widths.
+///
+/// Pure over the width, so it is unit-tested directly.
+pub(crate) fn file_label_max_width(width: f32) -> f32 {
+    let right_span = width - button_rows(width).minimize.min.x;
+    (width - 2.0_f32 * right_span).max(60.0_f32)
+}
+
+/// Shrink `text` (dropping characters from the end, appending an
+/// ellipsis) until it fits `max_width` px in the label font — so a long
+/// file name can never collide with the row-1 window controls at narrow
+/// widths.
+///
+/// Needs the egui font definitions (`ui.fonts`), so it is not
+/// unit-tested (the repo's no-egui-`Context` test pattern).
+fn truncate_to_width<'a>(ui: &egui::Ui, text: &'a str, max_width: f32) -> Cow<'a, str> {
+    let font = egui::FontId::proportional(12.0_f32);
+    let color = egui::Color32::from_gray(230);
+    let fits = |s: &str| {
+        // `font.clone()`: the closure must stay `Fn` (the font is not
+        // `Copy` in egui 0.29), so capture the font by reference.
+        ui.fonts(|f| f.layout_no_wrap(s.to_string(), font.clone(), color).size().x) <= max_width
+    };
+    if fits(text) {
+        return Cow::Borrowed(text);
+    }
+    // Drop characters from the end (one at a time) until "prefix…" fits;
+    // the byte indices of `char_indices` are character boundaries.
+    for (i, _) in text.char_indices().rev() {
+        let candidate = format!("{}…", &text[..i]);
+        if fits(&candidate) || i == 0 {
+            return Cow::Owned(candidate);
+        }
+    }
+    Cow::Owned("…".to_owned())
+}
+
+/// Draw the current file name (the row-1 center label): the loaded or
+/// last-saved file's name, so the user sees which file the image belongs
+/// to — the app shell passes `"not saved"` in a fresh session (from
+/// `FileIo::current_file`, `None` until the first successful save or
+/// load).
+///
+/// Plain painter text (the `status_label` idiom — no layout space),
+/// centered in row 1 (`width / 2`, the row's vertical center), 12 px in
+/// the label gray. A name wider than `file_label_max_width(width)` is
+/// truncated with an ellipsis (`truncate_to_width`); when `full_path` is
+/// set it is shown as hover text over the label, so the full path stays
+/// reachable. The hover claim sits over the row-1 center, where no other
+/// widget is registered (the window controls are top-right, the canvas
+/// starts below row 2).
+pub(crate) fn file_name_label(
+    ui: &mut egui::Ui,
+    width: f32,
+    name: &str,
+    full_path: Option<&str>,
+) {
+    let font = egui::FontId::proportional(12.0_f32);
+    let color = egui::Color32::from_gray(230);
+    let text = truncate_to_width(ui, name, file_label_max_width(width));
+    // The drawn text's width (for the hover region below) — measured
+    // before `painter().text` moves `text` and `font`.
+    let galley_width = ui
+        .fonts(|f| f.layout_no_wrap(text.to_string(), font.clone(), color).size().x);
+    let center = egui::pos2(width / 2.0, (ROW_TOP + ROW_1_BOTTOM) / 2.0);
+    ui.painter().text(center, egui::Align2::CENTER_CENTER, text, font, color);
+    if let Some(full_path) = full_path {
+        // Hover region around the drawn text (measured width + 8 px
+        // padding, row-1 height) — nothing else is registered over the
+        // row-1 center, so the claim cannot steal any interaction.
+        let rect =
+            egui::Rect::from_center_size(center, egui::vec2(galley_width + 8.0_f32, ROW_HEIGHT));
+        ui.interact(rect, egui::Id::new("file_name_label"), egui::Sense::hover())
+            .on_hover_text(full_path);
     }
 }
 

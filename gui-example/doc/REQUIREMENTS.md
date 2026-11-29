@@ -26,6 +26,11 @@ works, the geometry, the mechanisms, and the test list) are in
     same 28×28 icon size**.
 - The icons are drawn as shapes, never glyphs.
 - The active tool renders in a solid “selected” state.
+- **Row-1 center file-name label:** shows the loaded or last-saved file's
+  name; `"not saved"` before any successful save or load (the last
+  successful save or load wins). The full path is the hover tooltip over
+  the label; a name too wide for the row is truncated with an ellipsis so
+  it never collides with the window controls.
 
 ## Image area
 

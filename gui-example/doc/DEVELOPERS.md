@@ -124,7 +124,13 @@ placed line is restyled in place with the edge-hover idiom — the darker,
 thicker stroke — while the other lines keep theirs and the save path
 never carries the restyle), and the hint-clearing invariant (the
 `update_delete` early return clears the hint; `clear_non_select_state`
-must not — no spurious per-frame re-raster).
+must not — no spurious per-frame re-raster); the row-1 file-name label
+(`file_name_of` shows the last path component — componentless paths like
+`..` fall back to the display form; `file_label_max_width` keeps the
+label clear of the window controls, clamped to 60 px; `current_file`
+starts `None`, so a fresh session shows `"not saved"`; `truncate_to_width`
+and `file_name_label` are egui-font-dependent and untested by the
+repo's no-`Context` convention).
 
 ## Gotchas (egui 0.29)
 

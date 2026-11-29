@@ -26,8 +26,10 @@ use crate::svg::{build_svg, hex_color, hex_rgb, BuildOptions, RX, STROKE_DEFAULT
 use crate::view::clamp_view;
 
 /// The file I/O: the native Save/Load dialogs (rfd), the `std::fs`
-/// read/write, and the Save/Load feedback labels (shown on their buttons
-/// for a couple of seconds, then the labels revert).
+/// read/write, the Save/Load feedback labels (shown on their buttons
+/// for a couple of seconds, then the labels revert), and the current
+/// file (the last file the image was saved to or loaded from — shown
+/// centered in row 1, see `file_name_label` in the buttons module).
 ///
 /// Owns no editing state: `save` reads the `ImageView`'s document and
 /// raster size (`ImageView::save_inputs`), `load` applies the parsed
@@ -41,15 +43,23 @@ pub struct FileIo {
     /// Shown on the Load button for a couple of seconds, then the label
     /// reverts to "Load".
     load_feedback: Option<Feedback>,
+    /// The last file the current image was written to (a successful
+    /// save) or read from (a successful load) — the most recent
+    /// successful attempt wins, like the "current file" of an editor.
+    /// Shown by its name centered in row 1 (the app shell maps it to
+    /// the display label; `"not saved"` while this is `None`, i.e. in
+    /// a fresh session before any successful save or load).
+    current_file: Option<std::path::PathBuf>,
 }
 
 impl FileIo {
     /// Construct the file I/O with no attempt yet (both feedback labels
-    /// default).
+    /// default, no current file).
     pub fn new() -> Self {
         Self {
             save_feedback: None,
             load_feedback: None,
+            current_file: None,
         }
     }
 
@@ -93,8 +103,13 @@ impl FileIo {
         };
 
         match std::fs::write(&path, svg) {
-            Ok(()) => self.save_feedback =
-                Some(Feedback::success(now, format!("Saved to {}", path.display()))),
+            Ok(()) => {
+                // The image now belongs to this file — the row-1 label
+                // shows its name until the next successful save/load.
+                self.save_feedback =
+                    Some(Feedback::success(now, format!("Saved to {}", path.display())));
+                self.current_file = Some(path);
+            }
             Err(err) => {
                 self.save_feedback = Some(Feedback::failure(now, format!("Save failed: {err}")))
             }
@@ -143,6 +158,8 @@ impl FileIo {
                 // the texture is rebuilt on the next frame.
                 let (sq_count, line_count) = (squares.len(), lines.len());
                 view.apply_load(squares, lines, saved_view);
+                // The image now belongs to this file — the row-1 label
+                // shows its name until the next successful save/load.
                 self.load_feedback = Some(Feedback::success(
                     now,
                     format!(
@@ -150,6 +167,7 @@ impl FileIo {
                         sq_count, line_count, path.display()
                     ),
                 ));
+                self.current_file = Some(path);
             }
             Err(err) => self.load_feedback = Some(Feedback::failure(now, err)),
         }
@@ -166,6 +184,25 @@ impl FileIo {
     pub fn load_feedback(&self) -> &Option<Feedback> {
         &self.load_feedback
     }
+
+    /// The last file the current image was saved to or loaded from
+    /// (`None` in a fresh session, before any successful save or load)
+    /// — the app shell shows its name centered in row 1 (`"not saved"
+    ///` when `None`).
+    pub fn current_file(&self) -> Option<&std::path::Path> {
+        self.current_file.as_deref()
+    }
+}
+
+/// The display name of a saved/loaded file for the row-1 label: the
+/// last path component (the file name, lossy-encoded), or the full
+/// display form for a path without a file-name component (e.g. `..`).
+///
+/// Pure over the path (no egui), so it is unit-tested directly.
+pub(crate) fn file_name_of(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 /// Build the saved-file SVG: the squares and the placed lines on a

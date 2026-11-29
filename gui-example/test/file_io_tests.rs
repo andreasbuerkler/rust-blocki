@@ -354,3 +354,22 @@ fn load_skips_malformed_entries_and_keeps_ids_contiguous() {
     assert_eq!(lines[0].from, 1);
     assert_eq!(lines[0].to, 2);
 }
+
+#[test]
+fn current_file_is_none_before_any_attempt() {
+    // A fresh session shows "not saved" in the row-1 center label (the
+    // app shell maps `None` to that string) until the first successful
+    // save or load.
+    assert!(FileIo::new().current_file().is_none());
+}
+
+#[test]
+fn file_name_of_uses_the_last_path_component() {
+    // The row-1 label shows only the file name (the last component):
+    assert_eq!(file_name_of(std::path::Path::new("/a/b/c.svg")), "c.svg");
+    // A bare file name (no directory components) stays as-is:
+    assert_eq!(file_name_of(std::path::Path::new("c.svg")), "c.svg");
+    // A path without a file-name component (e.g. `..`) falls back to
+    // the full display form:
+    assert_eq!(file_name_of(std::path::Path::new("..")), "..");
+}

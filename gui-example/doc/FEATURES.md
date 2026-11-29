@@ -160,6 +160,9 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   canvas size — enough to reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
   (hover for the full message, e.g. the saved path), then disappears.
+  The saved file's name is then shown centered in row 1 — the file-name
+  label (see the Implementation-notes bullet below) — until the next
+  successful save or load.
 - **Load button** in row 2, right of Save (icon: an up arrow out of a tray,
   same style as the other row-2 buttons): opens a native “Open” dialog (`rfd`) and loads a saved
   SVG image — it extracts the `<metadata>` JSON that Save embeds and
@@ -176,6 +179,9 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   While the attempt is still fresh, a `Loaded`/`Failed` status appears next
   to the button (hover for the full message, e.g. “Loaded 3 rectangle(s) and
   2 line(s) from /path/to/file.svg” or the parse error), then disappears.
+  The loaded file's name is then shown centered in row 1 — the file-name
+  label (see the Implementation-notes bullet below) — until the next
+  successful save or load.
 - **Zoom:** scroll wheel over the image, cursor-anchored, view size
   clamped to 20–640 SVG units **on both dimensions** (the limits adapt
   to the image area's aspect, so one axis never exceeds them); the view
@@ -346,6 +352,21 @@ a button.
   10 px below them); a click on a button can never fall through to a window
   drag or a resize, because `window_action_at` returns no window action over
   a button and the button's own `click_and_drag` claim handles the click.
+- **File-name label (row 1 center):** the loaded or last-saved file's
+  name, centered in row 1 between the left edge and the window controls
+  (`file_name_label`): plain painter text — the same idiom as the
+  Save/Load status labels (12 px, gray 230, no layout space), drawn at
+  the row's vertical center (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The
+  app shell computes the text from `FileIo::current_file`: `None` (no
+  successful save or load yet) renders as `"not saved"`; otherwise the
+  file name only (last path component, lossy — `file_name_of`), the full
+  path staying reachable as a hover tooltip over the label (a hover-only
+  claim over the measured text width + 8 px, row-1 height; nothing else
+  is registered over the row-1 center). A name wider than
+  `file_label_max_width(width)` — `width − 2 × (10 + 3×28 + 2×7)` px, the
+  window-controls span reserved on both sides, clamped to 60 px — is
+  truncated with an ellipsis (`truncate_to_width`), so it can never
+  collide with the controls at narrow widths.
 - **Squares (SVG-only):** `struct Rectangle { id, center, size, color }` in
   SVG units (the canvas is `0..160`; the visible view can extend beyond
   it — zoom/pan — and squares may live anywhere in the visible image);

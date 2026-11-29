@@ -76,3 +76,16 @@ fn button_rows_stay_inside_and_ordered_at_any_width() {
         assert!(save.min.y >= close.max.y);
     }
 }
+
+#[test]
+fn file_label_max_width_keeps_the_row1_controls_clear() {
+    // The label is centered in row 1, and the three window controls
+    // span from `width - (10 + 3*28 + 2*7)` = `width - 108` to the
+    // right margin — so the label may use at most `width - 2*108`
+    // (the same span is reserved on the left).
+    assert_eq!(file_label_max_width(508.0_f32), 292.0_f32);
+    assert_eq!(file_label_max_width(480.0_f32), 264.0_f32); // min width
+    // Degenerate widths are clamped to a 60 px minimum:
+    assert_eq!(file_label_max_width(100.0_f32), 60.0_f32);
+    assert_eq!(file_label_max_width(0.0_f32), 60.0_f32);
+}

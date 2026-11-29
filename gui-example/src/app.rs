@@ -17,9 +17,9 @@
 
 use eframe::egui;
 
-use crate::buttons::{button_rows, Buttons, IoAction};
+use crate::buttons::{button_rows, file_name_label, Buttons, IoAction};
 use crate::feedback::Feedback;
-use crate::file_io::FileIo;
+use crate::file_io::{file_name_of, FileIo};
 use crate::image_view::{image_rect, ImageView};
 use crate::window::{Window, WIN_RADIUS};
 
@@ -89,6 +89,14 @@ impl eframe::App for App {
             "Loaded",
             "Load a saved SVG image (replaces the current image)",
         );
+        // The row-1 center file-name label (see `file_name_label`):
+        // the loaded or last-saved file's name, "not saved" in a fresh
+        // session (no successful save or load yet). Owned strings,
+        // because the panel closure borrows `self` mutably.
+        let (file_label, file_path) = match self.io.current_file() {
+            Some(path) => (file_name_of(path), Some(path.display().to_string())),
+            None => ("not saved".to_owned(), None),
+        };
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none()) // transparent: we paint the background ourselves
@@ -165,6 +173,12 @@ impl eframe::App for App {
             self.window.minimize_button(ctx, ui, rows.minimize);
             self.window.full_screen_button(ctx, ui, rows.fullscreen);
             self.window.close_button(ctx, ui, rows.close);
+
+            // Row-1 center file-name label: the loaded or last-saved
+            // file's name ("not saved" until the first successful save
+            // or load), centered in row 1 between the left edge and the
+            // window controls (see `file_name_label`).
+            file_name_label(ui, panel.width(), &file_label, file_path.as_deref());
         });
     }
 }

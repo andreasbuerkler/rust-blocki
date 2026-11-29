@@ -87,11 +87,13 @@ classDiagram
     class FileIo {
         -save_feedback: Option~Feedback~
         -load_feedback: Option~Feedback~
+        -current_file: Option~std::path::PathBuf~
         +new() Self
         +save(ctx: Context, view: &ImageView) void
         +load(ctx: Context, view: &mut ImageView) void
         +save_feedback() &Option~Feedback~
         +load_feedback() &Option~Feedback~
+        +current_file() Option~&std::path::Path~
     }
     class MetaDoc {
         -format: String
