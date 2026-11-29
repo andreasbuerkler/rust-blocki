@@ -59,6 +59,39 @@ fn add_square_at_places_the_pre_rolled_side_and_rolls_the_next() {
 }
 
 #[test]
+fn apply_load_after_a_partial_load_keeps_ids_unique() {
+    // A saved file with a malformed rectangle entry in the middle (the
+    // parser skips it): after `apply_load`, the next Add must not
+    // collide with an existing id. (The old index-based reassignment
+    // gave the kept squares ids [1, 3] while `apply_load` set
+    // `next_id = 3`, so the new square would have shared id 3 with the
+    // second one — Delete would have removed both.)
+    let svg = r##"<svg><metadata>{
+        "viewBox": [0, 0, 160, 160],
+        "rectangles": [
+            {"id": 5, "x": 70,  "y": 70,  "width": 20, "height": 20, "fill": "#ff7a59"},
+            {"id": 6, "x": 30,  "y": 30,  "width": 0,  "height": 20, "fill": "#5ee191"},
+            {"id": 8, "x": 110, "y": 110, "width": 20, "height": 20, "fill": "#7db9ff"}
+        ]
+    }</metadata></svg>"##;
+    let (squares, lines, view) = crate::file_io::parse_saved_svg(svg).unwrap();
+    let mut image = image();
+    image.apply_load(squares, lines, view);
+    // the two kept squares are ids 1..2, so the next id is 3:
+    assert_eq!(image.doc.squares.iter().map(|s| s.id).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(image.doc.next_id, 3);
+    // and the next placement really gets a fresh id:
+    image.doc.add_square_at(egui::pos2(20.0, 20.0));
+    let ids: Vec<u32> = image.doc.squares.iter().map(|s| s.id).collect();
+    assert_eq!(ids, vec![1, 2, 3]);
+    assert_eq!(
+        ids.len(),
+        ids.iter().collect::<std::collections::HashSet<_>>().len(),
+        "ids must stay unique"
+    );
+}
+
+#[test]
 fn real_hold_hides_the_ghost() {
     // A plain hold (no lost release) is real → held:
     assert_eq!(primary_really_held(true, false, false), (true, false));

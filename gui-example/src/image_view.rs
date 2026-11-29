@@ -24,7 +24,7 @@ use crate::model::{
     svg_to_screen, DragState, IMG_SIZE, Line, LINE_HIT_PX, PALETTE, Rectangle, RectangleHint,
     SQ_SIDE_MAX, SQ_SIDE_MIN, Tool,
 };
-use crate::svg::build_screen_svg;
+use crate::svg::{build_screen_svg, ScreenAids};
 use crate::view::{
     clamp_view, clampf, fit_view_aspect, needs_refit, RASTER_OVERSAMPLE, reset_view, view_inside,
     view_past_zoom_in_headroom, view_width_limits,
@@ -480,15 +480,18 @@ impl ImageView {
         if needs_render {
             // Free the old GPU texture before uploading the new one.
             self.render.svg_texture = None;
+            let aids = ScreenAids {
+                hint: self.interaction.hint,
+                preview: self.interaction.preview,
+                pending: self.interaction.line_pending,
+                preview_line: self.interaction.line_preview,
+            };
             let svg = build_screen_svg(
                 &self.doc.squares,
                 &self.doc.lines,
                 region,
                 raster,
-                self.interaction.hint,
-                self.interaction.preview,
-                self.interaction.line_pending,
-                self.interaction.line_preview,
+                aids,
             ); // grid + hover hint + add preview + line pending/preview, no metadata
             let size_hint = egui::SizeHint::Size(raster.x as u32, raster.y as u32);
             match egui_extras::image::load_svg_bytes_with_size(svg.as_bytes(), Some(size_hint)) {

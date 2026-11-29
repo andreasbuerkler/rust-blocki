@@ -1,0 +1,179 @@
+# Developer & agent instructions
+
+How to work on this codebase. What the app **is and does** is described in
+[FEATURES.md](FEATURES.md); what it **must satisfy** (user-confirmed
+invariants and the hard constraints) is in [REQUIREMENTS.md](REQUIREMENTS.md).
+The current class diagram is [diagram.md](diagram.md).
+
+These three files together are the project documentation — keep them in sync
+with the code (see [Conventions](#conventions)).
+
+## Workflow
+
+Plan before code — in this order:
+
+1. **Plan first:** restate the goal in one line, read the relevant code and
+   [FEATURES.md](FEATURES.md) / [REQUIREMENTS.md](REQUIREMENTS.md), and
+   divide the task into ordered sub-steps. Settle the plan before writing
+   code.
+2. **Execute the sub-steps in order:** one after the other — finish a
+   sub-step and verify it (build, `cargo test`, the relevant checks) before
+   starting the next. Re-plan if reality diverges.
+3. **Report:** what changed, how each sub-step was verified, what stays
+   open — including decisions made that were not explicitly asked for.
+
+A trivial one-line fix may skip the explicit plan; verification and the
+report still apply.
+
+## Project structure
+
+A small Rust GUI demo with [eframe](https://github.com/emilk/egui) 0.29,
+split into small modules:
+
+| Module | Responsibility |
+|---|---|
+| [src/main.rs](../src/main.rs) | entry point only: window options + `App::new` |
+| [src/app.rs](../src/app.rs) | the thin `App` shell composing the four domain classes and routing Save/Load clicks, the active tool and the phantom-hold flag between them |
+| [src/window.rs](../src/window.rs) | the `Window` class: window move/resize bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*` consts |
+| [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, `button_row` geometry, `round_button`/`text_button` |
+| [src/image_view.rs](../src/image_view.rs) | the `ImageView` class: SVG texture render, zoom/pan, square add/move/resize/delete, `image_rect`, `primary_really_held` |
+| [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the `<metadata>` JSON schema and its parser) and the Save/Load feedback labels |
+| [src/layout.rs](../src/layout.rs) | window layout geometry: the shared button-row/image margins, row height, row/image gap and bottom margin — the single source of truth for the y 10–38 button row and the y 48 image top |
+| [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback label type: `Feedback` + the `FEEDBACK_SECS` timeout |
+| [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts |
+| [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
+| [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts |
+
+**Dependencies:** `eframe` 0.29, `egui_extras` 0.29 (with the `svg`
+feature), `rfd` 0.15 (native file dialogs), `serde` + `serde_json`
+(saved-file metadata).
+
+**Tests:** one `<module>_tests.rs` per module in
+[tests/unit/](../tests/unit/), pulled into the crate as
+`crate::<module>::tests` by a `#[path]` declaration at the end of each
+`src/<module>.rs` (the why and the gotcha are in [Testing](#testing)).
+
+## Build & run
+
+```sh
+cd gui-example
+env -u RUSTUP_TOOLCHAIN cargo run               # RUSTUP_TOOLCHAIN is broken on this machine — always unset it
+env -u RUSTUP_TOOLCHAIN cargo build --release   # size-optimized profile (~9 MB vs ~220 MB debug)
+env -u RUSTUP_TOOLCHAIN cargo test              # unit tests
+```
+
+**Run the app with `--release`.** Dev-profile resvg is ~30× slower per
+re-raster (~46 ms vs ~1.5 ms per pass), so drags stutter in the
+unoptimized build.
+
+The `[profile.release]` in [Cargo.toml](../Cargo.toml) (lto, strip,
+`panic=abort`) is intentional for binary size — keep it.
+
+## Testing
+
+`cargo test` runs the unit tests; keep them green (see
+[Conventions](#conventions)).
+
+They live in [tests/unit/](../tests/unit/) — one `<module>_tests.rs` per
+module — pulled into the crate as `crate::<module>::tests` by a
+`#[cfg(test)] #[path = "../tests/unit/<module>_tests.rs"] mod tests;`
+declaration at the end of the corresponding `src/<module>.rs`. The crate is
+binary-only with no lib target, so tests must stay in-crate to see
+`pub(crate)` items; a file directly in `tests/` would be auto-detected by
+cargo as a separate integration test crate, which is why the `unit/`
+subdirectory matters. `model`'s test module is declared `pub(crate)` so the
+other modules' tests can reuse its `sample_rectangle` fixture.
+
+**Gotcha:** deleting or renaming a `#[path]` declaration silently orphans
+that test file — it stops being compiled into the crate with no error (see
+[Gotchas](#gotchas-egui-029)).
+
+**Coverage:** the SVG builder (grid-only render, grid-free save, one
+`<rect>` per square, custom viewBox/raster size, hover-hint styling (center
+fill, per-edge highlight lines), the Add-preview ghost — 50%-opacity, on top
+of the squares, never saved — and the Line tool (the placed line rendered
+center-to-center below the squares, a line with a missing endpoint skipped,
+the pending-endpoint highlight + dashed preview render)); saved-file
+metadata (the JSON reconstruction data with every rectangle's
+position/size/style + every line's endpoints) and its parsing (round-trip
+load, orphan/self/duplicate lines dropped on load, rejection of files
+without or with invalid metadata, malformed rectangle entries skipped
+with ids kept contiguous 1..n, out-of-range saved-view clamping,
+hex-color parsing); the Add tool's pre-rolled placement side (the placed
+square is exactly the size the preview showed; a fresh side is rolled for
+the next placement) and its "really held" ghost gate (`primary_really_held`:
+a real hold hides the ghost on the commit frame, the phantom hold left by
+the WM's eaten release after a native move/resize does not, and the phantom
+ends on a recovered down state or a fresh press over the image); the
+interaction math (edge hit-test, per-axis anchor, per-axis anchored resize)
+plus the view-inside check and the view clamp that keeps pan/zoom inside the
+placeable region (`[-240, 400]²`); the image-area and view-aspect math
+(`image_rect` fits the window with its margins, `clampf` survives crossing
+zoom bounds, `view_width_limits` keeps both dimensions inside 20–640,
+`fit_view_aspect` keeps the zoom level and the center across window resizes
+and fits a foreign aspect without changing the zoom, `reset_view` shows the
+whole canvas centered); the window-resize geometry (`button_row` reproduces
+the layout at 508 px and stays ordered and inside the window at any width,
+`resize_dir_at` maps edges/corners/interior); and the Line tool's model math
+(`Line::same_pair` dedup, `point_segment_distance` including the degenerate
+zero-length segment).
+
+## Gotchas (egui 0.29)
+
+Coding gotchas learned the hard way:
+
+- `Layout` has no `with_margin` — use `add_space` + shifted rects.
+- No `NativeOptions::clear_color` (override `eframe::App::clear_color`),
+  no `Response::active()`, no `ViewportCommand::Move { delta }`.
+- Use `_f32` suffixes on float literals passed to f32 APIs.
+- `egui::Rect` exposes `min`/`max` positions — no `min_x`/`max_x` fields;
+  use `rect.min.x`, `rect.max.y`.
+- `tests/unit/*.rs` are **not** standalone compile targets: each is pulled
+  into the crate by a `#[path]` declaration at the end of its
+  `src/<module>.rs` — deleting or renaming that declaration silently orphans
+  the test file (no compile error).
+
+egui 0.29 API specifics (where each is used: [FEATURES.md → Implementation
+notes](FEATURES.md#implementation-notes)):
+
+- the default font has no ✕ glyph → draw the × with two `line_segment`
+  calls;
+- Y grows **downward** (`c + vec2(-h, -h)` is the top-left);
+- `Image::new(source)` takes the source only (size comes from
+  `SizedTexture`); set the display size with `.fit_to_exact_size(…)` and
+  crop with `.uv(…)`;
+- `TextureHandle` (owned) is not `Into<SizedTexture>` — pass the reference
+  (`&handle`); `ctx.load_texture` takes `TextureOptions` (e.g.
+  `TextureOptions::LINEAR`), not a bare `TextureFilter`;
+- SVG string literals containing hex colors must stay raw strings —
+  `r##"..."##` if they include a `"#` sequence (e.g. `fill="#ff0000"`),
+  since `r#"..."#` terminates at the first `"#`;
+- `Color32::r/g/b` are *methods* in 0.29 (not fields), and
+  `Color32::to_hex()` returns an 8-digit RGBA hex string — format
+  `r()/g()/b()` yourself when a 6-digit `#rrggbb` is needed;
+- `Sense::drag()` does not include clicks → use
+  `Sense::click_and_drag()` where click *and* drag must be claimable;
+- `Response::dragged()` is button-agnostic → test
+  `dragged_by(PointerButton::Primary)` (or the raw secondary pointer state)
+  to tell left-drag from right-drag;
+- widget priority = registration order (last = topmost), and a click-only
+  widget over a drag-only widget reports *both* → register window-drag
+  first, then canvas, then buttons, and give the buttons `click_and_drag`;
+- per-frame `Response::dragged()`/claims are unreliable for drags over
+  dynamic content: the claim only holds while the pointer stays inside the
+  rect, and during a long re-raster the pointer flies past it → the drag
+  silently drops. Drive both the square drag and the pan from raw
+  `PointerState` (`pressed`/`released`/`interact_pos`/`delta`) instead.
+
+## Conventions
+
+- Keep the documentation in sync with the code: behavior changes go to
+  [FEATURES.md](FEATURES.md), requirement/invariant changes go to
+  [REQUIREMENTS.md](REQUIREMENTS.md), and implementation/build/gotcha
+  changes go to this file (dependency-set changes are noted here).
+- Keep `cargo test` green — it covers the SVG builder and the save/load
+  metadata round-trip.
+- After **each code change**, regenerate the class diagram: run
+  `auto-uml --lang rust --code-block --destination doc/diagram.md
+  --source-code src` from [gui-example/](../) (its paths are relative) so
+  [diagram.md](diagram.md) stays in sync with the code.

@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::model::tests::sample_rectangle;
-use crate::svg::build_screen_svg;
+use crate::svg::{build_screen_svg, ScreenAids};
 
 #[test]
 fn empty_svg_save_has_no_grid() {
@@ -93,7 +93,7 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
         serde_json::from_str(metadata_text(&saved_empty).unwrap()).unwrap();
     assert!(json_empty["rectangles"].as_array().unwrap().is_empty());
     // the on-screen build never carries the metadata:
-    let screen = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None, None, None, None);
+    let screen = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), ScreenAids::default());
     assert!(!screen.contains("<metadata>"));
 }
 
@@ -175,10 +175,7 @@ fn load_rejects_files_without_usable_metadata() {
         &[],
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(640.0, 640.0),
-        None,
-        None,
-        None,
-        None,
+        ScreenAids::default(),
     );
     assert!(parse_saved_svg(&screen).is_err());
     // a hand-rolled SVG without any <metadata> element:
@@ -324,6 +321,35 @@ fn parse_saved_svg_remaps_dedupes_and_drops_invalid_lines() {
     // only the first valid, unique line survives, remapped to the new
     // ids (7 → 1, 9 → 2): the reverse is the same unordered pair, the
     // self-loop and the missing endpoints are dropped:
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].from, 1);
+    assert_eq!(lines[0].to, 2);
+}
+
+#[test]
+fn load_skips_malformed_entries_and_keeps_ids_contiguous() {
+    // Hand-written metadata: the middle rectangle is malformed (zero
+    // width) and must be skipped — but the kept rectangles still get
+    // contiguous ids 1..n in document order. (The old code assigned
+    // ids from the list *index*, so this file yielded ids [1, 3] — a
+    // gap that collided with `apply_load`'s `next_id = n + 1`.)
+    let svg = r##"<svg><metadata>{
+        "viewBox": [0, 0, 160, 160],
+        "rectangles": [
+            {"id": 5, "x": 70,  "y": 70,  "width": 20, "height": 20, "fill": "#ff7a59"},
+            {"id": 6, "x": 30,  "y": 30,  "width": 0,  "height": 20, "fill": "#5ee191"},
+            {"id": 8, "x": 110, "y": 110, "width": 20, "height": 20, "fill": "#7db9ff"}
+        ],
+        "lines": [
+            {"from": 5, "to": 8}
+        ]
+    }</metadata></svg>"##;
+    let (squares, lines, _view) = parse_saved_svg(svg).unwrap();
+    // the malformed entry is skipped…
+    assert_eq!(squares.len(), 2);
+    // …and the kept ids stay contiguous 1..n, not index-based [1, 3]:
+    assert_eq!(squares.iter().map(|s| s.id).collect::<Vec<_>>(), vec![1, 2]);
+    // the line's endpoints are remapped onto the new ids (5 → 1, 8 → 2):
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].from, 1);
     assert_eq!(lines[0].to, 2);

@@ -1,53 +1,28 @@
-# gui-example
+# Functional description
+
+What the app **is and does**: features, the interaction model, and the
+implementation notes. How to work on the code (build, test, gotchas,
+conventions) is in [DEVELOPERS.md](DEVELOPERS.md); the hard requirements
+and user-confirmed invariants are in [REQUIREMENTS.md](REQUIREMENTS.md).
+The current class diagram is [diagram.md](diagram.md).
+
+## Overview
 
 A small Rust GUI demo with [eframe](https://github.com/emilk/egui) 0.29.
-The app is split into small modules: [src/main.rs](../src/main.rs) (entry
-point only: window options + `App::new`), [src/app.rs](../src/app.rs) (the
-thin `App` shell composing the four domain classes and routing Save/Load
-clicks, the active tool and the phantom-hold flag between them),
-[src/window.rs](../src/window.rs) (the `Window` class: window move/resize
-bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*`
-consts), [src/buttons.rs](../src/buttons.rs) (the `Buttons` class:
-Save/Load/tool buttons, active tool, `button_row` geometry,
-`round_button`/`text_button`),
-[src/image_view.rs](../src/image_view.rs) (the `ImageView` class: SVG
-texture render, zoom/pan, square add/move/resize/delete, `image_rect`,
-`primary_really_held`),
-[src/file_io.rs](../src/file_io.rs) (the `FileIo` class: the native
-Save/Load dialogs, `std::fs` read/write, the saved-file format — the save
-flavor of the SVG build plus the `<metadata>` JSON schema and its parser —
-and the Save/Load feedback labels),
-[src/layout.rs](../src/layout.rs) (window layout geometry: the shared
-button-row/image margins, row height, row/image gap and bottom margin —
-the single source of truth for the y 10–38 button row and the y 48
-image top),
-[src/feedback.rs](../src/feedback.rs) (the shared Save/Load
-feedback label type: `Feedback` + the `FEEDBACK_SECS` timeout),
-[src/model.rs](../src/model.rs) (shapes, tools, hit-testing,
-resize math, domain consts), [src/view.rs](../src/view.rs) (view/zoom/pan/aspect math),
-[src/svg.rs](../src/svg.rs) (the on-screen SVG build —
-`build_screen_svg` on top of the shared `build_svg` builder — + the
-square render-style consts: stroke/fill hover colors, `RX`, stroke
-widths, `PREVIEW_OPACITY`)
-(deps: `eframe` 0.29, `egui_extras` 0.29 with the `svg` feature, `rfd` 0.15
-for the native file dialogs, `serde` + `serde_json` for parsing the
-saved-file metadata). Unit tests for each module live in
-[tests/unit/](../tests/unit/) (`<module>_tests.rs`), pulled into the crate
-as `crate::<module>::tests` by a `#[path]` declaration at the end of each
-source file (see the unit-test bullet under Features).
+Instead of static artwork, the app renders a **dynamically generated SVG
+image**: it starts empty (just grid lines on a transparent background) and
+the user can add squares with the **Add** tool (select it, then left-click
+on the image at the desired position), move or resize them with the
+**Select** tool (the default), delete them with the **Delete** tool,
+connect two of them with the **Line** tool (left-click two rectangles),
+and save or load the whole image (Save / Load buttons). Each square is a
+plain `<rect>` inside the SVG string — the app draws **no** GUI elements
+or painter shapes for them; the only pixels come from the SVG being
+rasterized (resvg) into the shared texture.
 
-Instead of a static artwork, the app renders a **dynamically generated SVG
-image**: it starts empty (just grid lines on a transparent
-background) and the user can
-add squares with the **Add** tool (select it, then left-click on the image
-at the desired position), move or resize them with the **Select** tool
-(the default), delete them with the **Delete** tool, connect two of
-them with the **Line** tool (left-click two rectangles), and save or
-load the whole image (Save / Load buttons). Each square is a plain
-`<rect>` inside
-the SVG string — the app draws **no** GUI elements or painter shapes for
-them; the only pixels come from the SVG being rasterized (resvg) into the
-shared texture.
+The code is split into small modules — the module map is in
+[DEVELOPERS.md → Project structure](DEVELOPERS.md#project-structure),
+and the current class layout is in [diagram.md](diagram.md).
 
 ## Features
 
@@ -198,48 +173,6 @@ shared texture.
   removed the square under the cursor) resets the view
   to the whole 160×160 canvas, centered, at the image area's aspect
   (exactly `0 0 160 160` for a square image).
-- **Unit tests** (`cargo test`) live in [tests/unit/](../tests/unit/) — one
-  `<module>_tests.rs` per module, pulled into the crate as
-  `crate::<module>::tests` by a `#[cfg(test)] #[path = "../tests/unit/<module>_tests.rs"] mod tests;`
-  declaration at the end of the corresponding `src/<module>.rs` (the crate
-  is binary-only with no lib target, so tests must stay in-crate to see
-  `pub(crate)` items; a file directly in `tests/` would be auto-detected by
-  cargo as a separate integration test crate, which is why the `unit/`
-  subdirectory matters). `model`'s test module is declared `pub(crate)` so
-  the other modules' tests can reuse its `sample_rectangle` fixture. They
-  cover the SVG builder (grid-only render,
-  grid-free save, one `<rect>` per square, custom viewBox/raster size,
-  hover-hint styling (center fill, per-edge highlight lines),
-  Add-preview ghost — 50%-opacity, on top of the
-  squares, never saved — and the Line tool (the placed line rendered
-  center-to-center below the squares, a line with a missing endpoint
-  skipped, the pending-endpoint highlight + dashed preview render),
-  saved-file metadata — the JSON reconstruction data with every
-  rectangle's position/size/style + every line's endpoints, saved-file
-  metadata parsing — round-trip load (squares and lines),
-  orphan/self/duplicate lines dropped on load, rejection of files without
-  or with invalid metadata, out-of-range saved-view clamping, hex-color
-  parsing) and the Add tool's
-  pre-rolled placement side (the placed square is exactly the size the
-  preview showed; a fresh side is rolled for the next placement), the
-  Add tool's "really held" ghost gate (`primary_really_held`: a real
-  hold hides the ghost on the commit frame, the phantom hold left by
-  the WM's eaten release after a native move/resize does not, and the
-  phantom ends on a recovered down state or a fresh press over the
-  image), the interaction math
-  (edge hit-test, per-axis anchor, per-axis anchored resize) plus the
-  view-inside check and the view clamp that keeps pan/zoom inside the
-  placeable region (`[-240, 400]²`), the image-area and view-aspect
-  math (`image_rect` fits the window with its margins, `clampf`
-  survives crossing zoom bounds, `view_width_limits` keeps both
-  dimensions inside 20–640, `fit_view_aspect` keeps the zoom level and
-  the center across window resizes and fits a foreign aspect without
-  changing the zoom, `reset_view` shows the whole canvas centered), and
-  the window-resize geometry (`button_row` reproduces the layout
-  at 508 px and stays ordered and inside the window at any width,
-  `resize_dir_at` maps edges/corners/interior), and the Line tool's
-  model math (`Line::same_pair` dedup, `point_segment_distance`
-  including the degenerate zero-length segment).
 
 ## Interaction model
 
@@ -356,15 +289,6 @@ Buttons use `Sense::click_and_drag()` (not `click()`): a click-only widget
 on top of a drag-only widget reports **both** (click to the button *and*
 drag to the window), which would start a native window drag while clicking
 a button.
-
-## Build & run
-
-```sh
-cd gui-example
-env -u RUSTUP_TOOLCHAIN cargo run               # RUSTUP_TOOLCHAIN is broken on this machine — always unset it
-env -u RUSTUP_TOOLCHAIN cargo build --release   # size-optimized profile (~9 MB vs ~220 MB debug)
-env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
-```
 
 ## Implementation notes
 
@@ -714,33 +638,3 @@ env -u RUSTUP_TOOLCHAIN cargo test              # unit tests for the SVG builder
 - **Drawing:** `egui::Image::new(&TextureHandle)` +
   `.fit_to_exact_size(img.size())` + `.uv(view sub-rect)` — egui UV and
   SVG both grow downward, so the mapping is direct (no flip).
-- **egui 0.29 quirks:**
-  - default font has no ✕ glyph → draw the × with two `line_segment`
-    calls;
-  - Y grows **downward** (`c + vec2(-h, -h)` is the top-left);
-  - `Image::new(source)` takes the source only (size comes from
-    `SizedTexture`); set the display size with `.fit_to_exact_size(…)` and
-    crop with `.uv(…)`;
-  - `TextureHandle` (owned) is not `Into<SizedTexture>` — pass the
-    reference (`&handle`); `ctx.load_texture` takes `TextureOptions` (e.g.
-    `TextureOptions::LINEAR`), not a bare `TextureFilter`;
-  - SVG string literals containing hex colors must stay raw strings —
-    `r##"..."##` if they include a `"#` sequence (e.g. `fill="#ff0000"`),
-    since `r#"..."#` terminates at the first `"#`;
-  - `Color32::r/g/b` are *methods* in 0.29 (not fields), and
-    `Color32::to_hex()` returns an 8-digit RGBA hex string — format
-    `r()/g()/b()` yourself when a 6-digit `#rrggbb` is needed;
-  - `Sense::drag()` does not include clicks → use
-    `Sense::click_and_drag()` where click *and* drag must be claimable;
-  - `Response::dragged()` is button-agnostic → test
-    `dragged_by(PointerButton::Primary)` (or the raw secondary pointer
-    state) to tell left-drag from right-drag;
-  - widget priority = registration order (last = topmost), and a
-    click-only widget over a drag-only widget reports *both* → register
-    window-drag first, then canvas, then buttons, and give the buttons
-    `click_and_drag` (see *Interaction model* above);
-  - per-frame `Response::dragged()`/claims are unreliable for drags over
-    dynamic content: the claim only holds while the pointer stays inside
-    the rect, and during a long re-raster the pointer flies past it → the
-    drag silently drops. Drive both the square drag and the pan from raw
-    `PointerState` (`pressed`/`released`/`interact_pos`/`delta`) instead.

@@ -3,10 +3,10 @@ use eframe::egui;
 use crate::file_io::svg_metadata;
 use crate::model::{Edges, Line, Rectangle, RectangleHint};
 
-/// The render style of every square: the `<rect>` attributes both the
-/// on-screen build (`build_screen_svg`) and the saved-file metadata
-/// (the `file_io` module's `svg_metadata`) are formatted from these —
-/// one source of truth.
+// The render style of every square: the `<rect>` attributes both the
+// on-screen build (`build_screen_svg`) and the saved-file metadata
+// (the `file_io` module's `svg_metadata`) are formatted from these —
+// one source of truth.
 
 /// Rectangle outline (stroke), default: a subtle dark line.
 pub(crate) const STROKE_DEFAULT: (u8, u8, u8) = (71, 85, 105); // #475569
@@ -79,35 +79,52 @@ pub(crate) fn grid_line_d(view: egui::Rect, step: f32) -> String {
     d
 }
 
+/// The four "screen aids" the on-screen build can draw — the Select
+/// tool's hover hint, the Add tool's placement ghost, and the Line
+/// tool's pending-endpoint highlight plus its live preview segment.
+/// Bundled into one argument so [`build_screen_svg`] stays under
+/// clippy's argument limit; the save path never passes any of them
+/// (see [`BuildOptions::save`]). All `None` = a plain image (no aids).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ScreenAids {
+    /// The hovered square + the edges the pointer is near
+    /// (all `false` = its center).
+    pub(crate) hint: Option<RectangleHint>,
+    /// The Add tool's placement ghost (a 50%-opacity dashed rect).
+    pub(crate) preview: Option<Rectangle>,
+    /// The Line tool's first-selected square (highlighted like a
+    /// center hover).
+    pub(crate) pending: Option<u32>,
+    /// The Line tool's live preview: the two square ids whose centers
+    /// the dashed segment connects (resolved against the squares at
+    /// render time).
+    pub(crate) preview_line: Option<(u32, u32)>,
+}
+
 /// Build the on-screen SVG: the grid background (a screen aid), the
 /// placed lines (below the squares), one `<rect>` per square, with the
 /// current `view` as `viewBox` and `pixel_size` as the raster size (see
-/// [`build_svg`]). `hint` restyles the hovered square in place as a
-/// press cue; `pending` (the Line tool's first-selected square — a
-/// screen aid, never passed by the save path) is highlighted like a
-/// center hover; `preview` (the Add tool's placement ghost, a screen
-/// aid — never passed by the save path) is drawn as a 50%-opacity
-/// dashed `<rect>` after the squares (on top); `preview_line` (the
-/// Line tool's live center-to-center segment — the two square ids,
-/// resolved against `squares` here — a screen aid, never passed by the
-/// save path) is drawn as a 50%-opacity dashed `<line>` after the
-/// preview (on top of everything). No metadata — the on-screen build
-/// never carries it.
+/// [`build_svg`]). `aids` carries the optional press cues (see
+/// [`ScreenAids`]): `hint` restyles the hovered square in place; a
+/// `pending` square is highlighted like a center hover; `preview` (the
+/// Add tool's placement ghost) is drawn as a 50%-opacity dashed
+/// `<rect>` after the squares (on top); `preview_line` (the Line
+/// tool's live center-to-center segment — the two square ids, resolved
+/// against `squares` here) is drawn as a 50%-opacity dashed `<line>`
+/// after the preview (on top of everything). No metadata — the
+/// on-screen build never carries it.
 pub(crate) fn build_screen_svg(
     squares: &[Rectangle],
     lines: &[Line],
     view: egui::Rect,
     pixel_size: egui::Vec2,
-    hint: Option<RectangleHint>,
-    preview: Option<Rectangle>,
-    pending: Option<u32>,
-    preview_line: Option<(u32, u32)>,
+    aids: ScreenAids,
 ) -> String {
     build_svg(
         squares,
         view,
         pixel_size,
-        BuildOptions::screen(hint, preview, lines, pending, preview_line),
+        BuildOptions::screen(aids, lines),
     )
 }
 
@@ -139,23 +156,17 @@ pub(crate) struct BuildOptions<'a> {
 }
 
 impl<'a> BuildOptions<'a> {
-    /// The on-screen flavor: grid + hover hint + line-tool aids +
-    /// placement ghost, never metadata.
-    fn screen(
-        hint: Option<RectangleHint>,
-        preview: Option<Rectangle>,
-        lines: &'a [Line],
-        pending: Option<u32>,
-        preview_line: Option<(u32, u32)>,
-    ) -> Self {
+    /// The on-screen flavor: grid + the screen aids (see
+    /// [`ScreenAids`]), never metadata.
+    fn screen(aids: ScreenAids, lines: &'a [Line]) -> Self {
         Self {
             with_grid: true,
             with_metadata: false,
             lines,
-            hint,
-            preview,
-            pending,
-            preview_line,
+            hint: aids.hint,
+            preview: aids.preview,
+            pending: aids.pending,
+            preview_line: aids.preview_line,
         }
     }
 

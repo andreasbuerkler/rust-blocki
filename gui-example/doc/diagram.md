@@ -1,5 +1,11 @@
 ```mermaid
 classDiagram
+    class ScreenAids {
+        -hint: Option~RectangleHint~
+        -preview: Option~Rectangle~
+        -pending: Option~u32~
+        -preview_line: Option~(u32, u32)~
+    }
     class BuildOptions~'a~ {
         -with_grid: bool
         -with_metadata: bool
@@ -8,7 +14,7 @@ classDiagram
         -preview: Option~Rectangle~
         -pending: Option~u32~
         -preview_line: Option~(u32, u32)~
-        +screen(hint: Option~RectangleHint~, preview: Option~Rectangle~, lines: &'a [Line], pending: Option~u32~, preview_line: Option~(u32, u32)~) Self
+        +screen(aids: ScreenAids, lines: &'a [Line]) Self
         +save(lines: &'a [Line]) Self
     }
     class Feedback {
@@ -192,6 +198,8 @@ classDiagram
         -delta: Vec2
         +snapshot(ui: Ui) Self
     }
+    ScreenAids --> RectangleHint
+    ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
     RectangleHint --> Edges

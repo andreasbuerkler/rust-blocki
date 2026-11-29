@@ -383,18 +383,21 @@ pub(crate) fn parse_saved_svg(svg: &str) -> Result<(Vec<Rectangle>, Vec<Line>, e
     let doc: MetaDoc =
         serde_json::from_str(json).map_err(|err| format!("invalid metadata JSON: {err}"))?;
     let mut squares = Vec::new();
-    // Saved-id → new-id: the new ids are reassigned in document order,
-    // and the lines' endpoint ids (written against the saved ids) are
-    // remapped through this — the first entry with a saved id wins when
-    // ids are duplicated.
+    // Saved-id → new-id: the new ids are reassigned contiguously (1..n)
+    // in document order over the *kept* entries — the count of kept
+    // squares, not the list index, drives the id, so a skipped
+    // malformed entry cannot open a gap that collides with the
+    // caller's `next_id = n + 1` — and the lines' endpoint ids (written
+    // against the saved ids) are remapped through this — the first
+    // entry with a saved id wins when ids are duplicated.
     let mut remap = HashMap::new();
-    for (i, rect) in doc.rectangles.iter().enumerate() {
+    for rect in doc.rectangles.iter() {
         let w = rect.width as f32;
         let h = rect.height as f32;
         if w <= 0.0_f32 || h <= 0.0_f32 {
             continue; // skip malformed entries
         }
-        let new_id = (i + 1) as u32;
+        let new_id = squares.len() as u32 + 1;
         if let Some(saved_id) = rect.id {
             remap.entry(saved_id).or_insert(new_id);
         }

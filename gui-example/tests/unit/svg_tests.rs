@@ -16,10 +16,7 @@ fn empty_svg_render_has_grid_only() {
         &[],
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(1280.0, 1280.0),
-        None,
-        None,
-        None,
-        None,
+        ScreenAids::default(),
     );
     assert!(svg.starts_with(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"1280\" viewBox=\"0.00 0.00 160.00 160.00\">"
@@ -35,10 +32,7 @@ fn empty_svg_render_has_grid_only() {
         &[],
         egui::Rect::from_min_size(egui::pos2(200.0, 200.0), egui::vec2(100.0, 100.0)),
         egui::vec2(640.0, 640.0),
-        None,
-        None,
-        None,
-        None,
+        ScreenAids::default(),
     );
     assert!(svg.contains("M210.00 200.00L210.00 300.00"));
 }
@@ -66,7 +60,7 @@ fn svg_hint_highlights_the_hovered_edges() {
     let right = r##"<line x1="90.00" y1="73.00" x2="90.00" y2="87.00" stroke="#0f172a" stroke-width="1.6"/>"##;
     // no hint → the square's own color + the subtle default outline,
     // no highlight lines at all:
-    let svg = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None, None, None, None);
+    let svg = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), ScreenAids::default());
     assert!(svg.contains(base));
     assert!(!svg.contains("<line"));
     // a hint on the *other* square leaves this one untouched:
@@ -75,16 +69,16 @@ fn svg_hint_highlights_the_hovered_edges() {
         &[],
         view,
         egui::vec2(640.0, 640.0),
-        Some(RectangleHint {
-            id: 2,
-            edges: Edges {
-                bottom: true,
-                ..Edges::NONE
-            },
-        }),
-        None,
-        None,
-        None,
+        ScreenAids {
+            hint: Some(RectangleHint {
+                id: 2,
+                edges: Edges {
+                    bottom: true,
+                    ..Edges::NONE
+                },
+            }),
+            ..Default::default()
+        },
     );
     assert!(svg.contains(base));
     assert!(!svg.contains(top) && !svg.contains(bottom) && !svg.contains(left) && !svg.contains(right));
@@ -95,13 +89,13 @@ fn svg_hint_highlights_the_hovered_edges() {
         &[],
         view,
         egui::vec2(640.0, 640.0),
-        Some(RectangleHint {
-            id: 1,
-            edges: Edges::NONE,
-        }),
-        None,
-        None,
-        None,
+        ScreenAids {
+            hint: Some(RectangleHint {
+                id: 1,
+                edges: Edges::NONE,
+            }),
+            ..Default::default()
+        },
     );
     assert!(svg.contains(
         r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#475569" stroke-width="0.8"/>"##
@@ -114,16 +108,16 @@ fn svg_hint_highlights_the_hovered_edges() {
         &[],
         view,
         egui::vec2(640.0, 640.0),
-        Some(RectangleHint {
-            id: 1,
-            edges: Edges {
-                bottom: true,
-                ..Edges::NONE
-            },
-        }),
-        None,
-        None,
-        None,
+        ScreenAids {
+            hint: Some(RectangleHint {
+                id: 1,
+                edges: Edges {
+                    bottom: true,
+                    ..Edges::NONE
+                },
+            }),
+            ..Default::default()
+        },
     );
     assert!(svg.contains(base));
     assert!(svg.contains(bottom));
@@ -134,17 +128,17 @@ fn svg_hint_highlights_the_hovered_edges() {
         &[],
         view,
         egui::vec2(640.0, 640.0),
-        Some(RectangleHint {
-            id: 1,
-            edges: Edges {
-                left: true,
-                top: true,
-                ..Edges::NONE
-            },
-        }),
-        None,
-        None,
-        None,
+        ScreenAids {
+            hint: Some(RectangleHint {
+                id: 1,
+                edges: Edges {
+                    left: true,
+                    top: true,
+                    ..Edges::NONE
+                },
+            }),
+            ..Default::default()
+        },
     );
     assert!(svg.contains(base));
     assert!(svg.contains(left) && svg.contains(top));
@@ -167,7 +161,16 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
         size: egui::vec2(side, side),
         color: egui::Color32::from_rgb(125, 185, 255),
     };
-    let svg = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None, Some(preview), None, None);
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            preview: Some(preview),
+            ..Default::default()
+        },
+    );
     // the ghost: the same rx/outline as a real square, but 50% fill +
     // stroke opacity and a dashed outline — 40 − 12 = 28.00 etc.:
     assert!(svg.contains(
@@ -178,7 +181,7 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
         .find(r##"fill="#ff7a59"##)
         .is_some_and(|i| i < svg.find("fill-opacity").unwrap()));
     // no preview → no ghost:
-    let svg = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None, None, None, None);
+    let svg = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), ScreenAids::default());
     assert!(!svg.contains("fill-opacity"));
     assert!(!svg.contains("stroke-dasharray"));
     // the saved file never carries the preview (a screen aid):
@@ -208,10 +211,7 @@ fn placed_lines_render_center_to_center_below_the_squares() {
         &lines,
         view,
         egui::vec2(640.0, 640.0),
-        None,
-        None,
-        None,
-        None,
+        ScreenAids::default(),
     );
     // center-to-center, in the line color at its width:
     assert!(svg.contains(
@@ -234,10 +234,7 @@ fn a_line_with_a_missing_endpoint_is_skipped() {
         &lines,
         view,
         egui::vec2(640.0, 640.0),
-        None,
-        None,
-        None,
-        None,
+        ScreenAids::default(),
     );
     assert!(svg.find("<line").is_none());
     assert!(!svg.contains("2563eb"));
@@ -261,10 +258,11 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
         &[],
         view,
         egui::vec2(640.0, 640.0),
-        None,
-        None,
-        Some(1),
-        Some((1, 2)),
+        ScreenAids {
+            pending: Some(1),
+            preview_line: Some((1, 2)),
+            ..Default::default()
+        },
     );
     // the dashed 50%-opacity preview segment, center-to-center:
     assert!(svg.contains(

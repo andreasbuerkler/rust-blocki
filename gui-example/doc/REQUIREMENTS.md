@@ -1,0 +1,86 @@
+# Requirements
+
+All the requirements and user-confirmed invariants this app **must
+satisfy**. These are not implementation suggestions — do not change their
+behavior without asking. The *descriptive* details (how each of these
+works, the geometry, the mechanisms, and the test list) are in
+[FEATURES.md](FEATURES.md); how to work on the code is in
+[DEVELOPERS.md](DEVELOPERS.md).
+
+## Window
+
+- Borderless and resizable: **508×464 initial size**, **480×160 minimum**.
+- Client-side rounded corners and true transparency.
+- Edge/corner resize bands and whole-window drag are **claim-free** (raw
+  pointer state, no egui claims) and **inert in full screen** (no resize
+  cursor at screen edges, no `BeginResize`/`StartDrag`).
+- Priority: buttons > bands > image > window move.
+
+## Top row
+
+- Save / Load / Add / Select / Delete / Line / Minimize / Fullscreen /
+  Close at y 10–38, width-adaptive (`button_row`).
+- The icons are drawn as shapes, never glyphs.
+- The active tool renders in a solid “selected” state.
+
+## Image area
+
+- Below the button row: `image_rect` = 10 px sides, 48 px below the row,
+  8 px above the bottom, 10 px floor per dimension.
+- Follows the window’s shape and never overlaps the buttons.
+
+## Rendering
+
+- **SVG-only:** squares and lines are `<rect>`/`<line>` inside the built
+  SVG, rasterized into one texture — **no egui widgets or painter shapes**
+  for them (stated twice by the user).
+
+## Tool model
+
+- **Add:** cursor-centered placement + ghost preview.
+- **Select** (default): move/resize.
+- **Delete:** click removes the hinted frontmost square.
+- **Line:** two clicks → center-to-center line between the two
+  rectangles, preview before commit; cancel by re-click or empty space;
+  click a placed line in empty space to remove it; deleting a rectangle
+  removes its lines; never duplicates a pair.
+- Crosshair over the image for Add/Delete/Line.
+- Double-click view-reset is **Select-only**.
+- `update_square_drag`’s early return must **not** clear the Line tool’s
+  pending endpoint / preview (`update_line` owns those — the per-frame
+  double-clear bug, regression-tested).
+
+## View limits
+
+- Move/resize are limited to the **visible view**.
+- Pan and zoom stay inside the placeable region `[-240, 400]²`
+  (`clamp_view`).
+- View size 20–640 on both dimensions (`view_width_limits`).
+- The texture is never upscaled (re-raster past the 2× headroom).
+
+## Aspect invariant
+
+- The view always keeps the image area’s aspect — uniform scale, squares
+  stay square; window resizes preserve the zoom level.
+
+## Save/Load
+
+- **Save** writes squares + lines + `<metadata>` JSON (reconstruction
+  data), the current view as `viewBox`, transparent background.
+- Grid, hover cues and previews are screen aids and are **never saved**.
+- **Load** **replaces** the image (ids `1..n`, lines remapped/deduped,
+  view clamped + aspect-refit) and rejects files without usable metadata.
+
+## Claims
+
+- Per frame only the canvas (Select-tool hover/zoom/double-click,
+  `Sense::click_and_drag()`) and the 9 buttons register egui claims.
+- Hover + zoom gate on `contains_pointer()`, never `hovered()` (they must
+  survive a native window move/resize).
+
+## Build
+
+- The `[profile.release]` in [gui-example/Cargo.toml](../Cargo.toml)
+  (lto, strip, `panic=abort`) is intentional for binary size — keep it
+  (details in [DEVELOPERS.md → Build &
+  run](DEVELOPERS.md#build--run)).
