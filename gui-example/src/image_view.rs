@@ -346,8 +346,9 @@ impl ImageView {
         }
     }
 
-    /// Show the dynamically generated SVG image, below the top button row
-    /// (Save / Load / Add / Select / Delete / Line / Minimize / Fullscreen / Close):
+    /// Show the dynamically generated SVG image, below the two top button
+    /// rows (row 1, top right: Minimize / Fullscreen / Close; row 2:
+    /// Save / Load / Add / Select / Delete / Line):
     ///
     /// - **left-drag** on a square's *center* moves that square; on its
     ///   *outline band* resizes it (a square is a `<rect>` inside the SVG —
@@ -399,21 +400,22 @@ impl ImageView {
         tool: Tool,
         release_lost: &mut bool,
     ) {
-        // The top button row (Save / Load / Add / Select / Delete / Line /
-        // Minimize / Fullscreen / Close) spans y 10–38, so
-        // the image starts 10 px below it (y 48) and never overlaps the
+        // The two top button rows (row 1, top right: Minimize / Fullscreen /
+        // Close; row 2: Save / Load / Add / Select / Delete / Line) span
+        // y 10–76, so
+        // the image starts 10 px below them (y 86) and never overlaps the
         // buttons. The image is rectangular and follows the window's
         // shape (`image_rect`): at the default 508×464 window it is
-        // 488×408 and ends at y 456, 8 px above the bottom border, all
+        // 488×370 and ends at y 456, 8 px above the bottom border, all
         // four corners inside the rounded window. The rect is computed once
         // in `App::update` (the same one the window-drag / resize-band hit
         // tests use) and passed in, so rendering and hit-testing share one
         // source of truth.
         let aspect = self.fit_view(img);
 
-        // Skip the button row's space: the image starts `IMAGE_TOP` (y 48)
-        // below the top of the panel — the row (y 10–38) plus the 10 px
-        // gap (the same geometry `image_rect` places the rect at).
+        // Skip the button rows' space: the image starts `IMAGE_TOP` (y 86)
+        // below the top of the panel — the two rows (y 10–76) plus the
+        // 10 px gap (the same geometry `image_rect` places the rect at).
         ui.add_space(IMAGE_TOP);
         // The texture covers exactly the current view and is always
         // rasterized at 2× the image size (both dimensions) (a 2×
@@ -959,7 +961,7 @@ impl ImageView {
         // The square under the pointer (frontmost first) and its edges —
         // the shared hit test (see `frontmost_hit`), which only hits inside the
         // image rect, so a square bigger than the current view cannot be
-        // highlighted or removed from over the button row or the margins;
+        // highlighted or removed from over the button rows or the margins;
         // only the id matters for a delete.
         let hit = frame
             .pos
@@ -1235,12 +1237,12 @@ pub(crate) fn primary_really_held(
 }
 
 /// On-screen rect (px) of the SVG image for a window of the given size:
-/// `MARGIN` (10 px) on the left and right, below the button row
-/// (`IMAGE_TOP` = y 48), and `BOTTOM_MARGIN` (8 px) above the bottom
-/// border — `(10, 48)` to `(width − 10, height − 8)`, with each
+/// `MARGIN` (10 px) on the left and right, below the two button rows
+/// (`IMAGE_TOP` = y 86), and `BOTTOM_MARGIN` (8 px) above the bottom
+/// border — `(10, 86)` to `(width − 10, height − 8)`, with each
 /// dimension floored at 10 px. The image is therefore *rectangular* —
 /// it follows the window's shape (no more square). At the default
-/// 508×464 window it is 488×408 (bottom edge y 456, all four corners
+/// 508×464 window it is 488×370 (bottom edge y 456, all four corners
 /// inside the rounded window).
 pub(crate) fn image_rect(width: f32, height: f32) -> egui::Rect {
     const MIN_SIZE: f32 = 10.0_f32;

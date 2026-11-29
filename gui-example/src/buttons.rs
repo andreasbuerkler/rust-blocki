@@ -1,31 +1,39 @@
-//! The button domain: the `Buttons` class — the top-row Save / Load /
-//! Add / Select / Delete / Line / Minimize / Fullscreen / Close buttons,
+//! The button domain: the `Buttons` class — the two-row Save / Load /
+//! Add / Select / Delete / Line / Minimize / Fullscreen / Close buttons
+//! (row 1, top right: Minimize / Fullscreen / Close; row 2: the other
+//! six),
 //! the active tool (selected by the Add / Select / Delete / Line tool
 //! buttons),
-//! and the pure top-row geometry (`ButtonRects`, `button_row`,
+//! and the pure two-row geometry (`ButtonRects`, `button_rows`,
 //! `round_button`, `text_button`).
 
 use eframe::egui;
 
-use crate::layout::{MARGIN, ROW_BOTTOM, ROW_TOP};
+use crate::layout::{MARGIN, ROW_1_BOTTOM, ROW_2_BOTTOM, ROW_2_TOP, ROW_TOP};
 use crate::model::Tool;
 
 /// Corner radius for the pill buttons ([`round_button`]): a value large
 /// enough that both short ends become full semicircles at any button size.
 pub(crate) const PILL_RADIUS: f32 = 99.0_f32;
 
-/// The top-row button layout for a window of a given width (panel-relative
-/// x, all y 10–38): five 64 px text buttons (Save, Load, Add, Select,
-/// Delete) plus the 28 px Line, Minimize, Fullscreen and Close buttons,
-/// 10 px outer margins, equal gaps — the gap is computed from the width
-/// and shrinks to 3.5 px at the minimum window width (`WIN_MIN_WIDTH`;
-/// the `MIN_GAP` 3 px clamp is a safety net below that). At the default
-/// 508 px width this is Save 10–74, Load 81–145, Add 152–216,
-/// Select 223–287, Delete 294–358, Line 365–393, Minimize 400–428,
-/// Fullscreen 435–463, Close 470–498 (7 px gaps).
+/// The two-row button layout for a window of a given width:
+///
+/// - **row 1** (y 10–38) — the window controls in the top-right corner:
+///   Minimize / Fullscreen / Close (28 px each, fixed 7 px gaps, Close
+///   flush with the right margin);
+/// - **row 2** (y 48–76) — Save / Load / Add / Select / Delete (64 px
+///   each) plus the 28 px Line, left-aligned from the left margin with
+///   equal gaps — the gap is computed from the width and shrinks to
+///   22.4 px at the minimum window width (`WIN_MIN_WIDTH`; the `MIN_GAP`
+///   3 px clamp is a safety net below that).
+///
+/// At the default 508 px width this is Minimize 400–428, Fullscreen
+/// 435–463, Close 470–498 (row 1, 7 px gaps) and Save 10–74,
+/// Load 102–166, Add 194–258, Select 286–350, Delete 378–442,
+/// Line 470–498 (row 2, 28 px gaps).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ButtonRects {
-    /// The "Save" button (top left).
+    /// The "Save" button (row 2, leftmost).
     pub(crate) save: egui::Rect,
     /// The "Load" button (right of Save).
     pub(crate) load: egui::Rect,
@@ -37,11 +45,11 @@ pub(crate) struct ButtonRects {
     pub(crate) delete: egui::Rect,
     /// The "Line" tool button (28 px icon, right of Delete).
     pub(crate) line: egui::Rect,
-    /// The Minimize button (right of Line).
+    /// The Minimize button (row 1, top right, left of Fullscreen).
     pub(crate) minimize: egui::Rect,
-    /// The Fullscreen button (right of Minimize, left of Close).
+    /// The Fullscreen button (row 1, between Minimize and Close).
     pub(crate) fullscreen: egui::Rect,
-    /// The Close button (top right).
+    /// The Close button (row 1, top right, rightmost).
     pub(crate) close: egui::Rect,
 }
 
@@ -64,35 +72,45 @@ impl ButtonRects {
     }
 }
 
-/// Compute the [`ButtonRects`] for a window of the given width.
-pub(crate) fn button_row(width: f32) -> ButtonRects {
+/// Compute the [`ButtonRects`] for a window of the given width (see
+/// [`ButtonRects`] for the row layout): row 1 (the window controls) with
+/// fixed gaps, row 2 (the main buttons) with the width-adaptive gap.
+pub(crate) fn button_rows(width: f32) -> ButtonRects {
     const BTN: f32 = 64.0_f32;
-    const CLOSE: f32 = 28.0_f32;
+    const ICON: f32 = 28.0_f32;
+    const GAP_1: f32 = 7.0_f32;
     const MIN_GAP: f32 = 3.0_f32;
+    // Row 1 (y 10–38, top right): the three window controls, fixed gaps,
+    // Close flush with the right margin.
+    let x_close = width - MARGIN - ICON;
+    let x_fullscreen = x_close - ICON - GAP_1;
+    let x_minimize = x_fullscreen - ICON - GAP_1;
+    // Row 2 (y 48–76): the six main buttons, left-aligned from the left
+    // margin with equal width-adaptive gaps.
     let gap =
-        ((width - 2.0_f32 * MARGIN - (5.0_f32 * BTN + 4.0_f32 * CLOSE)) / 8.0_f32).max(MIN_GAP);
-    let rect = |x: f32, w: f32| {
-        egui::Rect::from_min_max(egui::pos2(x, ROW_TOP), egui::pos2(x + w, ROW_BOTTOM))
+        ((width - 2.0_f32 * MARGIN - (5.0_f32 * BTN + ICON)) / 5.0_f32).max(MIN_GAP);
+    let row1 = |x: f32| {
+        egui::Rect::from_min_max(egui::pos2(x, ROW_TOP), egui::pos2(x + ICON, ROW_1_BOTTOM))
+    };
+    let row2 = |x: f32, w: f32| {
+        egui::Rect::from_min_max(egui::pos2(x, ROW_2_TOP), egui::pos2(x + w, ROW_2_BOTTOM))
     };
     let x_save = MARGIN;
     let x_load = x_save + BTN + gap;
     let x_add = x_load + BTN + gap;
     let x_select = x_add + BTN + gap;
     let x_delete = x_select + BTN + gap;
-    let x_close = width - MARGIN - CLOSE;
-    let x_fullscreen = x_close - CLOSE - gap;
-    let x_minimize = x_fullscreen - CLOSE - gap;
-    let x_line = x_minimize - CLOSE - gap;
+    let x_line = x_delete + BTN + gap;
     ButtonRects {
-        save: rect(x_save, BTN),
-        load: rect(x_load, BTN),
-        add: rect(x_add, BTN),
-        select: rect(x_select, BTN),
-        delete: rect(x_delete, BTN),
-        line: rect(x_line, CLOSE),
-        minimize: rect(x_minimize, CLOSE),
-        fullscreen: rect(x_fullscreen, CLOSE),
-        close: rect(x_close, CLOSE),
+        save: row2(x_save, BTN),
+        load: row2(x_load, BTN),
+        add: row2(x_add, BTN),
+        select: row2(x_select, BTN),
+        delete: row2(x_delete, BTN),
+        line: row2(x_line, ICON),
+        minimize: row1(x_minimize),
+        fullscreen: row1(x_fullscreen),
+        close: row1(x_close),
     }
 }
 
@@ -203,7 +221,7 @@ pub enum IoAction {
 /// file I/O here — the buttons do not know the file I/O class's API.
 pub struct Buttons {
     /// The active left-mouse tool over the image (selected with the Add /
-    /// Select / Delete / Line buttons in the top row): `Select` (the
+    /// Select / Delete / Line buttons in row 2): `Select` (the
     /// default) makes a left press on a square move it (center) or resize
     /// it (outline band) — grab-and-hold, see
     /// `ImageView::update_square_drag`; `Add` makes a left click on the
@@ -229,8 +247,8 @@ impl Buttons {
         self.tool
     }
 
-    /// The Add / Select / Delete / Line tool buttons (top row, between
-    /// Load and Minimize): each selects its tool — the active one
+    /// The Add / Select / Delete / Line tool buttons (row 2, between
+    /// Load and the row end): each selects its tool — the active one
     /// renders in the "selected" state (the `active` flag of
     /// `round_button`).
     pub fn tool_buttons(
@@ -241,7 +259,7 @@ impl Buttons {
         delete_rect: egui::Rect,
         line_rect: egui::Rect,
     ) {
-        // "Add" tool button (top row, between Load and Select): selects
+        // "Add" tool button (row 2, between Load and Select): selects
         // the Add tool — while it is the active tool (rendered in the
         // "selected" state), a left click on the image places a new
         // square at the cursor position (see `ImageView::update_add`).
@@ -251,7 +269,7 @@ impl Buttons {
         }
         add.on_hover_text("Add tool: left-click on the image to place a new square");
 
-        // "Select" tool button (top row, between Add and Close): selects
+        // "Select" tool button (row 2, between Add and Delete): selects
         // the Select tool — the default; while it is the active tool,
         // a left press on a square moves it (center) or resizes it
         // (outline band) — grab-and-hold (see `ImageView::update_square_drag`).
@@ -262,7 +280,7 @@ impl Buttons {
         }
         select.on_hover_text("Select tool: left-drag a square's center to move it, its edge to resize it");
 
-        // "Delete" tool button (top row, between Select and Close):
+        // "Delete" tool button (row 2, between Select and Line):
         // selects the Delete tool — while it is the active tool, the
         // highlighted (frontmost) square under the cursor is removed
         // by a left click (see `ImageView::update_delete`).
@@ -273,7 +291,7 @@ impl Buttons {
         }
         delete.on_hover_text("Delete tool: left-click a square to remove it");
 
-        // "Line" tool button (top row, between Delete and Minimize):
+        // "Line" tool button (row 2, right of Delete):
         // selects the Line tool — while it is the active tool, a left
         // click on a rectangle sets or cancels the pending endpoint, a
         // left click on a second rectangle connects the two centers,
@@ -299,7 +317,7 @@ impl Buttons {
         );
     }
 
-    /// The "Save" and "Load" buttons (top row, left of the tool
+    /// The "Save" and "Load" buttons (row 2, left of the tool
     /// buttons): clicking one returns the corresponding `IoAction` — the
     /// app shell routes it to `FileIo::save` (native save dialog, rfd) or
     /// `FileIo::load` (native open dialog, rfd). Each
@@ -315,14 +333,14 @@ impl Buttons {
         let (save_rect, save_label, save_hover) = save;
         let (load_rect, load_label, load_hover) = load;
 
-        // "Save" button (top left, mirrors the close button): saves the
+        // "Save" button (row 2, leftmost): saves the
         // current image (all squares, no grid, current viewBox) via a
         // native save dialog (rfd).
         let save = text_button(ui, "save_button", save_rect, false, save_label);
         let mut action = if save.clicked() { Some(IoAction::Save) } else { None };
         save.on_hover_text(save_hover);
 
-        // "Load" button (top row, right of Save, same style as the
+        // "Load" button (row 2, right of Save, same style as the
         // other text buttons): opens a native open dialog (rfd),
         // extracts the JSON reconstruction metadata from the chosen
         // SVG, and replaces the current image with it (the current

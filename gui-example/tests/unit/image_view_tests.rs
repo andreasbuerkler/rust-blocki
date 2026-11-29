@@ -134,20 +134,20 @@ fn a_recovered_down_state_clears_the_phantom() {
 
 #[test]
 fn image_rect_fits_the_window_with_margins() {
-    // The default 508×464 window → the 488×408 rect at (10,48):
+    // The default 508×464 window → the 488×370 rect at (10,86):
     assert_eq!(
         image_rect(508.0_f32, 464.0_f32),
-        egui::Rect::from_min_max(egui::pos2(10.0, 48.0), egui::pos2(498.0, 456.0))
+        egui::Rect::from_min_max(egui::pos2(10.0, 86.0), egui::pos2(498.0, 456.0))
     );
     // The image follows the window's shape (rectangular, not square) —
     // width and height are limited independently:
     let r = image_rect(760.0_f32, 396.0_f32);
-    assert_eq!(r.size(), egui::vec2(740.0, 340.0));
+    assert_eq!(r.size(), egui::vec2(740.0, 302.0));
     let r = image_rect(360.0_f32, 796.0_f32);
-    assert_eq!(r.size(), egui::vec2(340.0, 740.0));
-    // Margins: 10 px left/right, 48 px top (button row), 8 px bottom:
+    assert_eq!(r.size(), egui::vec2(340.0, 702.0));
+    // Margins: 10 px left/right, 86 px top (two button rows), 8 px bottom:
     let r = image_rect(500.0_f32, 800.0_f32);
-    assert_eq!(r.left_top(), egui::pos2(10.0, 48.0));
+    assert_eq!(r.left_top(), egui::pos2(10.0, 86.0));
     assert_eq!(r.right_bottom(), egui::pos2(490.0, 792.0));
     // Each dimension is floored at 10 px:
     let r = image_rect(20.0_f32, 20.0_f32);

@@ -34,19 +34,19 @@ and the current class layout is in [diagram.md](diagram.md).
   mechanism as the whole-window drag; the matching resize cursor is shown
   on hover). In full screen these bands are inert — no resize cursor at
   the screen edges and no resize on press (the window can't be moved or
-  resized while full screen). The button row and the image adapt to the
-  new size (equal
-  gaps shrink to 3.5 px at the 480 px minimum width — the 3 px safety
-  clamp of the gap formula is unreachable below it; the image rect
+  resized while full screen). Row 2 and the image adapt to the
+  new size (row
+  2's gaps shrink to 22.4 px at the 480 px minimum width — the 3 px
+  safety clamp of the gap formula is unreachable below it; the image rect
   follows the
   window's shape — `image_rect` keeps 10 px margins on the left and
-  right, 48 px below the button row and 8 px above the bottom border,
-  488×408 px at the default 508×464 window).
+  right, 86 px below the two button rows and 8 px above the bottom
+  border, 488×370 px at the default 508×464 window).
 - **Whole-window dragging** from empty space (native
   `ViewportCommand::StartDrag`; works on X11 and KDE Wayland).
 - **Round close button** top-right (inset ~10 px): gray → light blue on
   hover, click closes; the × is drawn as two line segments (not a glyph).
-- **Fullscreen toggle button** in the top row, immediately left of
+- **Fullscreen toggle button** in row 1 (top right), immediately left of
   Close (same 28×28 round style; its icon is a small landscape
   rounded-rect “screen” outline — drawn as a shape, not a glyph): a
   click toggles **real** full screen (native `ViewportCommand::Fullscreen`)
@@ -58,14 +58,14 @@ and the current class layout is in [diagram.md](diagram.md).
   whole-window drag are inert — no resize cursor at the screen edges, no
   `BeginResize`/`StartDrag` on press (the window can't be moved or
   resized) — and the Add/Delete/Line crosshair covers the whole image.
-- **Minimize button** in the top row, immediately left of Fullscreen
+- **Minimize button** in row 1 (top right), immediately left of Fullscreen
   (same 28×28 round style; its icon is a short horizontal line slightly
   below center — drawn as a shape, not a glyph): a click sends the native
   `ViewportCommand::Minimized(true)` — the window manager iconifies the
   window; restoring it is the WM's job (e.g. from the taskbar), so the
   button is one-way (no “selected” state).
-- **Tool model (top row: Save / Load / Add / Select / Delete / Line /
-  Minimize / Fullscreen / Close):**
+- **Tool model (row 2: Save / Load / Add / Select / Delete / Line; row 1
+  top right: Minimize / Fullscreen / Close):**
   **Add**, **Select**, **Delete** and **Line** are *tool* buttons; the
   active one
   stays rendered in a solid “selected” state (accent background, brighter
@@ -87,7 +87,7 @@ and the current class layout is in [diagram.md](diagram.md).
     to it); a click on empty image space does nothing, and the hint is
     cleared after a successful delete. While Delete is active, the cursor
     over the image is a crosshair (as with Add).
-  - **Line** (between Delete and Minimize): left-click a first rectangle
+  - **Line** (right of Delete, at the end of row 2): left-click a first rectangle
     to set the *pending endpoint* — highlighted with the same fill as the
     center hover — then, while hovering a *different* rectangle, a dashed
     preview line from the pending rectangle's center to that rectangle's
@@ -135,7 +135,7 @@ and the current class layout is in [diagram.md](diagram.md).
   no-op; zoomed in, the view can slide inside it. The grid pattern spans
   the whole visible image, so it stays visible wherever the view is.
   Left-drag on the plain background does nothing.
-- **Save button** top-left (mirrors the close button): opens a native
+- **Save button** leftmost in row 2 (mirrors the close button's style): opens a native
   “Save as” dialog (`rfd`, default name `squares.svg`) and writes all squares and lines — the on-screen grid is
   a screen aid only and is **not** saved —
   with the `viewBox` and raster size swapped to the current view, zoom/pan
@@ -147,7 +147,7 @@ and the current class layout is in [diagram.md](diagram.md).
   canvas size — enough to reconstruct the image from the file alone. The button briefly
   shows `Saved`/`Failed` (hover for the full message, e.g. the saved path),
   then reverts to `Save`.
-- **Load button** in the top row, right of Save (same style as the other
+- **Load button** in row 2, right of Save (same style as the other
   text buttons): opens a native “Open” dialog (`rfd`) and loads a saved
   SVG image — it extracts the `<metadata>` JSON that Save embeds and
   **replaces the current image** with it: the current squares and lines
@@ -203,8 +203,8 @@ stale:
   matching `CursorIcon::Resize*`.
 - The priority (buttons > bands > image > window move) is now encoded by the
   pure `window_action_at` hit test instead of registration order: a press in
-  both a band and a button is the button's (the buttons win the corner
-  slivers that touch Save/Close).
+  both a band and a button is the button's (the buttons win the 16 px
+  top-right corner sliver it touches — now only Close).
 - **In full screen** the window can't be moved or resized, so `App::update`
   skips `Window::move_or_resize` and `Window::update_band_cursor` entirely:
   no resize cursor at the screen edges (the cursor is left unchanged), no
@@ -269,7 +269,7 @@ line within 3 px of the cursor in empty space is removed instead). Both drags re
   follows the pointer for as long as the button is held (even if the
   pointer leaves the square or the image), and is dropped on release.
   The hit test itself is limited to the image rect, so a square bigger
-  than the current view cannot be grabbed from over the button row or the
+  than the current view cannot be grabbed from over the button rows or the
   margins (its on-screen rect alone would also cover them);
 - a right press over the image starts the pan; it continues while the
   button is held, even if the pointer leaves the image (drag-capture-like).
@@ -312,14 +312,17 @@ a button.
   active tool
   renders in a solid “selected” state (accent `#2563eb`, brighter on
   hover, white label), distinct from the plain hover highlight. The rects
-  come from the pure `button_row(width)` helper — five 64 px buttons plus
-  the 28 px Line, Minimize, Fullscreen and Close, 10 px outer margins,
-  equal gaps computed from the current window width (shrinking to 3.5 px
+  come from the pure `button_rows(width)` helper — two rows, 10 px outer
+  margins: row 1 (y 10–38, top right) is the three 28 px window controls
+  with fixed 7 px gaps, and row 2 (y 48–76) is five 64 px buttons plus
+  the 28 px Line, left-aligned with equal gaps computed from the current
+  window width (shrinking to 22.4 px
   at the 480 px minimum width — the formula's 3 px safety clamp is
-  unreachable below it); at the default 508 px it is Save 10–74,
-  Load 81–145, Add 152–216, Select 223–287, Delete 294–358, Line
-  365–393, Minimize 400–428, Fullscreen 435–463, Close 470–498 (all
-  y 10–38, 7 px gaps). They sit in the top row *above* the image (the image starts
+  unreachable below it); at the default 508 px it is row 1: Minimize
+  400–428, Fullscreen 435–463, Close 470–498 (7 px gaps), and row 2:
+  Save 10–74, Load 102–166, Add 194–258, Select 286–350, Delete
+  378–442, Line 470–498 (28 px gaps). The rows sit *above* the image
+  (the image starts
   10 px below them); a click on a button can never fall through to a window
   drag or a resize, because `window_action_at` returns no window action over
   a button and the button's own `click_and_drag` claim handles the click.
@@ -365,24 +368,25 @@ a button.
   palette (a deterministic cycle) and the **position is the cursor
   position** (Add tool click, converted to SVG units at the current view),
   not random.
-- **Top-row buttons:** width-adaptive — `button_row(width)` (see
-  *Buttons* above): at the default 508 px width, Save x 10–74,
-  Load x 81–145, Add x 152–216, Select x 223–287, Delete x 294–358
-  (64×28), Line x 365–393 (28×28), Minimize x 400–428 (28×28),
-  Fullscreen x 435–463 (28×28), Close x 470–498 (28×28), all y 10–38,
-  7 px gaps (3.5 px at the 480 px minimum width), in the strip above
+- **Top button rows:** two rows — `button_rows(width)` (see
+  *Buttons* above): row 1 (y 10–38, top right) is Minimize x 400–428
+  (28×28), Fullscreen x 435–463 (28×28), Close x 470–498 (28×28) with
+  fixed 7 px gaps; row 2 (y 48–76, left-aligned) is Save x 10–74,
+  Load x 102–166, Add x 194–258, Select x 286–350, Delete x 378–442
+  (64×28), Line x 470–498 (28×28), 28 px gaps at the default 508 px
+  width (22.4 px at the 480 px minimum width), in the strip above
   the image
-  (the image starts at y 48).
+  (the image starts at y 86).
 - **Sizing & position:** `image_rect(width, height)` — 10 px margin on
-  the left and right, 48 px below the button row, 8 px above the bottom
-  border, each dimension floored at 10 px (488×408 px at the default
-  508×464 window). The image is *rectangular* and follows the window's
-  shape. The image starts 10 px
-  below the top button row (top edge y 48) and ends 8 px above the
+  the left and right, 86 px below the two button rows, 8 px above the
+  bottom border, each dimension floored at 10 px (488×370 px at the
+  default 508×464 window). The image is *rectangular* and follows the
+  window's shape. The image starts 10 px
+  below row 2 (top edge y 86) and ends 8 px above the
   bottom border — so it never overlaps the buttons. The
   SVG region rasterized is exactly the current view (no pan margin — resvg
   renders at the SVG `width`/`height`): always at `2 ×` the image size
-  (976×816 px at the default window — a 2× supersample, one ~1.5 ms resvg
+  (976×740 px at the default window — a 2× supersample, one ~1.5 ms resvg
   pass in a release build; ~46 ms in the unoptimized dev profile, so
   **run `cargo run --release`** for smooth drags), in every state — at
   rest and while a square is being dragged or the image is panned — so
@@ -409,11 +413,11 @@ a button.
   `main()` sets
   `with_min_inner_size([480.0, 160.0])` so the window manager clamps
   native resizes (and any future manual resize) to a size where the
-  button row still fits (3.5 px gap at the 480 px minimum — the
-  formula's 3 px safety clamp is unreachable below it) and the image
-  keeps 104 px.
-  The image rect and button row are width/height-adaptive
-  (`image_rect` / `button_row`), the 2× raster follows the image size,
+  button rows still fit (row 2's gap is 22.4 px at the 480 px minimum —
+  the formula's 3 px safety clamp is unreachable below it) and the
+  image keeps 66 px.
+  The image rect and button rows are width/height-adaptive
+  (`image_rect` / `button_rows`), the 2× raster follows the image size,
   and the view is re-fitted to the new aspect with the zoom level
   unchanged (see *Aspect invariant*), so the texture is re-rasterized
   when the window is resized (the "raster size changes" trigger already

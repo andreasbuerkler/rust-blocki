@@ -7,7 +7,7 @@
 //! reaches the module's private items.
 
 use super::*;
-use crate::buttons::button_row;
+use crate::buttons::button_rows;
 use crate::image_view::image_rect;
 
 #[test]
@@ -55,8 +55,8 @@ fn resize_dir_at_maps_edges_corners_and_interior() {
 fn window_action_at_maps_buttons_bands_image_and_empty_space() {
     let panel = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(508.0, 464.0));
     let img = image_rect(panel.width(), panel.height());
-    let row = button_row(panel.width());
-    let buttons = row.all();
+    let rows = button_rows(panel.width());
+    let buttons = rows.all();
 
     // Outside the panel: no window action.
     assert_eq!(
@@ -66,29 +66,29 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
 
     // Over a button: the button handles it (its egui claim), not the window.
     assert_eq!(
-        window_action_at(panel, egui::pos2(40.0, 24.0), img, &buttons),
+        window_action_at(panel, egui::pos2(40.0, 62.0), img, &buttons),
         None
-    ); // Save
+    ); // Save (row 2)
     assert_eq!(
-        window_action_at(panel, egui::pos2(270.0, 24.0), img, &buttons),
+        window_action_at(panel, egui::pos2(318.0, 62.0), img, &buttons),
         None
-    ); // Select
+    ); // Select (row 2)
     assert_eq!(
-        window_action_at(panel, egui::pos2(346.0, 24.0), img, &buttons),
+        window_action_at(panel, egui::pos2(410.0, 62.0), img, &buttons),
         None
-    ); // Delete
+    ); // Delete (row 2)
     assert_eq!(
-        window_action_at(panel, egui::pos2(404.0, 24.0), img, &buttons),
+        window_action_at(panel, egui::pos2(414.0, 24.0), img, &buttons),
         None
-    ); // Minimize
+    ); // Minimize (row 1, top right)
     assert_eq!(
-        window_action_at(panel, egui::pos2(444.0, 24.0), img, &buttons),
+        window_action_at(panel, egui::pos2(449.0, 24.0), img, &buttons),
         None
-    ); // Fullscreen
+    ); // Fullscreen (row 1, top right)
     assert_eq!(
         window_action_at(panel, egui::pos2(484.0, 24.0), img, &buttons),
         None
-    ); // Close
+    ); // Close (row 1, top right)
 
     // Edge bands: a native resize in that direction.
     assert_eq!(
@@ -106,10 +106,10 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
         window_action_at(panel, egui::pos2(4.0, 4.0), img, &buttons),
         Some(WindowAction::BeginResize(egui::ResizeDirection::NorthWest))
     );
-    // (12,12) is in the NorthWest corner band *and* over the Save button
-    // — the button wins, so no window action.
+    // (495,12) is in the NorthEast corner band *and* over the Close
+    // button (row 1) — the button wins, so no window action.
     assert_eq!(
-        window_action_at(panel, egui::pos2(12.0, 12.0), img, &buttons),
+        window_action_at(panel, egui::pos2(495.0, 12.0), img, &buttons),
         None,
         "a press in both a corner band and a button belongs to the button"
     );
@@ -120,11 +120,11 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
         None
     );
 
-    // Empty top-row gap (between Save and Load, above the image): the only
-    // place a left press still moves the whole window. (77, 24) sits in
-    // that 74–81 gap at the default width.
+    // Empty row-2 gap (between Save and Load, above the image): the only
+    // place a left press still moves the whole window. (88, 62) sits in
+    // that 74–102 gap at the default width.
     assert_eq!(
-        window_action_at(panel, egui::pos2(77.0, 24.0), img, &buttons),
+        window_action_at(panel, egui::pos2(88.0, 62.0), img, &buttons),
         Some(WindowAction::StartDrag)
     );
 }

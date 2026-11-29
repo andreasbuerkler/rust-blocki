@@ -11,10 +11,11 @@ use crate::buttons::round_button;
 use crate::image_view::PointerFrame;
 
 /// Minimum window size, enforced by the window manager during the native
-/// edge-resize (`with_min_inner_size` in `main`): the button row still fits
-/// (2×10 margin + 5×64 + 4×28 + 8×3 = 476 ≤ 480, the `MIN_GAP` 3 px
-/// minimum gap of `button_row`), and the image keeps a usable 104 px
-/// (48 top row + 104 image + 8 bottom margin).
+/// edge-resize (`with_min_inner_size` in `main`): both button rows still
+/// fit (row 1 needs 3×28 + 2×7 + 10 = 112 px; row 2 needs 2×10 margin +
+/// 5×64 + 28 + 5×3 = 473 ≤ 480, the `MIN_GAP` 3 px minimum gap of
+/// `button_rows`), and the image keeps a usable 66 px (86 px of rows +
+/// 66 image + 8 bottom margin, above the 10 px floor of `image_rect`).
 pub(crate) const WIN_MIN_WIDTH: f32 = 480.0_f32;
 
 pub(crate) const WIN_MIN_HEIGHT: f32 = 160.0_f32;
@@ -117,9 +118,9 @@ impl Window {
     /// Resize-band hover cursor (a plain position test — no claim, so
     /// it cannot leave a stale interaction): the matching resize
     /// cursor when the pointer is over a band that is not covered by a
-    /// button (the buttons win the 16 px corner slivers that touch
-    /// Save / Close — the same priority the registration order gave
-    /// them before). In full screen the caller skips this — the window
+    /// button (Close wins the 16 px top-right corner sliver it touches
+    /// — the same priority the registration order gave it before). In
+    /// full screen the caller skips this — the window
     /// cannot be moved or resized, so the bands are inert and the
     /// cursor is left unchanged at the screen edges.
     pub fn update_band_cursor(&self, ui: &mut egui::Ui, panel: egui::Rect, buttons: &[egui::Rect]) {
@@ -158,7 +159,7 @@ impl Window {
         close.on_hover_text("Close");
     }
 
-    /// Round "Minimize" button (top row, between Line and Fullscreen):
+    /// Round "Minimize" button (row 1, top right, left of Fullscreen):
     /// sends the native `ViewportCommand::Minimized(true)` — the window
     /// manager iconifies the window (restoring is the WM's job, e.g. the
     /// taskbar; the app cannot un-minimize itself, so the button is
@@ -183,7 +184,7 @@ impl Window {
         min.on_hover_text("Minimize");
     }
 
-    /// Round full-screen toggle button (top row, left of Close). Clicking
+    /// Round full-screen toggle button (row 1, top right, between Minimize and Close). Clicking
     /// it toggles **real** full screen via the native
     /// `ViewportCommand::Fullscreen` (the winit backend enters borderless
     /// full screen on the current monitor, and on exit restores the

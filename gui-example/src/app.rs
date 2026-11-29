@@ -17,7 +17,7 @@
 
 use eframe::egui;
 
-use crate::buttons::{button_row, Buttons, IoAction};
+use crate::buttons::{button_rows, Buttons, IoAction};
 use crate::feedback::Feedback;
 use crate::file_io::FileIo;
 use crate::image_view::{image_rect, ImageView};
@@ -109,8 +109,8 @@ impl eframe::App for App {
             // the window interactions below, so the hit tests and the
             // rendering share one source of truth.
             let img_rect = image_rect(panel.width(), panel.height());
-            let row = button_row(panel.width());
-            let buttons = row.all();
+            let rows = button_rows(panel.width());
+            let buttons = rows.all();
 
             // Window move/resize, the resize-band cursor, and the
             // Add/Delete tool cursor — all claim-free (see the methods).
@@ -136,32 +136,36 @@ impl eframe::App for App {
             );
 
             // The SVG image with its movable squares (positioned below
-            // the top button row, so it does not overlap the buttons).
+            // the two top button rows, so it does not overlap the
+            // buttons).
             // Registered *before* the button widgets, so the buttons win
-            // the corner slivers they share (for the claimed widgets,
-            // egui registration order = hit priority, last = topmost).
+            // the corner slivers they share (Close in the top-right
+            // corner; for the claimed widgets, egui registration order =
+            // hit priority, last = topmost).
             self.image
                 .show_svg(ui, img_rect, self.buttons.tool(), self.window.grab_release_lost_mut());
 
-            // Top row (7 px gaps at the default 508 px width, shrinking
-            // to 3.5 px at the minimum width): Save, Load, Add, Select,
-            // Delete, Line, Minimize, Fullscreen, Close — all y 10–38
-            // (see `button_row`).
-            self.buttons.tool_buttons(ui, row.add, row.select, row.delete, row.line);
+            // Two button rows (see `button_rows`): row 1 (y 10–38)
+            // holds the window controls in the top-right corner —
+            // Minimize 400–428, Fullscreen 435–463, Close 470–498 (fixed
+            // 7 px gaps); row 2 (y 48–76) holds Save, Load, Add,
+            // Select, Delete, Line (28 px gaps at the default 508 px
+            // width, 22.4 px at the minimum width).
+            self.buttons.tool_buttons(ui, rows.add, rows.select, rows.delete, rows.line);
             // Save/Load: the buttons report the click, the shell routes
             // it to the file I/O class.
             match self.buttons.save_load_buttons(
                 ui,
-                (row.save, &save_label, &save_hover),
-                (row.load, &load_label, &load_hover),
+                (rows.save, &save_label, &save_hover),
+                (rows.load, &load_label, &load_hover),
             ) {
                 Some(IoAction::Save) => self.io.save(ctx, &self.image),
                 Some(IoAction::Load) => self.io.load(ctx, &mut self.image),
                 None => {}
             }
-            self.window.minimize_button(ctx, ui, row.minimize);
-            self.window.full_screen_button(ctx, ui, row.fullscreen);
-            self.window.close_button(ctx, ui, row.close);
+            self.window.minimize_button(ctx, ui, rows.minimize);
+            self.window.full_screen_button(ctx, ui, rows.fullscreen);
+            self.window.close_button(ctx, ui, rows.close);
         });
     }
 }
