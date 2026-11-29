@@ -30,12 +30,13 @@ pub struct App {
     /// Whole-window move/resize, the resize-band cursor, and the Close /
     /// Minimize / Fullscreen control buttons.
     window: Window,
-    /// Save / Load / Add / Select / Delete / Line and the active tool.
+    /// Save / Load / Add / Line / Select / Delete and the active tool.
     buttons: Buttons,
     /// The SVG image: document, texture, zoom/pan, square interaction.
     image: ImageView,
     /// The file I/O: Save/Load dialogs, file read/write, the saved-file
-    /// format, and the feedback labels shown on the two buttons.
+    /// format, and the feedback status shown next to the two icon
+    /// buttons.
     io: FileIo,
 }
 
@@ -71,22 +72,20 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // The Save/Load labels depend on the file I/O's feedback
+        // The Save/Load status texts depend on the file I/O's feedback
         // entries + the current time; compute them before the panel
-        // closure (which borrows `self` mutably for `show_svg` / the
-        // button widgets).
+        // closure (which borrows `self` mutably for `show_svg` /
+        // the button widgets).
         let now = ctx.input(|i| i.time);
-        let (save_label, save_hover) = Feedback::label(
+        let (save_status, save_hover) = Feedback::label(
             self.io.save_feedback(),
             now,
-            "Save",
             "Saved",
             "Save the current image as an SVG file",
         );
-        let (load_label, load_hover) = Feedback::label(
+        let (load_status, load_hover) = Feedback::label(
             self.io.load_feedback(),
             now,
-            "Load",
             "Loaded",
             "Load a saved SVG image (replaces the current image)",
         );
@@ -148,16 +147,16 @@ impl eframe::App for App {
             // Two button rows (see `button_rows`): row 1 (y 10–38)
             // holds the window controls in the top-right corner —
             // Minimize 400–428, Fullscreen 435–463, Close 470–498 (fixed
-            // 7 px gaps); row 2 (y 48–76) holds Save, Load, Add,
-            // Select, Delete, Line (28 px gaps at the default 508 px
-            // width, 22.4 px at the minimum width).
-            self.buttons.tool_buttons(ui, rows.add, rows.select, rows.delete, rows.line);
+            // 7 px gaps); row 2 (y 48–76) holds the six icon buttons
+            // Save, Load, Add, Line, Select, Delete (64 px gaps at the
+            // default 508 px width, 58.4 px at the minimum width).
+            self.buttons.tool_buttons(ui, rows.add, rows.line, rows.select, rows.delete);
             // Save/Load: the buttons report the click, the shell routes
             // it to the file I/O class.
             match self.buttons.save_load_buttons(
                 ui,
-                (rows.save, &save_label, &save_hover),
-                (rows.load, &load_label, &load_hover),
+                (rows.save, save_status.as_deref(), &save_hover),
+                (rows.load, load_status.as_deref(), &load_hover),
             ) {
                 Some(IoAction::Save) => self.io.save(ctx, &self.image),
                 Some(IoAction::Load) => self.io.load(ctx, &mut self.image),

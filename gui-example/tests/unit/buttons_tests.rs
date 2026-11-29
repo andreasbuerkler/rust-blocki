@@ -30,17 +30,17 @@ fn button_rows_layout_at_508() {
     assert_eq!(min, row1(400.0));
     assert_eq!(full, row1(435.0));
     assert_eq!(close, row1(470.0));
-    // Row 2 (y 48–76): the six main buttons left-aligned from the left
-    // margin — 64 px each (Line 28 px), 28 px gaps at this width.
-    let row2 = |x: f32, w: f32| {
-        egui::Rect::from_min_max(egui::pos2(x, 48.0), egui::pos2(x + w, 76.0))
+    // Row 2 (y 48–76): the six icon buttons left-aligned from the left
+    // margin — 28 px each, 64 px gaps at this width.
+    let row2 = |x: f32| {
+        egui::Rect::from_min_max(egui::pos2(x, 48.0), egui::pos2(x + 28.0, 76.0))
     };
-    assert_eq!(save, row2(10.0, 64.0));
-    assert_eq!(load, row2(102.0, 64.0));
-    assert_eq!(add, row2(194.0, 64.0));
-    assert_eq!(select, row2(286.0, 64.0));
-    assert_eq!(delete, row2(378.0, 64.0));
-    assert_eq!(line, row2(470.0, 28.0));
+    assert_eq!(save, row2(10.0));
+    assert_eq!(load, row2(102.0));
+    assert_eq!(add, row2(194.0));
+    assert_eq!(line, row2(286.0));
+    assert_eq!(select, row2(378.0));
+    assert_eq!(delete, row2(470.0));
 }
 
 #[test]
@@ -62,10 +62,10 @@ fn button_rows_stay_inside_and_ordered_at_any_width() {
         assert_eq!(save.min.x, 10.0);
         assert!(save.max.x <= load.min.x + 1e-6);
         assert!(load.max.x <= add.min.x + 1e-6);
-        assert!(add.max.x <= select.min.x + 1e-6);
+        assert!(add.max.x <= line.min.x + 1e-6);
+        assert!(line.max.x <= select.min.x + 1e-6);
         assert!(select.max.x <= delete.min.x + 1e-6);
-        assert!(delete.max.x <= line.min.x + 1e-6);
-        assert!(line.max.x <= width - 10.0 + 1e-6);
+        assert!(delete.max.x <= width - 10.0 + 1e-6);
         // Row 1: ordered left to right, Close flush with the right
         // margin.
         assert!(min.max.x <= full.min.x + 1e-6);

@@ -21,8 +21,9 @@ works, the geometry, the mechanisms, and the test list) are in
 - Two rows at the top of the window (`button_rows`):
   - **row 1** (y 10–38): only Minimize / Fullscreen / Close, right-aligned
     in the top-right corner, fixed 7 px gaps;
-  - **row 2** (y 48–76): Save / Load / Add / Select / Delete / Line,
-    left-aligned from the left margin, width-adaptive gaps.
+  - **row 2** (y 48–76): Save / Load / Add / Line / Select / Delete,
+    left-aligned from the left margin, width-adaptive gaps — **all the
+    same 28×28 icon size**.
 - The icons are drawn as shapes, never glyphs.
 - The active tool renders in a solid “selected” state.
 

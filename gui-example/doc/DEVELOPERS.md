@@ -35,11 +35,11 @@ split into small modules:
 | [src/main.rs](../src/main.rs) | entry point only: window options + `App::new` |
 | [src/app.rs](../src/app.rs) | the thin `App` shell composing the four domain classes and routing Save/Load clicks, the active tool and the phantom-hold flag between them |
 | [src/window.rs](../src/window.rs) | the `Window` class: window move/resize bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*` consts |
-| [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, `button_rows` two-row geometry, `round_button`/`text_button` |
+| [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, `button_rows` two-row geometry, `round_button` + the shape-drawn `*_icon` fns |
 | [src/image_view.rs](../src/image_view.rs) | the `ImageView` class: SVG texture render, zoom/pan, square add/move/resize/delete, `image_rect`, `primary_really_held` |
-| [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the `<metadata>` JSON schema and its parser) and the Save/Load feedback labels |
+| [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the `<metadata>` JSON schema and its parser) and the Save/Load feedback status |
 | [src/layout.rs](../src/layout.rs) | window layout geometry: the shared button-rows/image margins, row height, row gaps and bottom margin — the single source of truth for the y 10–38 / y 48–76 button rows and the y 86 image top |
-| [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback label type: `Feedback` + the `FEEDBACK_SECS` timeout |
+| [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
 | [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
 | [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts |
@@ -137,7 +137,9 @@ egui 0.29 API specifics (where each is used: [FEATURES.md → Implementation
 notes](FEATURES.md#implementation-notes)):
 
 - the default font has no ✕ glyph → draw the × with two `line_segment`
-  calls;
+  calls — the same rule holds for **every** button icon: they are all drawn
+  as shapes (`line_segment`/`circle_filled`/`rect_stroke`), never text
+  glyphs;
 - Y grows **downward** (`c + vec2(-h, -h)` is the top-left);
 - `Image::new(source)` takes the source only (size comes from
   `SizedTexture`); set the display size with `.fit_to_exact_size(…)` and

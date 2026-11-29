@@ -66,17 +66,17 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
 
     // Over a button: the button handles it (its egui claim), not the window.
     assert_eq!(
-        window_action_at(panel, egui::pos2(40.0, 62.0), img, &buttons),
+        window_action_at(panel, egui::pos2(24.0, 62.0), img, &buttons),
         None
     ); // Save (row 2)
     assert_eq!(
-        window_action_at(panel, egui::pos2(318.0, 62.0), img, &buttons),
+        window_action_at(panel, egui::pos2(300.0, 62.0), img, &buttons),
+        None
+    ); // Line (row 2)
+    assert_eq!(
+        window_action_at(panel, egui::pos2(392.0, 62.0), img, &buttons),
         None
     ); // Select (row 2)
-    assert_eq!(
-        window_action_at(panel, egui::pos2(410.0, 62.0), img, &buttons),
-        None
-    ); // Delete (row 2)
     assert_eq!(
         window_action_at(panel, egui::pos2(414.0, 24.0), img, &buttons),
         None
@@ -122,7 +122,7 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
 
     // Empty row-2 gap (between Save and Load, above the image): the only
     // place a left press still moves the whole window. (88, 62) sits in
-    // that 74–102 gap at the default width.
+    // that 38–102 gap at the default width.
     assert_eq!(
         window_action_at(panel, egui::pos2(88.0, 62.0), img, &buttons),
         Some(WindowAction::StartDrag)

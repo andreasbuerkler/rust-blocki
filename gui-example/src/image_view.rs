@@ -348,7 +348,7 @@ impl ImageView {
 
     /// Show the dynamically generated SVG image, below the two top button
     /// rows (row 1, top right: Minimize / Fullscreen / Close; row 2:
-    /// Save / Load / Add / Select / Delete / Line):
+    /// Save / Load / Add / Line / Select / Delete):
     ///
     /// - **left-drag** on a square's *center* moves that square; on its
     ///   *outline band* resizes it (a square is a `<rect>` inside the SVG —
@@ -401,7 +401,7 @@ impl ImageView {
         release_lost: &mut bool,
     ) {
         // The two top button rows (row 1, top right: Minimize / Fullscreen /
-        // Close; row 2: Save / Load / Add / Select / Delete / Line) span
+        // Close; row 2: Save / Load / Add / Line / Select / Delete) span
         // y 10–76, so
         // the image starts 10 px below them (y 86) and never overlaps the
         // buttons. The image is rectangular and follows the window's

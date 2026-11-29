@@ -36,7 +36,7 @@ and the current class layout is in [diagram.md](diagram.md).
   the screen edges and no resize on press (the window can't be moved or
   resized while full screen). Row 2 and the image adapt to the
   new size (row
-  2's gaps shrink to 22.4 px at the 480 px minimum width — the 3 px
+  2's gaps shrink to 58.4 px at the 480 px minimum width — the 3 px
   safety clamp of the gap formula is unreachable below it; the image rect
   follows the
   window's shape — `image_rect` keeps 10 px margins on the left and
@@ -64,30 +64,34 @@ and the current class layout is in [diagram.md](diagram.md).
   `ViewportCommand::Minimized(true)` — the window manager iconifies the
   window; restoring it is the WM's job (e.g. from the taskbar), so the
   button is one-way (no “selected” state).
-- **Tool model (row 2: Save / Load / Add / Select / Delete / Line; row 1
+- **Tool model (row 2: Save / Load / Add / Line / Select / Delete; row 1
   top right: Minimize / Fullscreen / Close):**
   **Add**, **Select**, **Delete** and **Line** are *tool* buttons; the
   active one
   stays rendered in a solid “selected” state (accent background, brighter
-  on hover, white label), the inactive ones in the usual gray (light-blue
+  on hover, white icon), the inactive ones in the usual gray (light-blue
   hover).
-  - **Add** (between Load and Select): a left click on the image places a
+  - **Add** (between Load and Line; icon: a rectangle): a left click on the
+    image places a
     new square **centered at the cursor position** (the cursor point
     converted to SVG units at the current view), with a random side
     (16–42 SVG units) and color from a fixed 6-color palette. The square
     appears as a new `<rect>` inside the re-rasterized image (one resvg
     pass), never as an egui widget or painter shape. While Add is active,
     the cursor over the image is a crosshair.
-  - **Select** (between Add and Delete; the default tool): the left mouse
+  - **Select** (between Line and Delete; icon: a cursor arrow; the default
+    tool): the left mouse
     on the image gets the usual move/resize behavior (below).
-  - **Delete** (between Select and Line): a left click on the image
+  - **Delete** (right of Select, at the end of row 2; icon: a trash can): a left click on the
+    image
     removes the highlighted (frontmost) square under the cursor — the
     hover hint (the same screen aid as the Select tool) shows which square
     a click would remove (a deleted square also loses any lines connected
     to it); a click on empty image space does nothing, and the hint is
     cleared after a successful delete. While Delete is active, the cursor
     over the image is a crosshair (as with Add).
-  - **Line** (right of Delete, at the end of row 2): left-click a first rectangle
+  - **Line** (right of Add, left of Select; icon: two dots joined by a
+    segment): left-click a first rectangle
     to set the *pending endpoint* — highlighted with the same fill as the
     center hover — then, while hovering a *different* rectangle, a dashed
     preview line from the pending rectangle's center to that rectangle's
@@ -135,7 +139,8 @@ and the current class layout is in [diagram.md](diagram.md).
   no-op; zoomed in, the view can slide inside it. The grid pattern spans
   the whole visible image, so it stays visible wherever the view is.
   Left-drag on the plain background does nothing.
-- **Save button** leftmost in row 2 (mirrors the close button's style): opens a native
+- **Save button** leftmost in row 2 (icon: a down arrow into a tray, same
+  style as the other row-2 buttons): opens a native
   “Save as” dialog (`rfd`, default name `squares.svg`) and writes all squares and lines — the on-screen grid is
   a screen aid only and is **not** saved —
   with the `viewBox` and raster size swapped to the current view, zoom/pan
@@ -144,11 +149,11 @@ and the current class layout is in [diagram.md](diagram.md).
   background). The saved file also carries a `<metadata>` element with a
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id), plus the `viewBox` and
-  canvas size — enough to reconstruct the image from the file alone. The button briefly
-  shows `Saved`/`Failed` (hover for the full message, e.g. the saved path),
-  then reverts to `Save`.
-- **Load button** in row 2, right of Save (same style as the other
-  text buttons): opens a native “Open” dialog (`rfd`) and loads a saved
+  canvas size — enough to reconstruct the image from the file alone. While the
+  attempt is still fresh, a `Saved`/`Failed` status appears next to the button
+  (hover for the full message, e.g. the saved path), then disappears.
+- **Load button** in row 2, right of Save (icon: an up arrow out of a tray,
+  same style as the other row-2 buttons): opens a native “Open” dialog (`rfd`) and loads a saved
   SVG image — it extracts the `<metadata>` JSON that Save embeds and
   **replaces the current image** with it: the current squares and lines
   are discarded, every rectangle comes back with its position, size and
@@ -160,9 +165,9 @@ and the current class layout is in [diagram.md](diagram.md).
   aspect-corrected on the next frame with center and zoom level
   preserved.
   Files without usable app metadata are rejected.
-  The button briefly shows `Loaded`/`Failed` (hover for the full message,
-  e.g. “Loaded 3 rectangle(s) and 2 line(s) from /path/to/file.svg” or the
-  parse error), then reverts to `Load`.
+  While the attempt is still fresh, a `Loaded`/`Failed` status appears next
+  to the button (hover for the full message, e.g. “Loaded 3 rectangle(s) and
+  2 line(s) from /path/to/file.svg” or the parse error), then disappears.
 - **Zoom:** scroll wheel over the image, cursor-anchored, view size
   clamped to 20–640 SVG units **on both dimensions** (the limits adapt
   to the image area's aspect, so one axis never exceeds them); the view
@@ -185,7 +190,7 @@ fix, only two widgets register claims each frame:
 1. canvas claim (image rect, `Sense::click_and_drag()` — hover, zoom,
    double-click reset — Select tool only; left-drag on the background is a
    no-op),
-2. Save, Load, Add, Select, Delete, Line, Minimize, Fullscreen, Close buttons
+2. Save, Load, Add, Line, Select, Delete, Minimize, Fullscreen, Close buttons
    (`Sense::click_and_drag()`, `clicked()`).
 
 **Whole-window dragging and the edge/corner resize bands are claim-free** —
@@ -296,32 +301,38 @@ a button.
   `with_transparent(true)`, `eframe::App::clear_color` → `[0,0,0,0]`; the
   dark rounded background is painted client-side with
   `rect_filled(..., Rounding::same(24.0), ...)`.
-- **Buttons:** Save / Load / Add / Select / Delete / Line / Minimize /
+- **Buttons:** Save / Load / Add / Line / Select / Delete / Minimize /
   Fullscreen / Close are
   all
   `ui.interact`
   claims over fixed rects (no layout space), drawn with the shared
   `round_button` helper (gray → light blue when the pointer is over it — a
   `contains_pointer()` hit test, *not* `hovered()`, so the highlight
-  survives a native window move/resize; Save/Load/Add/Select/Delete with a centered label, Line with one
+  survives a native window move/resize; Save with a down arrow into a tray,
+  Load with an up arrow out of a tray, Add with a rectangle outline,
+  Select with a
+  cursor-arrow outline, Delete with a trash can — all drawn as shapes,
+  never glyphs — and Line with one
   `line_segment` and two `circle_filled` dots at its ends, Minimize with
   one short horizontal `line_segment`,
   Fullscreen with one `rect_stroke` outline, Close with
-  two `line_segment` diagonals for the ×).
-  The Add / Select / Delete / Line *tool* buttons pass an `active` flag so the
+  two `line_segment` diagonals for the ×). A fresh Save/Load outcome is
+  drawn as plain text just to the right of the affected button, not as its
+  label.
+  The Add / Line / Select / Delete *tool* buttons pass an `active` flag so the
   active tool
   renders in a solid “selected” state (accent `#2563eb`, brighter on
-  hover, white label), distinct from the plain hover highlight. The rects
+  hover, white icon), distinct from the plain hover highlight. The rects
   come from the pure `button_rows(width)` helper — two rows, 10 px outer
   margins: row 1 (y 10–38, top right) is the three 28 px window controls
-  with fixed 7 px gaps, and row 2 (y 48–76) is five 64 px buttons plus
-  the 28 px Line, left-aligned with equal gaps computed from the current
-  window width (shrinking to 22.4 px
+  with fixed 7 px gaps, and row 2 (y 48–76) is the six 28×28 icon buttons,
+  left-aligned with equal gaps computed from the current
+  window width (shrinking to 58.4 px
   at the 480 px minimum width — the formula's 3 px safety clamp is
   unreachable below it); at the default 508 px it is row 1: Minimize
   400–428, Fullscreen 435–463, Close 470–498 (7 px gaps), and row 2:
-  Save 10–74, Load 102–166, Add 194–258, Select 286–350, Delete
-  378–442, Line 470–498 (28 px gaps). The rows sit *above* the image
+  Save 10–38, Load 102–130, Add 194–222, Line 286–314,
+  Select 378–406, Delete 470–498 (64 px gaps). The rows sit *above* the image
   (the image starts
   10 px below them); a click on a button can never fall through to a window
   drag or a resize, because `window_action_at` returns no window action over
@@ -371,10 +382,11 @@ a button.
 - **Top button rows:** two rows — `button_rows(width)` (see
   *Buttons* above): row 1 (y 10–38, top right) is Minimize x 400–428
   (28×28), Fullscreen x 435–463 (28×28), Close x 470–498 (28×28) with
-  fixed 7 px gaps; row 2 (y 48–76, left-aligned) is Save x 10–74,
-  Load x 102–166, Add x 194–258, Select x 286–350, Delete x 378–442
-  (64×28), Line x 470–498 (28×28), 28 px gaps at the default 508 px
-  width (22.4 px at the 480 px minimum width), in the strip above
+  fixed 7 px gaps; row 2 (y 48–76, left-aligned) has all six buttons the
+  same 28×28 icon size — Save x 10–38, Load x 102–130, Add x 194–222,
+  Line x 286–314, Select x 378–406, Delete x 470–498 — with 64 px gaps
+  at the default 508 px width (58.4 px at the 480 px minimum width), in
+  the strip above
   the image
   (the image starts at y 86).
 - **Sizing & position:** `image_rect(width, height)` — 10 px margin on
@@ -413,7 +425,7 @@ a button.
   `main()` sets
   `with_min_inner_size([480.0, 160.0])` so the window manager clamps
   native resizes (and any future manual resize) to a size where the
-  button rows still fit (row 2's gap is 22.4 px at the 480 px minimum —
+  button rows still fit (row 2's gap is 58.4 px at the 480 px minimum —
   the formula's 3 px safety clamp is unreachable below it) and the
   image keeps 66 px.
   The image rect and button rows are width/height-adaptive
@@ -635,9 +647,9 @@ a button.
   the hex digits as ASCII before slicing (a multi-byte “6-digit” value is
   rejected instead of panicking on a char boundary). Transient
   feedback lives in the `FileIo`'s `load_feedback: Option<Feedback>`
-  (same pattern as `save_feedback`) — the button briefly shows
-  `Loaded`/`Failed` (hover for the full message), then reverts to
-  `Load`. The dialog blocks the
+  (same pattern as `save_feedback`) — while the attempt is still fresh, a
+  `Loaded`/`Failed` status appears next to the button (hover for the full
+  message), then disappears. The dialog blocks the
   UI thread while open — standard for egui apps.
 - **Drawing:** `egui::Image::new(&TextureHandle)` +
   `.fit_to_exact_size(img.size())` + `.uv(view sub-rect)` — egui UV and

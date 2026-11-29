@@ -1,11 +1,19 @@
 //! The button domain: the `Buttons` class — the two-row Save / Load /
-//! Add / Select / Delete / Line / Minimize / Fullscreen / Close buttons
+//! Add / Line / Select / Delete / Minimize / Fullscreen / Close buttons
 //! (row 1, top right: Minimize / Fullscreen / Close; row 2: the other
 //! six),
-//! the active tool (selected by the Add / Select / Delete / Line tool
+//! the active tool (selected by the Add / Line / Select / Delete tool
 //! buttons),
 //! and the pure two-row geometry (`ButtonRects`, `button_rows`,
-//! `round_button`, `text_button`).
+//! `round_button`).
+//!
+//! Every button is a shape-drawn icon (`round_button` + one of the
+//! `*_icon` draw functions) — never a text label: Save a down arrow
+//! into a tray, Load an up arrow out of a tray, Add a rectangle outline,
+//! Select a
+//! cursor arrow, Delete a trash can, Line two dots joined by a segment
+//! (row 1 in `window.rs`: Minimize a short horizontal line, Fullscreen
+//! a screen outline, Close an ×).
 
 use eframe::egui;
 
@@ -21,16 +29,16 @@ pub(crate) const PILL_RADIUS: f32 = 99.0_f32;
 /// - **row 1** (y 10–38) — the window controls in the top-right corner:
 ///   Minimize / Fullscreen / Close (28 px each, fixed 7 px gaps, Close
 ///   flush with the right margin);
-/// - **row 2** (y 48–76) — Save / Load / Add / Select / Delete (64 px
-///   each) plus the 28 px Line, left-aligned from the left margin with
+/// - **row 2** (y 48–76) — Save / Load / Add / Line / Select / Delete
+///   (all 28×28 icon buttons), left-aligned from the left margin with
 ///   equal gaps — the gap is computed from the width and shrinks to
-///   22.4 px at the minimum window width (`WIN_MIN_WIDTH`; the `MIN_GAP`
+///   58.4 px at the minimum window width (`WIN_MIN_WIDTH`; the `MIN_GAP`
 ///   3 px clamp is a safety net below that).
 ///
 /// At the default 508 px width this is Minimize 400–428, Fullscreen
-/// 435–463, Close 470–498 (row 1, 7 px gaps) and Save 10–74,
-/// Load 102–166, Add 194–258, Select 286–350, Delete 378–442,
-/// Line 470–498 (row 2, 28 px gaps).
+/// 435–463, Close 470–498 (row 1, 7 px gaps) and Save 10–38,
+/// Load 102–130, Add 194–222, Line 286–314, Select 378–406,
+/// Delete 470–498 (row 2, 64 px gaps).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ButtonRects {
     /// The "Save" button (row 2, leftmost).
@@ -39,11 +47,11 @@ pub(crate) struct ButtonRects {
     pub(crate) load: egui::Rect,
     /// The "Add" tool button (right of Load).
     pub(crate) add: egui::Rect,
-    /// The "Select" tool button (right of Add).
+    /// The "Select" tool button (right of Line).
     pub(crate) select: egui::Rect,
     /// The "Delete" tool button (right of Select).
     pub(crate) delete: egui::Rect,
-    /// The "Line" tool button (28 px icon, right of Delete).
+    /// The "Line" tool button (right of Add).
     pub(crate) line: egui::Rect,
     /// The Minimize button (row 1, top right, left of Fullscreen).
     pub(crate) minimize: egui::Rect,
@@ -62,9 +70,9 @@ impl ButtonRects {
             self.save,
             self.load,
             self.add,
+            self.line,
             self.select,
             self.delete,
-            self.line,
             self.minimize,
             self.fullscreen,
             self.close,
@@ -74,9 +82,8 @@ impl ButtonRects {
 
 /// Compute the [`ButtonRects`] for a window of the given width (see
 /// [`ButtonRects`] for the row layout): row 1 (the window controls) with
-/// fixed gaps, row 2 (the main buttons) with the width-adaptive gap.
+/// fixed gaps, row 2 (the six icon buttons) with the width-adaptive gap.
 pub(crate) fn button_rows(width: f32) -> ButtonRects {
-    const BTN: f32 = 64.0_f32;
     const ICON: f32 = 28.0_f32;
     const GAP_1: f32 = 7.0_f32;
     const MIN_GAP: f32 = 3.0_f32;
@@ -85,29 +92,28 @@ pub(crate) fn button_rows(width: f32) -> ButtonRects {
     let x_close = width - MARGIN - ICON;
     let x_fullscreen = x_close - ICON - GAP_1;
     let x_minimize = x_fullscreen - ICON - GAP_1;
-    // Row 2 (y 48–76): the six main buttons, left-aligned from the left
+    // Row 2 (y 48–76): the six icon buttons, left-aligned from the left
     // margin with equal width-adaptive gaps.
-    let gap =
-        ((width - 2.0_f32 * MARGIN - (5.0_f32 * BTN + ICON)) / 5.0_f32).max(MIN_GAP);
+    let gap = ((width - 2.0_f32 * MARGIN - 6.0_f32 * ICON) / 5.0_f32).max(MIN_GAP);
     let row1 = |x: f32| {
         egui::Rect::from_min_max(egui::pos2(x, ROW_TOP), egui::pos2(x + ICON, ROW_1_BOTTOM))
     };
-    let row2 = |x: f32, w: f32| {
-        egui::Rect::from_min_max(egui::pos2(x, ROW_2_TOP), egui::pos2(x + w, ROW_2_BOTTOM))
+    let row2 = |x: f32| {
+        egui::Rect::from_min_max(egui::pos2(x, ROW_2_TOP), egui::pos2(x + ICON, ROW_2_BOTTOM))
     };
     let x_save = MARGIN;
-    let x_load = x_save + BTN + gap;
-    let x_add = x_load + BTN + gap;
-    let x_select = x_add + BTN + gap;
-    let x_delete = x_select + BTN + gap;
-    let x_line = x_delete + BTN + gap;
+    let x_load = x_save + ICON + gap;
+    let x_add = x_load + ICON + gap;
+    let x_line = x_add + ICON + gap;
+    let x_select = x_line + ICON + gap;
+    let x_delete = x_select + ICON + gap;
     ButtonRects {
-        save: row2(x_save, BTN),
-        load: row2(x_load, BTN),
-        add: row2(x_add, BTN),
-        select: row2(x_select, BTN),
-        delete: row2(x_delete, BTN),
-        line: row2(x_line, ICON),
+        save: row2(x_save),
+        load: row2(x_load),
+        add: row2(x_add),
+        select: row2(x_select),
+        delete: row2(x_delete),
+        line: row2(x_line),
         minimize: row1(x_minimize),
         fullscreen: row1(x_fullscreen),
         close: row1(x_close),
@@ -120,7 +126,7 @@ pub(crate) fn button_rows(width: f32) -> ButtonRects {
 /// `active` renders the "selected" state (used by the Add / Select /
 /// Delete tool buttons so the active tool stays visibly selected): a solid
 /// accent
-/// background (slightly brighter on hover) with white text — distinct
+/// background (slightly brighter on hover) with a white icon — distinct
 /// from the plain hover highlight (gray → light blue) the other buttons
 /// use.
 ///
@@ -151,8 +157,9 @@ pub(crate) fn round_button(
     // `response.clicked()`, which is driven by the click event, not hover.
     let hovered = response.contains_pointer();
     // Palette: the active (selected) tool button gets a solid accent
-    // background (slightly brighter on hover) with white text; the other
-    // buttons are gray with a light-blue hover highlight (white on hover).
+    // background (slightly brighter on hover) with a white icon; the
+    // other buttons are gray with a light-blue hover highlight (white
+    // icon on hover).
     let bg = if active {
         if hovered {
             egui::Color32::from_rgb(56, 130, 240)
@@ -174,29 +181,111 @@ pub(crate) fn round_button(
     response
 }
 
-/// A labeled round button — the style of Save / Load / Add / Select /
-/// Delete: [`round_button`] with `label` centered in a 14 pt proportional
-/// font. The Line, Minimize, Fullscreen and Close buttons keep their
-/// custom icon draws (the Line icon two small circles joined by a
-/// segment, the Minimize icon a short horizontal line, the Fullscreen
-/// icon a small landscape rounded-rect outline, the Close × two line
-/// segments — never glyphs) and call `round_button` directly.
-pub(crate) fn text_button(
-    ui: &mut egui::Ui,
-    id: &str,
-    rect: egui::Rect,
-    active: bool,
-    label: &str,
-) -> egui::Response {
-    round_button(ui, id, rect, active, |p, c, fg| {
-        p.text(
-            c,
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(14.0_f32),
-            fg,
+// The row-2 icon draws — a simple shape picture of each function
+// (never a text glyph: the same shape-drawn idiom as the Minimize,
+// Fullscreen and Close icons in `window.rs`, and shapes stay
+// geometrically centered regardless of font metrics). Each matches
+// `round_button`'s draw arguments `(painter, center, foreground)`, so
+// it can be passed to `round_button` as-is.
+
+/// Save: a down arrow into a tray — "write the image out to a file".
+fn save_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
+    let stroke = egui::Stroke::new(1.8_f32, fg);
+    // Shaft and arrowhead (pointing down), then the tray below.
+    p.line_segment([c + egui::vec2(0.0, -6.5), c + egui::vec2(0.0, 2.5)], stroke);
+    p.line_segment([c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, 2.5)], stroke);
+    p.line_segment([c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, 2.5)], stroke);
+    p.line_segment([c + egui::vec2(-6.0, 5.5), c + egui::vec2(6.0, 5.5)], stroke);
+}
+
+/// Load: an up arrow out of a tray — "read an image in from a file"
+/// (the mirror of [`save_icon`]).
+fn load_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
+    let stroke = egui::Stroke::new(1.8_f32, fg);
+    // Shaft and arrowhead (pointing up), then the tray below.
+    p.line_segment([c + egui::vec2(0.0, 2.5), c + egui::vec2(0.0, -5.5)], stroke);
+    p.line_segment([c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, -5.5)], stroke);
+    p.line_segment([c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, -5.5)], stroke);
+    p.line_segment([c + egui::vec2(-6.0, 5.5), c + egui::vec2(6.0, 5.5)], stroke);
+}
+
+/// Add: a rectangle outline — "place a new square" (the object the
+/// tool adds).
+fn add_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
+    let stroke = egui::Stroke::new(1.5_f32, fg);
+    p.rect_stroke(
+        egui::Rect::from_center_size(c, egui::vec2(13.0_f32, 9.0_f32)),
+        0.0,
+        stroke,
+    );
+}
+
+/// Select: the outline of a classic cursor arrow — the pointer a mouse
+/// click uses. The polygon is not convex, so it is drawn as line
+/// segments (not a filled shape).
+fn select_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
+    let stroke = egui::Stroke::new(1.5_f32, fg);
+    let points: [egui::Pos2; 7] = [
+        c + egui::vec2(-6.0, -7.0), // tip
+        c + egui::vec2(-6.0, 7.0),  // left side, down
+        c + egui::vec2(-2.0, 2.5),  // notch in
+        c + egui::vec2(0.0, 7.5),   // tail, lower left
+        c + egui::vec2(2.0, 6.5),   // tail, lower right
+        c + egui::vec2(0.0, 2.0),   // notch back
+        c + egui::vec2(4.5, 2.0),   // right wing
+    ];
+    for w in points.windows(2) {
+        p.line_segment([w[0], w[1]], stroke);
+    }
+    p.line_segment([points[6], points[0]], stroke); // close the outline
+}
+
+/// Delete: a trash can — lid, handle, body and two ribs.
+fn delete_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
+    let stroke = egui::Stroke::new(1.5_f32, fg);
+    // Lid.
+    p.line_segment([c + egui::vec2(-6.5, -4.5), c + egui::vec2(6.5, -4.5)], stroke);
+    // Handle.
+    p.rect_stroke(
+        egui::Rect::from_min_max(c + egui::vec2(-2.0, -7.0), c + egui::vec2(2.0, -4.5)),
+        egui::Rounding::same(1.0_f32),
+        stroke,
+    );
+    // Body.
+    p.rect_stroke(
+        egui::Rect::from_min_max(c + egui::vec2(-4.5, -2.5), c + egui::vec2(4.5, 6.5)),
+        egui::Rounding::same(1.0_f32),
+        stroke,
+    );
+    // Ribs.
+    p.line_segment([c + egui::vec2(-1.5, -0.5), c + egui::vec2(-1.5, 4.5)], stroke);
+    p.line_segment([c + egui::vec2(1.5, -0.5), c + egui::vec2(1.5, 4.5)], stroke);
+}
+
+/// Line: two dots (the connected centers) joined by a segment.
+fn line_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
+    let stroke = egui::Stroke::new(1.5_f32, fg);
+    let left = c + egui::vec2(-6.0, 0.0);
+    let right = c + egui::vec2(6.0, 0.0);
+    p.line_segment([left, right], stroke);
+    p.circle_filled(left, 2.5_f32, fg);
+    p.circle_filled(right, 2.5_f32, fg);
+}
+
+/// Draw the fresh Save/Load outcome (`Saved`/`Loaded`/`Failed`) as plain
+/// text just to the right of the affected button, vertically centered on
+/// it — the buttons themselves are icon-only, so the brief outcome that
+/// used to replace the button's text label now sits beside it.
+fn status_label(ui: &egui::Ui, rect: egui::Rect, status: Option<&str>) {
+    if let Some(status) = status {
+        ui.painter().text(
+            egui::pos2(rect.max.x + 6.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            status,
+            egui::FontId::proportional(12.0_f32),
+            egui::Color32::from_gray(230),
         );
-    })
+    }
 }
 
 /// A Save/Load button click the app shell should route to the file I/O
@@ -210,11 +299,10 @@ pub enum IoAction {
     Load,
 }
 
-/// The top-row buttons: Save / Load / Add / Select / Delete (the five
-/// text buttons) plus the 28 px Line icon button, and the active tool
-/// selected by the Add / Select / Delete / Line buttons. The Minimize,
-/// Fullscreen and Close buttons are window-level controls and live in
-/// the `Window` class.
+/// The row-2 buttons: the six icon buttons (Save / Load / Add / Select /
+/// Delete / Line), and the active tool selected by the Add / Select /
+/// Delete / Line buttons. The Minimize, Fullscreen and Close buttons
+/// are window-level controls and live in the `Window` class.
 ///
 /// Save/Load clicks are reported back to the app shell as an `IoAction`
 /// (which then calls `FileIo::save` / `load`) instead of performing the
@@ -247,7 +335,7 @@ impl Buttons {
         self.tool
     }
 
-    /// The Add / Select / Delete / Line tool buttons (row 2, between
+    /// The Add / Line / Select / Delete tool buttons (row 2, between
     /// Load and the row end): each selects its tool — the active one
     /// renders in the "selected" state (the `active` flag of
     /// `round_button`).
@@ -255,43 +343,21 @@ impl Buttons {
         &mut self,
         ui: &mut egui::Ui,
         add_rect: egui::Rect,
+        line_rect: egui::Rect,
         select_rect: egui::Rect,
         delete_rect: egui::Rect,
-        line_rect: egui::Rect,
     ) {
-        // "Add" tool button (row 2, between Load and Select): selects
+        // "Add" tool button (row 2, between Load and Line): selects
         // the Add tool — while it is the active tool (rendered in the
         // "selected" state), a left click on the image places a new
         // square at the cursor position (see `ImageView::update_add`).
-        let add = text_button(ui, "add_button", add_rect, self.tool == Tool::Add, "Add");
+        let add = round_button(ui, "add_button", add_rect, self.tool == Tool::Add, add_icon);
         if add.clicked() {
             self.tool = Tool::Add;
         }
         add.on_hover_text("Add tool: left-click on the image to place a new square");
 
-        // "Select" tool button (row 2, between Add and Delete): selects
-        // the Select tool — the default; while it is the active tool,
-        // a left press on a square moves it (center) or resizes it
-        // (outline band) — grab-and-hold (see `ImageView::update_square_drag`).
-        let select =
-            text_button(ui, "select_button", select_rect, self.tool == Tool::Select, "Select");
-        if select.clicked() {
-            self.tool = Tool::Select;
-        }
-        select.on_hover_text("Select tool: left-drag a square's center to move it, its edge to resize it");
-
-        // "Delete" tool button (row 2, between Select and Line):
-        // selects the Delete tool — while it is the active tool, the
-        // highlighted (frontmost) square under the cursor is removed
-        // by a left click (see `ImageView::update_delete`).
-        let delete =
-            text_button(ui, "delete_button", delete_rect, self.tool == Tool::Delete, "Delete");
-        if delete.clicked() {
-            self.tool = Tool::Delete;
-        }
-        delete.on_hover_text("Delete tool: left-click a square to remove it");
-
-        // "Line" tool button (row 2, right of Delete):
+        // "Line" tool button (row 2, right of Add, left of Select):
         // selects the Line tool — while it is the active tool, a left
         // click on a rectangle sets or cancels the pending endpoint, a
         // left click on a second rectangle connects the two centers,
@@ -300,52 +366,74 @@ impl Buttons {
         // connected centers) joined by a segment — drawn as shapes,
         // never a glyph (the same idiom as the Minimize, Fullscreen and
         // Close icons).
-        let line =
-            round_button(ui, "line_button", line_rect, self.tool == Tool::Line, |p, c, fg| {
-                let stroke = egui::Stroke::new(1.5_f32, fg);
-                let left = c + egui::vec2(-6.0, 0.0);
-                let right = c + egui::vec2(6.0, 0.0);
-                p.line_segment([left, right], stroke);
-                p.circle_filled(left, 2.5_f32, fg);
-                p.circle_filled(right, 2.5_f32, fg);
-            });
+        let line = round_button(ui, "line_button", line_rect, self.tool == Tool::Line, line_icon);
         if line.clicked() {
             self.tool = Tool::Line;
         }
         line.on_hover_text(
             "Line tool: left-click two rectangles to connect their centers, or click a placed line to remove it",
         );
+
+        // "Select" tool button (row 2, between Line and Delete): selects
+        // the Select tool — the default; while it is the active tool,
+        // a left press on a square moves it (center) or resizes it
+        // (outline band) — grab-and-hold (see `ImageView::update_square_drag`).
+        let select =
+            round_button(ui, "select_button", select_rect, self.tool == Tool::Select, select_icon);
+        if select.clicked() {
+            self.tool = Tool::Select;
+        }
+        select.on_hover_text("Select tool: left-drag a square's center to move it, its edge to resize it");
+
+        // "Delete" tool button (row 2, right of Select, at the row end):
+        // selects the Delete tool — while it is the active tool, the
+        // highlighted (frontmost) square under the cursor is removed
+        // by a left click (see `ImageView::update_delete`).
+        let delete =
+            round_button(ui, "delete_button", delete_rect, self.tool == Tool::Delete, delete_icon);
+        if delete.clicked() {
+            self.tool = Tool::Delete;
+        }
+        delete.on_hover_text("Delete tool: left-click a square to remove it");
     }
 
     /// The "Save" and "Load" buttons (row 2, left of the tool
     /// buttons): clicking one returns the corresponding `IoAction` — the
     /// app shell routes it to `FileIo::save` (native save dialog, rfd) or
     /// `FileIo::load` (native open dialog, rfd). Each
-    /// button is passed as `(rect, label, hover)`, where the label +
-    /// hover pair are the (possibly feedback) texts computed in the
-    /// shell's `update` (see `Feedback::label`).
+    /// button is passed as `(rect, status, hover)`: `status` is the
+    /// fresh attempt outcome (`Saved`/`Loaded`/`Failed`, `None` when no
+    /// attempt is fresh) drawn as plain text just to the right of the
+    /// button (the buttons are icon-only — see `status_label`), and
+    /// `hover` is the hover text (the full detail message while the
+    /// attempt is still fresh). Both are computed in the shell's
+    /// `update` (see `Feedback::label`).
     pub fn save_load_buttons(
         &mut self,
         ui: &mut egui::Ui,
-        save: (egui::Rect, &str, &str),
-        load: (egui::Rect, &str, &str),
+        save: (egui::Rect, Option<&str>, &str),
+        load: (egui::Rect, Option<&str>, &str),
     ) -> Option<IoAction> {
-        let (save_rect, save_label, save_hover) = save;
-        let (load_rect, load_label, load_hover) = load;
+        let (save_rect, save_status, save_hover) = save;
+        let (load_rect, load_status, load_hover) = load;
 
         // "Save" button (row 2, leftmost): saves the
         // current image (all squares, no grid, current viewBox) via a
-        // native save dialog (rfd).
-        let save = text_button(ui, "save_button", save_rect, false, save_label);
+        // native save dialog (rfd). Icon: a down arrow into a tray
+        // (`save_icon`).
+        let save = round_button(ui, "save_button", save_rect, false, save_icon);
+        status_label(ui, save_rect, save_status);
         let mut action = if save.clicked() { Some(IoAction::Save) } else { None };
         save.on_hover_text(save_hover);
 
-        // "Load" button (row 2, right of Save, same style as the
-        // other text buttons): opens a native open dialog (rfd),
+        // "Load" button (row 2, right of Save, same icon-button style):
+        // opens a native open dialog (rfd),
         // extracts the JSON reconstruction metadata from the chosen
         // SVG, and replaces the current image with it (the current
-        // squares are discarded, the saved viewBox is restored).
-        let load = text_button(ui, "load_button", load_rect, false, load_label);
+        // squares are discarded, the saved viewBox is restored). Icon:
+        // an up arrow out of a tray (`load_icon`).
+        let load = round_button(ui, "load_button", load_rect, false, load_icon);
+        status_label(ui, load_rect, load_status);
         if load.clicked() {
             action = Some(IoAction::Load);
         }

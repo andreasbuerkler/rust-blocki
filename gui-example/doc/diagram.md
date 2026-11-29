@@ -23,7 +23,7 @@ classDiagram
         +detail: String
         +success(time: f64, detail: impl Into~String~) Self
         +failure(time: f64, detail: impl Into~String~) Self
-        +label(feedback: &Option~Feedback~, now: f64, default_label: &str, success_label: &str, default_hover: &str) (String, String)
+        +label(feedback: &Option~Feedback~, now: f64, success_label: &str, default_hover: &str) (Option~String~
     }
     class Rectangle {
         -id: u32
@@ -79,8 +79,8 @@ classDiagram
         -tool: Tool
         +new() Self
         +tool() Tool
-        +tool_buttons(ui: Ui, add_rect: Rect, select_rect: Rect, delete_rect: Rect, line_rect: Rect) void
-        +save_load_buttons(ui: Ui, save: Rect, &str, &str), load: Rect, &str, &str)) Option~IoAction~
+        +tool_buttons(ui: Ui, add_rect: Rect, line_rect: Rect, select_rect: Rect, delete_rect: Rect) void
+        +save_load_buttons(ui: Ui, save: Rect, Option~&str~, load: Rect, Option~&str~) Option~IoAction~
     }
     class FileIo {
         -save_feedback: Option~Feedback~
