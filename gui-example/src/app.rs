@@ -17,7 +17,7 @@
 
 use eframe::egui;
 
-use crate::buttons::{Buttons, IoAction, button_rows, file_name_label};
+use crate::buttons::{Buttons, IoAction, Tooltips, button_rows, file_name_label};
 use crate::feedback::Feedback;
 use crate::file_io::{FileIo, file_name_of};
 use crate::image_view::{ImageView, image_rect};
@@ -77,18 +77,10 @@ impl eframe::App for App {
         // closure (which borrows `self` mutably for `show_svg` /
         // the button widgets).
         let now = ctx.input(|i| i.time);
-        let (save_status, save_hover) = Feedback::label(
-            self.io.save_feedback(),
-            now,
-            "Saved",
-            "Save the current image as an SVG file",
-        );
-        let (load_status, load_hover) = Feedback::label(
-            self.io.load_feedback(),
-            now,
-            "Loaded",
-            "Load a saved SVG image (replaces the current image)",
-        );
+        let (save_status, save_hover) =
+            Feedback::label(self.io.save_feedback(), now, "Saved", "Save the image");
+        let (load_status, load_hover) =
+            Feedback::label(self.io.load_feedback(), now, "Loaded", "Load an image");
         // The row-1 center file-name label (see `file_name_label`):
         // the loaded or last-saved file's name, "not saved" in a fresh
         // session (no successful save or load yet). Owned strings,
@@ -163,28 +155,50 @@ impl eframe::App for App {
                 // 7 px gaps); row 2 (y 48–76) holds the six icon buttons
                 // Save, Load, Add, Line, Select, Delete (64 px gaps at the
                 // default 508 px width, 58.4 px at the minimum width).
-                self.buttons
-                    .tool_buttons(ui, rows.add, rows.line, rows.select, rows.delete);
+                // The button tooltips: collected over the rows and drawn
+                // last, on top of everything (see `Tooltips`).
+                let mut tips = Tooltips::new(panel.width());
+                self.buttons.tool_buttons(
+                    ui,
+                    rows.add,
+                    rows.line,
+                    rows.select,
+                    rows.delete,
+                    &mut tips,
+                );
                 // Save/Load: the buttons report the click, the shell routes
                 // it to the file I/O class.
                 match self.buttons.save_load_buttons(
                     ui,
                     (rows.save, save_status.as_deref(), &save_hover),
                     (rows.load, load_status.as_deref(), &load_hover),
+                    &mut tips,
                 ) {
                     Some(IoAction::Save) => self.io.save(ctx, &self.image),
                     Some(IoAction::Load) => self.io.load(ctx, &mut self.image),
                     None => {}
                 }
-                self.window.minimize_button(ctx, ui, rows.minimize);
-                self.window.full_screen_button(ctx, ui, rows.fullscreen);
-                self.window.close_button(ctx, ui, rows.close);
+                self.window
+                    .minimize_button(ctx, ui, rows.minimize, &mut tips);
+                self.window
+                    .full_screen_button(ctx, ui, rows.fullscreen, &mut tips);
+                self.window.close_button(ctx, ui, rows.close, &mut tips);
 
                 // Row-1 center file-name label: the loaded or last-saved
                 // file's name ("not saved" until the first successful save
                 // or load), centered in row 1 between the left edge and the
                 // window controls (see `file_name_label`).
-                file_name_label(ui, panel.width(), &file_label, file_path.as_deref());
+                file_name_label(
+                    ui,
+                    panel.width(),
+                    &file_label,
+                    file_path.as_deref(),
+                    &mut tips,
+                );
+
+                // The tooltips last — on top of every button and the
+                // image (geometric gate — see `Tooltips`).
+                tips.draw(ui);
             });
     }
 }

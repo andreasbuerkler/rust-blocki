@@ -6,6 +6,9 @@
 //! buttons),
 //! the row-1 center file-name label (`file_name_label` — the loaded or
 //! last-saved file's name, "not saved" in a fresh session),
+//! the button tooltips (`Tooltips` — collected over the buttons, drawn
+//! last, gated on the geometric pointer test so they survive the
+//! phantom hold),
 //! and the pure two-row geometry (`ButtonRects`, `button_rows`,
 //! `round_button`).
 //!
@@ -258,11 +261,16 @@ fn truncate_to_width<'a>(ui: &egui::Ui, text: &'a str, max_width: f32) -> Cow<'a
 /// centered in row 1 (`width / 2`, the row's vertical center), 12 px in
 /// the label gray. A name wider than `file_label_max_width(width)` is
 /// truncated with an ellipsis (`truncate_to_width`); when `full_path` is
-/// set it is shown as hover text over the label, so the full path stays
-/// reachable. The hover claim sits over the row-1 center, where no other
-/// widget is registered (the window controls are top-right, the canvas
-/// starts below row 2).
-pub(crate) fn file_name_label(ui: &mut egui::Ui, width: f32, name: &str, full_path: Option<&str>) {
+/// set it is registered as a [`Tooltips`] entry over the drawn text, so
+/// the full path stays reachable — a geometric tooltip, no egui claim
+/// (the row-1 center stays claim-free).
+pub(crate) fn file_name_label(
+    ui: &egui::Ui,
+    width: f32,
+    name: &str,
+    full_path: Option<&str>,
+    tips: &mut Tooltips,
+) {
     let font = egui::FontId::proportional(12.0_f32);
     let color = egui::Color32::from_gray(230);
     let text = truncate_to_width(ui, name, file_label_max_width(width));
@@ -277,13 +285,98 @@ pub(crate) fn file_name_label(ui: &mut egui::Ui, width: f32, name: &str, full_pa
     ui.painter()
         .text(center, egui::Align2::CENTER_CENTER, text, font, color);
     if let Some(full_path) = full_path {
-        // Hover region around the drawn text (measured width + 8 px
-        // padding, row-1 height) — nothing else is registered over the
-        // row-1 center, so the claim cannot steal any interaction.
+        // Tooltip region around the drawn text (measured width + 8 px
+        // padding, row-1 height) — the geometric `Tooltips` gate, no
+        // egui claim over the row-1 center (see `Tooltips`).
         let rect =
             egui::Rect::from_center_size(center, egui::vec2(galley_width + 8.0_f32, ROW_HEIGHT));
-        ui.interact(rect, egui::Id::new("file_name_label"), egui::Sense::hover())
-            .on_hover_text(full_path);
+        tips.add(rect, full_path);
+    }
+}
+
+/// The button tooltips: one entry per button — its rect and its text —
+/// collected during the button pass and drawn in a single final pass
+/// after all buttons and the image, so a tooltip always ends up on top
+/// (egui's own `on_hover_text` would be overpainted by later-drawn
+/// buttons and is gated on `hovered()`, which is dead under the
+/// phantom hold — see [`round_button`]).
+///
+/// The gate is the *geometric* pointer test (`rect.contains(pos)`, with
+/// the same `pointer.interact_pos()` egui's hit test uses for
+/// `contains_pointer()`), so a tooltip shows whenever the pointer is
+/// over its button — including after a native window move/resize, when
+/// the stuck "held" state would kill `hovered()` for every widget.
+///
+/// egui-font-dependent (text layout), so untested by the repo's
+/// no-`Context` convention (like `truncate_to_width` and
+/// `file_name_label`).
+#[derive(Debug)]
+pub(crate) struct Tooltips {
+    /// The panel width — every tooltip stays inside the window.
+    width: f32,
+    /// The registered tooltips (rect, text), in registration order.
+    items: Vec<(egui::Rect, String)>,
+}
+
+impl Tooltips {
+    /// Collect the tooltips for a panel of the given width.
+    pub(crate) fn new(width: f32) -> Self {
+        Self {
+            width,
+            items: Vec::new(),
+        }
+    }
+
+    /// Register a tooltip shown while the pointer is over `rect`.
+    pub(crate) fn add(&mut self, rect: egui::Rect, text: impl Into<String>) {
+        self.items.push((rect, text.into()));
+    }
+
+    /// Draw the tooltip of the registered rect the pointer is over (if
+    /// any): a small rounded box (the label idiom — 12 px, gray 230 on a
+    /// dark fill with a 1 px border) just below the rect, centered on it
+    /// (clamped to the panel width), above everything drawn earlier this
+    /// frame.
+    pub(crate) fn draw(self, ui: &egui::Ui) {
+        // The same pointer position egui's hit test uses for
+        // `contains_pointer()` — the geometric gate that survives the
+        // phantom hold.
+        let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) else {
+            return;
+        };
+        let Some((rect, text)) = self.items.iter().find(|(r, _)| r.contains(pos)) else {
+            return;
+        };
+        let pad = 6.0_f32;
+        // The box must fit the window (its x is clamped to the panel
+        // width); a text longer than that is truncated with an ellipsis
+        // — the same idiom as the row-1 file-name label.
+        let text = truncate_to_width(ui, text, (self.width - 2.0_f32 * pad).max(60.0_f32));
+        let font = egui::FontId::proportional(12.0_f32);
+        let color = egui::Color32::from_gray(230);
+        let galley = ui.fonts(|f| f.layout_no_wrap(text.to_string(), font.clone(), color));
+        let w = galley.size().x + 2.0_f32 * pad;
+        let h = galley.size().y + 2.0_f32 * pad;
+        let cx = rect.center().x.clamp(
+            pad + w / 2.0_f32,
+            (self.width - pad - w / 2.0_f32).max(pad + w / 2.0_f32),
+        );
+        let tip = egui::Rect::from_min_max(
+            egui::pos2(cx - w / 2.0_f32, rect.max.y + 6.0_f32),
+            egui::pos2(cx + w / 2.0_f32, rect.max.y + 6.0_f32 + h),
+        );
+        ui.painter().rect_filled(
+            tip,
+            egui::Rounding::same(6.0_f32),
+            egui::Color32::from_gray(55),
+        );
+        ui.painter().rect_stroke(
+            tip,
+            egui::Rounding::same(6.0_f32),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_gray(90)),
+        );
+        ui.painter()
+            .text(tip.center(), egui::Align2::CENTER_CENTER, text, font, color);
     }
 }
 
@@ -347,6 +440,7 @@ impl Buttons {
         line_rect: egui::Rect,
         select_rect: egui::Rect,
         delete_rect: egui::Rect,
+        tips: &mut Tooltips,
     ) {
         // "Add" tool button (row 2, between Load and Line): selects
         // the Add tool — while it is the active tool (rendered in the
@@ -356,7 +450,7 @@ impl Buttons {
         if add.clicked() {
             self.tool = Tool::Add;
         }
-        add.on_hover_text("Add tool: left-click on the image to place a new square");
+        tips.add(add_rect, "Add a rectangle");
 
         // "Line" tool button (row 2, right of Add, left of Select):
         // selects the Line tool — while it is the active tool, a left
@@ -378,9 +472,7 @@ impl Buttons {
         if line.clicked() {
             self.tool = Tool::Line;
         }
-        line.on_hover_text(
-            "Line tool: left-click two rectangles to connect them — the line runs between their facing edges (remove lines with the Delete tool)",
-        );
+        tips.add(line_rect, "Connect two rectangles");
 
         // "Select" tool button (row 2, between Line and Delete): selects
         // the Select tool — the default; while it is the active tool,
@@ -396,9 +488,7 @@ impl Buttons {
         if select.clicked() {
             self.tool = Tool::Select;
         }
-        select.on_hover_text(
-            "Select tool: left-drag a square's center to move it, its edge to resize it",
-        );
+        tips.add(select_rect, "Move or resize a rectangle");
 
         // "Delete" tool button (row 2, right of Select, at the row end):
         // selects the Delete tool — while it is the active tool, the
@@ -415,9 +505,7 @@ impl Buttons {
         if delete.clicked() {
             self.tool = Tool::Delete;
         }
-        delete.on_hover_text(
-            "Delete tool: hover highlights a square or a line, left-click removes it",
-        );
+        tips.add(delete_rect, "Remove a rectangle or a line");
     }
 
     /// The "Save" and "Load" buttons (row 2, left of the tool
@@ -428,14 +516,16 @@ impl Buttons {
     /// fresh attempt outcome (`Saved`/`Loaded`/`Failed`, `None` when no
     /// attempt is fresh) drawn as plain text just to the right of the
     /// button (the buttons are icon-only — see `status_label`), and
-    /// `hover` is the hover text (the full detail message while the
-    /// attempt is still fresh). Both are computed in the shell's
-    /// `update` (see `Feedback::label`).
+    /// `hover` is the hover text (the error message while a failed
+    /// attempt is still fresh; the plain function description
+    /// otherwise). Both are computed in the shell's `update`
+    /// (see `Feedback::label`).
     pub fn save_load_buttons(
         &mut self,
         ui: &mut egui::Ui,
         save: (egui::Rect, Option<&str>, &str),
         load: (egui::Rect, Option<&str>, &str),
+        tips: &mut Tooltips,
     ) -> Option<IoAction> {
         let (save_rect, save_status, save_hover) = save;
         let (load_rect, load_status, load_hover) = load;
@@ -451,7 +541,7 @@ impl Buttons {
         } else {
             None
         };
-        save.on_hover_text(save_hover);
+        tips.add(save_rect, save_hover);
 
         // "Load" button (row 2, right of Save, same icon-button style):
         // opens a native open dialog (rfd),
@@ -464,7 +554,7 @@ impl Buttons {
         if load.clicked() {
             action = Some(IoAction::Load);
         }
-        load.on_hover_text(load_hover);
+        tips.add(load_rect, load_hover);
 
         action
     }

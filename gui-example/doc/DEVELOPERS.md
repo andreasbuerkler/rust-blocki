@@ -35,7 +35,7 @@ split into small modules:
 | [src/main.rs](../src/main.rs) | entry point only: window options + `App::new` |
 | [src/app.rs](../src/app.rs) | the thin `App` shell composing the four domain classes and routing Save/Load clicks, the active tool and the phantom-hold flag between them |
 | [src/window.rs](../src/window.rs) | the `Window` class: window move/resize bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*` consts |
-| [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, `button_rows` two-row geometry, `round_button` (the `*_icon` draws live in `icons`) |
+| [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, `button_rows` two-row geometry, `round_button` (the `*_icon` draws live in `icons`), and the `Tooltips` collector (the button hover texts — geometric gate, drawn last, on top) |
 | [src/document.rs](../src/document.rs) | the `Document` class: the squares, the lines between them, the view, and the **Add** roll machinery (`AddState`: the next square/line ids, the pre-rolled placement side, the xorshift64* RNG) |
 | [src/image_view.rs](../src/image_view.rs) | the `ImageView` class (over the `Document`): SVG texture render, zoom/pan, square add/move/resize/delete, `image_rect`, `primary_really_held` |
 | [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the `<metadata>` JSON schema and its parser) and the Save/Load feedback status |
@@ -137,9 +137,9 @@ must not — no spurious per-frame re-raster); the row-1 file-name label
 (`file_name_of` shows the last path component — componentless paths like
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
-starts `None`, so a fresh session shows `"not saved"`; `truncate_to_width`
-and `file_name_label` are egui-font-dependent and untested by the
-repo's no-`Context` convention).
+starts `None`, so a fresh session shows `"not saved"`; `truncate_to_width`,
+`file_name_label` and the `Tooltips` draw are egui-font-dependent and
+untested by the repo's no-`Context` convention).
 
 ## Gotchas (egui 0.29)
 
@@ -189,6 +189,14 @@ notes](FEATURES.md#implementation-notes)):
   rect, and during a long re-raster the pointer flies past it → the drag
   silently drops. Drive both the square drag and the pan from raw
   `PointerState` (`pressed`/`released`/`interact_pos`/`delta`) instead.
+- `on_hover_text` is gated on `Response::hovered()`, which is **false for
+  every widget while the phantom hold is stuck** (the WM-eaten release
+  after a native window move/resize keeps `pointer.any_down()` true; egui
+  force-clears `hovered` while any button is down, and no public API
+  resets the pointer state). For hover texts use the `Tooltips` collector
+  in `buttons.rs` (geometric `interact_pos()` gate, drawn in a final
+  pass); for hover-dependent styling use `contains_pointer()` / the raw
+  pointer state.
 
 ## Conventions
 

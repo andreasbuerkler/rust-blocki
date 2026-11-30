@@ -7,7 +7,7 @@
 
 use eframe::egui;
 
-use crate::buttons::round_button;
+use crate::buttons::{Tooltips, round_button};
 use crate::icons::{close_icon, fullscreen_icon, minimize_icon};
 use crate::image_view::PointerFrame;
 
@@ -142,12 +142,18 @@ impl Window {
     /// font metrics. The rect is pinned to the panel's full `max_rect`
     /// (a `with_layout` child ui starts at the parent's *current* layout
     /// cursor and would be pushed down by earlier widgets).
-    pub fn close_button(&self, ctx: &egui::Context, ui: &mut egui::Ui, close_rect: egui::Rect) {
+    pub fn close_button(
+        &self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        close_rect: egui::Rect,
+        tips: &mut Tooltips,
+    ) {
         let close = round_button(ui, "close_button", close_rect, false, close_icon);
         if close.clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        close.on_hover_text("Close");
+        tips.add(close_rect, "Close");
     }
 
     /// Round "Minimize" button (row 1, top right, left of Fullscreen):
@@ -158,12 +164,18 @@ impl Window {
     /// horizontal line — the standard minimize glyph — drawn as a shape,
     /// never a text glyph (the same idiom as the Close × and the
     /// Fullscreen rect outline).
-    pub fn minimize_button(&self, ctx: &egui::Context, ui: &mut egui::Ui, min_rect: egui::Rect) {
+    pub fn minimize_button(
+        &self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        min_rect: egui::Rect,
+        tips: &mut Tooltips,
+    ) {
         let min = round_button(ui, "minimize_button", min_rect, false, minimize_icon);
         if min.clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
-        min.on_hover_text("Minimize");
+        tips.add(min_rect, "Minimize");
     }
 
     /// Round full-screen toggle button (row 1, top right, between Minimize and Close). Clicking
@@ -181,17 +193,21 @@ impl Window {
         ctx: &egui::Context,
         ui: &mut egui::Ui,
         full_rect: egui::Rect,
+        tips: &mut Tooltips,
     ) {
         let active = Self::is_full_screen(ctx);
         let full = round_button(ui, "fullscreen_button", full_rect, active, fullscreen_icon);
         if full.clicked() {
             self.toggle_full_screen(ctx);
         }
-        full.on_hover_text(if active {
-            "Exit full screen"
-        } else {
-            "Full screen"
-        });
+        tips.add(
+            full_rect,
+            if active {
+                "Exit full screen"
+            } else {
+                "Full screen"
+            },
+        );
     }
 
     /// The real full-screen state of the window: the winit backend

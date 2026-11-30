@@ -96,8 +96,11 @@ works, the geometry, the mechanisms, and the test list) are in
 
 - Per frame only the canvas (Select-tool hover/zoom/double-click,
   `Sense::click_and_drag()`) and the 9 buttons register egui claims.
-- Hover + zoom gate on `contains_pointer()`, never `hovered()` (they must
+- Hover, tooltips and zoom gate on geometric pointer tests
+  (`contains_pointer()` / `interact_pos()`), never `hovered()` (they must
   survive a native window move/resize).
+- Button tooltips are the `Tooltips` collector (geometric gate, drawn in
+  a final pass) — no egui claims, no `on_hover_text`.
 
 ## Build
 

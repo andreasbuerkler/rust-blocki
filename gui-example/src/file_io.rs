@@ -35,11 +35,11 @@ use crate::view::clamp_view;
 /// raster size (`ImageView::save_inputs`), `load` applies the parsed
 /// result to the `ImageView` (`ImageView::apply_load`).
 pub struct FileIo {
-    /// Last save attempt ([`Feedback`]: time, success, detail message).
+    /// Last save attempt ([`Feedback`]: time, success, error message).
     /// Shown on the Save button for a couple of seconds, then the label
     /// reverts to "Save".
     save_feedback: Option<Feedback>,
-    /// Last load attempt ([`Feedback`]: time, success, detail message).
+    /// Last load attempt ([`Feedback`]: time, success, error message).
     /// Shown on the Load button for a couple of seconds, then the label
     /// reverts to "Load".
     load_feedback: Option<Feedback>,
@@ -106,10 +106,7 @@ impl FileIo {
             Ok(()) => {
                 // The image now belongs to this file — the row-1 label
                 // shows its name until the next successful save/load.
-                self.save_feedback = Some(Feedback::success(
-                    now,
-                    format!("Saved to {}", path.display()),
-                ));
+                self.save_feedback = Some(Feedback::success(now));
                 self.current_file = Some(path);
             }
             Err(err) => {
@@ -158,19 +155,10 @@ impl FileIo {
                 // Replace the current image wholesale (the old squares
                 // and lines are discarded) and restore the saved view;
                 // the texture is rebuilt on the next frame.
-                let (sq_count, line_count) = (squares.len(), lines.len());
                 view.apply_load(squares, lines, saved_view);
                 // The image now belongs to this file — the row-1 label
                 // shows its name until the next successful save/load.
-                self.load_feedback = Some(Feedback::success(
-                    now,
-                    format!(
-                        "Loaded {} rectangle(s) and {} line(s) from {}",
-                        sq_count,
-                        line_count,
-                        path.display()
-                    ),
-                ));
+                self.load_feedback = Some(Feedback::success(now));
                 self.current_file = Some(path);
             }
             Err(err) => self.load_feedback = Some(Feedback::failure(now, err)),

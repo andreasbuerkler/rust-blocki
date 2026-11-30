@@ -164,7 +164,7 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   every line's two endpoint rectangles (by id), plus the `viewBox` and
   canvas size — enough to reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
-  (hover for the full message, e.g. the saved path), then disappears.
+  (hover shows the error message for a failed attempt), then disappears.
   The saved file's name is then shown centered in row 1 — the file-name
   label (see the Implementation-notes bullet below) — until the next
   successful save or load.
@@ -182,8 +182,8 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   preserved.
   Files without usable app metadata are rejected.
   While the attempt is still fresh, a `Loaded`/`Failed` status appears next
-  to the button (hover for the full message, e.g. “Loaded 3 rectangle(s) and
-  2 line(s) from /path/to/file.svg” or the parse error), then disappears.
+  to the button (hover shows the error message for a failed attempt), then
+  disappears.
   The loaded file's name is then shown centered in row 1 — the file-name
   label (see the Implementation-notes bullet below) — until the next
   successful save or load.
@@ -211,6 +211,11 @@ fix, only two widgets register claims each frame:
    no-op),
 2. Save, Load, Add, Line, Select, Delete, Minimize, Fullscreen, Close buttons
    (`Sense::click_and_drag()`, `clicked()`).
+
+The button tooltips are claim-free as well — the `Tooltips` collector in
+`buttons.rs` registers each button's rect and text while the buttons are
+drawn and draws the tooltip under the pointer in a final pass (a geometric
+`interact_pos()` gate — see the phantom-hold note below).
 
 **Whole-window dragging and the edge/corner resize bands are claim-free** —
 driven from the raw primary-pointer state (the same idiom as the square
@@ -252,20 +257,29 @@ WM grab is active, egui keeps the primary button in a stuck *"held"* state
 — the terminating release never arrives — and so believes a click or drag
 is active for *every* widget. egui empties its `hovered` set whenever a
 click/drag is considered active, so `Response::hovered()` is **false
-everywhere**. Two features were gated on `hovered()` and silently died
+everywhere**. Three features were gated on `hovered()` and silently died
 until the next real left-click (which finally delivers the missing
 release):
 
-- the **button hover highlight** (`round_button`: gray → light blue), and
+- the **button hover highlight** (`round_button`: gray → light blue),
+- the **button tooltips** (`on_hover_text` — the short function
+  description), and
 - the **wheel-zoom gate** in `show_svg` — plus its zoom anchor, which read
   `hover_pos()` (that returns `None` unless the canvas is hovered).
 
-Both now key off `Response::contains_pointer()` instead — a *geometric*
-hit test that stays true whenever the pointer is over the widget,
-regardless of the stuck-held state (the API egui's own docs point to for
-styling during drags). The zoom anchor reads the raw
-`pointer.interact_pos()` rather than `hover_pos()`. Do **not** revert
-these to `hovered()`, or the button highlight and wheel-zoom die again
+The highlight and the zoom anchor now key off geometric pointer tests
+instead — `Response::contains_pointer()` (a hit test that stays true
+whenever the pointer is over the widget, regardless of the stuck-held
+state — the API egui's own docs point to for styling during drags) and the
+raw `pointer.interact_pos()` for the zoom anchor (instead of `hover_pos()`,
+which returns `None` unless the canvas is hovered). The tooltips no longer
+use `on_hover_text` at all: the `Tooltips` collector in `buttons.rs`
+registers each button's rect + text while the buttons are drawn and draws
+the one tooltip under the pointer in a final pass (geometric
+`interact_pos()` gate — the same position egui's own hit test uses — so it
+survives the stuck-held state, and the final-pass draw puts it on top of
+every button and the image). Do **not** revert the highlight and the zoom
+anchor to `hovered()`, or the button highlight and wheel-zoom die again
 after every window drag/resize until the next click. Button *clicks* were
 never affected — `clicked()` is event-driven, not hover-driven — which is
 why the "must click once" fix held while hover + zoom regressed.
@@ -338,7 +352,10 @@ a button.
   Fullscreen with one `rect_stroke` outline, Close with
   two `line_segment` diagonals for the ×). A fresh Save/Load outcome is
   drawn as plain text just to the right of the affected button, not as its
-  label.
+  label. Every button's hover text is a short function description (e.g.
+  "Add a rectangle", "Connect two rectangles", "Save the image"); it is
+  drawn by the `Tooltips` collector in a final pass (see the phantom-hold
+  note in the Interaction model), not by `on_hover_text`.
   The Add / Line / Select / Delete *tool* buttons pass an `active` flag so the
   active tool
   renders in a solid “selected” state (accent `#2563eb`, brighter on
@@ -365,9 +382,9 @@ a button.
   app shell computes the text from `FileIo::current_file`: `None` (no
   successful save or load yet) renders as `"not saved"`; otherwise the
   file name only (last path component, lossy — `file_name_of`), the full
-  path staying reachable as a hover tooltip over the label (a hover-only
-  claim over the measured text width + 8 px, row-1 height; nothing else
-  is registered over the row-1 center). A name wider than
+  path staying reachable as a hover tooltip over the label (via the
+  `Tooltips` collector — no egui claim at all: nothing is registered over
+  the row-1 center). A name wider than
   `file_label_max_width(width)` — `width − 2 × (10 + 3×28 + 2×7)` px, the
   window-controls span reserved on both sides, clamped to 60 px — is
   truncated with an ellipsis (`truncate_to_width`), so it can never
@@ -700,8 +717,8 @@ a button.
   rejected instead of panicking on a char boundary). Transient
   feedback lives in the `FileIo`'s `load_feedback: Option<Feedback>`
   (same pattern as `save_feedback`) — while the attempt is still fresh, a
-  `Loaded`/`Failed` status appears next to the button (hover for the full
-  message), then disappears. The dialog blocks the
+  `Loaded`/`Failed` status appears next to the button (hover shows the
+  error message for a failed attempt), then disappears. The dialog blocks the
   UI thread while open — standard for egui apps.
 - **Drawing:** `egui::Image::new(&TextureHandle)` +
   `.fit_to_exact_size(img.size())` + `.uv(view sub-rect)` — egui UV and

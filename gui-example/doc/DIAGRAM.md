@@ -22,8 +22,8 @@ classDiagram
     class Feedback {
         +time: f64
         +ok: bool
-        +detail: String
-        +success(time: f64, detail: impl Into~String~) Self
+        +detail: Option~String~
+        +success(time: f64) Self
         +failure(time: f64, detail: impl Into~String~) Self
         +label(feedback: &Option~Feedback~, now: f64, success_label: &str, default_hover: &str) (Option~String~
     }
@@ -77,12 +77,19 @@ classDiagram
         -close: Rect
         +all() Rect; 9]
     }
+    class Tooltips {
+        -width: f32
+        -items: Vec~(egui::Rect, String)~
+        +new(width: f32) Self
+        +add(rect: Rect, text: impl Into~String~) void
+        +draw(self, ui: Ui) void
+    }
     class Buttons {
         -tool: Tool
         +new() Self
         +tool() Tool
-        +tool_buttons(ui: Ui, add_rect: Rect, line_rect: Rect, select_rect: Rect, delete_rect: Rect) void
-        +save_load_buttons(ui: Ui, save: Rect, Option~&str~, load: Rect, Option~&str~) Option~IoAction~
+        +tool_buttons(ui: Ui, add_rect: Rect, line_rect: Rect, select_rect: Rect, delete_rect: Rect, tips: &mut Tooltips) void
+        +save_load_buttons(ui: Ui, save: Rect, Option~&str~, load: Rect, Option~&str~, tips: &mut Tooltips) Option~IoAction~
     }
     class FileIo {
         -save_feedback: Option~Feedback~
@@ -130,9 +137,9 @@ classDiagram
         +grab_release_lost_mut() &mut bool
         +move_or_resize(ctx: Context, ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect]) void
         +update_band_cursor(ui: Ui, panel: Rect, buttons: Rect]) void
-        +close_button(ctx: Context, ui: Ui, close_rect: Rect) void
-        +minimize_button(ctx: Context, ui: Ui, min_rect: Rect) void
-        +full_screen_button(ctx: Context, ui: Ui, full_rect: Rect) void
+        +close_button(ctx: Context, ui: Ui, close_rect: Rect, tips: &mut Tooltips) void
+        +minimize_button(ctx: Context, ui: Ui, min_rect: Rect, tips: &mut Tooltips) void
+        +full_screen_button(ctx: Context, ui: Ui, full_rect: Rect, tips: &mut Tooltips) void
         +is_full_screen(ctx: Context) bool
         +toggle_full_screen(ctx: Context) void
     }

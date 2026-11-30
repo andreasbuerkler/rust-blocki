@@ -9,29 +9,34 @@ pub(crate) const FEEDBACK_SECS: f64 = 2.5;
 /// The outcome of a Save/Load attempt, reported briefly next to the
 /// button (see `label`): `time` is the `InputState::time` of the
 /// attempt, `ok` whether it succeeded (drives the "Saved"/"Loaded" vs.
-/// "Failed" label), `detail` the hover message shown while the attempt
-/// is still fresh (< `FEEDBACK_SECS` old).
+/// "Failed" label), `detail` the error message shown in hover while
+/// the attempt is still fresh (failures only — successes carry no
+/// detail; their hover falls back to the plain function description).
 #[derive(Debug, PartialEq)]
 pub struct Feedback {
     pub time: f64,
     pub ok: bool,
-    pub detail: String,
+    pub detail: Option<String>,
 }
 
 impl Feedback {
-    pub fn success(time: f64, detail: impl Into<String>) -> Self {
+    /// A successful attempt — no detail: while fresh, the hover shows
+    /// the plain function description (see `label`).
+    pub fn success(time: f64) -> Self {
         Self {
             time,
             ok: true,
-            detail: detail.into(),
+            detail: None,
         }
     }
 
+    /// A failed attempt: `detail` is the error message, shown in hover
+    /// while the attempt is still fresh (see `label`).
     pub fn failure(time: f64, detail: impl Into<String>) -> Self {
         Self {
             time,
             ok: false,
-            detail: detail.into(),
+            detail: Some(detail.into()),
         }
     }
 
@@ -39,9 +44,10 @@ impl Feedback {
     /// feedback entry: while the last attempt is fresh (< `FEEDBACK_SECS`)
     /// the affected button is accompanied by `success_label`
     /// ("Saved"/"Loaded") or "Failed" — drawn just to its right (the
-    /// buttons are icon-only, see `Buttons::save_load_buttons`) — plus
-    /// the attempt's detail message as hover text; once stale there is
-    /// no status text, only the plain hover text.
+    /// buttons are icon-only, see `Buttons::save_load_buttons`) — and
+    /// the hover shows the error message (failures) or the plain
+    /// function description (successes and stale); once stale there is
+    /// no status text.
     pub fn label(
         feedback: &Option<Feedback>,
         now: f64,
@@ -51,7 +57,9 @@ impl Feedback {
         match feedback {
             Some(fb) if now - fb.time < FEEDBACK_SECS => (
                 Some(if fb.ok { success_label } else { "Failed" }.to_owned()),
-                fb.detail.clone(),
+                fb.detail
+                    .clone()
+                    .unwrap_or_else(|| default_hover.to_owned()),
             ),
             _ => (None, default_hover.to_owned()),
         }
