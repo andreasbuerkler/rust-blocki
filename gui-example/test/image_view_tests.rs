@@ -54,7 +54,10 @@ fn apply_load_after_a_partial_load_keeps_ids_unique() {
     let mut image = image();
     image.apply_load(squares, lines, view);
     // the two kept squares are ids 1..2, so the next id is 3:
-    assert_eq!(image.doc.squares.iter().map(|s| s.id).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(
+        image.doc.squares.iter().map(|s| s.id).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
     assert_eq!(image.doc.add.next_id, 3);
     // and the next placement really gets a fresh id:
     image.doc.add_square_at(egui::pos2(20.0, 20.0));
@@ -135,8 +138,8 @@ fn image_rect_fits_the_window_with_margins() {
 /// of the point — the only way to remove a line (the Line tool only
 /// adds). With the default full-canvas view (`0 0 160 160`) and a
 /// 160×160 image rect, SVG units and screen px are 1:1, so the segment
-/// from (60, 60) to (100, 60) is the screen segment of the same
-/// coordinates.
+/// from the facing-edge midpoints (70, 60) to (90, 60) is the screen
+/// segment of the same coordinates.
 #[test]
 fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
     let mut image = image();
@@ -152,9 +155,8 @@ fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
         size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
-    image.doc.add_line(1, 2); // line id 1, endpoints (60, 60) and (100, 60)
-    let img_rect =
-        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    image.doc.add_line(1, 2); // line id 1, endpoints (70, 60) and (90, 60)
+    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     // on the segment (its midpoint) and within tolerance…
     assert_eq!(image.hit_line(egui::pos2(80.0, 60.0), img_rect), Some(1));
     assert_eq!(image.hit_line(egui::pos2(80.0, 62.5), img_rect), Some(1));

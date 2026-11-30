@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::file_io::svg_metadata;
-use crate::model::{Edges, Line, Rectangle, RectangleHint};
+use crate::model::{Edges, Line, Rectangle, RectangleHint, line_endpoints};
 
 // The render style of every square: the `<rect>` attributes both the
 // on-screen build (`build_screen_svg`) and the saved-file metadata
@@ -110,9 +110,9 @@ pub(crate) struct ScreenAids {
     /// The Line tool's first-selected square (highlighted like a
     /// center hover).
     pub(crate) pending: Option<u32>,
-    /// The Line tool's live preview: the two square ids whose centers
-    /// the dashed segment connects (resolved against the squares at
-    /// render time).
+    /// The Line tool's live preview: the two square ids whose facing
+    /// edge midpoints the dashed segment connects (resolved against the
+    /// squares at render time).
     pub(crate) preview_line: Option<(u32, u32)>,
 }
 
@@ -126,7 +126,7 @@ pub(crate) struct ScreenAids {
 /// highlighted like a center hover; `preview` (the
 /// Add tool's placement ghost) is drawn as a 50%-opacity dashed
 /// `<rect>` after the squares (on top); `preview_line` (the Line
-/// tool's live center-to-center segment — the two square ids, resolved
+/// tool's live facing-edge segment — the two square ids, resolved
 /// against `squares` here) is drawn as a 50%-opacity dashed `<line>`
 /// after the preview (on top of everything). No metadata — the
 /// on-screen build never carries it.
@@ -137,12 +137,7 @@ pub(crate) fn build_screen_svg(
     pixel_size: egui::Vec2,
     aids: ScreenAids,
 ) -> String {
-    build_svg(
-        squares,
-        view,
-        pixel_size,
-        BuildOptions::screen(aids, lines),
-    )
+    build_svg(squares, view, pixel_size, BuildOptions::screen(aids, lines))
 }
 
 /// What to include in an SVG build (see [`build_svg`]): named options
@@ -168,9 +163,9 @@ pub(crate) struct BuildOptions<'a> {
     /// The Line tool's first-selected square (highlighted like a center
     /// hover — a screen aid — on-screen builds only).
     pending: Option<u32>,
-    /// The Line tool's live preview: the two square ids whose centers
-    /// the dashed segment connects (a screen aid — on-screen builds
-    /// only).
+    /// The Line tool's live preview: the two square ids whose facing
+    /// edge midpoints the dashed segment connects (a screen aid —
+    /// on-screen builds only).
     preview_line: Option<(u32, u32)>,
 }
 
@@ -312,35 +307,35 @@ pub(crate) fn build_svg(
         ));
     }
     // The placed lines (part of the image — both build flavors): one
-    // <line> per line, from its first endpoint square's center to the
-    // second's, drawn before (below) the squares — a line never covers
-    // its endpoints. A line whose endpoint square is missing (e.g.
-    // removed out-of-band) is skipped.
+    // <line> per line, from its first endpoint square's facing edge to
+    // the second's (the pair of edges facing each other; several lines
+    // sharing an edge are spaced evenly along it — `line_endpoints`),
+    // drawn before (below) the squares — a line never covers its
+    // endpoints. A line whose endpoint square is missing (e.g. removed
+    // out-of-band) is skipped.
     for line in lines {
-        if let (Some(from), Some(to)) = (
-            squares.iter().find(|sq| sq.id == line.from),
-            squares.iter().find(|sq| sq.id == line.to),
-        ) {
-            // The Delete tool's hovered line (the `line_hint` screen
-            // aid — never passed by the save path) is restyled in place
-            // — thicker and darker (the same restyle a square's edge
-            // hover gets), so a left press reads as "remove this line";
-            // the other lines keep the default stroke.
-            let (stroke, width) = if line_hint == Some(line.id) {
-                (hex_rgb(STROKE_EDGE_HOVER), LINE_HOVER_WIDTH)
-            } else {
-                (hex_rgb(LINE_STROKE), LINE_WIDTH)
-            };
-            svg.push_str(&format!(
-                r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="{:.1}"/>"##,
-                from.center.x,
-                from.center.y,
-                to.center.x,
-                to.center.y,
-                stroke,
-                width
-            ));
-        }
+        let Some((from_p, to_p)) = line_endpoints(squares, lines, line) else {
+            continue;
+        };
+        // The Delete tool's hovered line (the `line_hint` screen aid —
+        // never passed by the save path) is restyled in place — thicker
+        // and darker (the same restyle a square's edge hover gets), so a
+        // left press reads as "remove this line"; the other lines keep
+        // the default stroke.
+        let (stroke, width) = if line_hint == Some(line.id) {
+            (hex_rgb(STROKE_EDGE_HOVER), LINE_HOVER_WIDTH)
+        } else {
+            (hex_rgb(LINE_STROKE), LINE_WIDTH)
+        };
+        svg.push_str(&format!(
+            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="{:.1}"/>"##,
+            from_p.x,
+            from_p.y,
+            to_p.x,
+            to_p.y,
+            stroke,
+            width
+        ));
     }
     // One <rect> per square (later squares paint over earlier ones — SVG
     // document order). The hovered square (the `hint`) is highlighted
@@ -353,8 +348,13 @@ pub(crate) fn build_svg(
     for sq in squares {
         let r = sq.rect();
         let hint = hint.filter(|h| h.id == sq.id);
-        let center_hint = matches!(hint, Some(RectangleHint { edges: Edges::NONE, .. }))
-            || pending == Some(sq.id);
+        let center_hint = matches!(
+            hint,
+            Some(RectangleHint {
+                edges: Edges::NONE,
+                ..
+            })
+        ) || pending == Some(sq.id);
         let fill = if center_hint {
             hex_rgb(FILL_CENTER_HOVER)
         } else {
@@ -398,27 +398,35 @@ pub(crate) fn build_svg(
         ));
     }
     // Line-tool preview (a screen aid — never saved): the dashed
-    // center-to-center segment between the pending square and the
-    // square under the pointer, drawn after everything (on top) — the
+    // facing-edge segment between the pending square and the
+    // square under the pointer (the same `line_endpoints` rule as the
+    // placed lines), drawn after everything (on top) — the
     // same 50%-opacity dashed idiom as the Add tool's ghost. The
-    // endpoints are resolved against the squares here; a missing
-    // endpoint skips the preview.
-    if let Some((from_id, to_id)) = preview_line
-        && let (Some(from), Some(to)) = (
-            squares.iter().find(|sq| sq.id == from_id),
-            squares.iter().find(|sq| sq.id == to_id),
-        )
-    {
-        svg.push_str(&format!(
+    // candidate line counts itself in the edge spacing — it shows the
+    // slot the line will have once placed; a missing endpoint skips
+    // the preview.
+    if let Some((from_id, to_id)) = preview_line {
+        // `u32::MAX` as the id: line ids count up from 1
+        // (`AddState::next_line_id`), so the candidate cannot collide
+        // with a placed line's id in the sort order.
+        let mut lines = lines.to_vec();
+        lines.push(Line {
+            id: u32::MAX,
+            from: from_id,
+            to: to_id,
+        });
+        if let Some((from_p, to_p)) = line_endpoints(squares, &lines, lines.last().unwrap()) {
+            svg.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
-            from.center.x,
-            from.center.y,
-            to.center.x,
-            to.center.y,
+            from_p.x,
+            from_p.y,
+            to_p.x,
+            to_p.y,
             hex_rgb(LINE_STROKE),
             PREVIEW_OPACITY,
             LINE_WIDTH
-        ));
+            ));
+        }
     }
     svg.push_str("</svg>");
     svg

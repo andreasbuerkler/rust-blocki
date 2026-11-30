@@ -101,8 +101,9 @@ pub(crate) struct Document {
     pub(crate) squares: Vec<Rectangle>,
     /// Lines between the squares (each a [`Line`] whose endpoints are
     /// the **ids** of the two rectangles it connects — resolved to
-    /// their centers at render time, so moving a rectangle later moves
-    /// its lines). Empty at startup.
+    /// points on their facing edges at render time (spaced evenly along
+    /// the edge when several lines share it), so moving a rectangle
+    /// later moves its lines). Empty at startup.
     pub(crate) lines: Vec<Line>,
     /// Current visible viewBox of the SVG: top-left `min` + size, in
     /// SVG units. The view always keeps the image area's aspect ratio
@@ -160,7 +161,8 @@ impl Document {
     }
 
     /// Connect the two rectangles `from` and `to` (their **ids**) with
-    /// a new line: its endpoints are the two rectangles' centers,
+    /// a new line: its endpoints lie on the two rectangles' facing
+    /// edges (spaced evenly along the edge when several lines share it),
     /// resolved at render time — moving a rectangle later moves its
     /// lines.
     /// Returns `false`, leaving the document unchanged, when the
@@ -168,7 +170,12 @@ impl Document {
     /// [`Line::same_pair`]) or `from == to` (a self-loop is
     /// meaningless).
     pub(crate) fn add_line(&mut self, from: u32, to: u32) -> bool {
-        if from == to || self.lines.iter().any(|l| l.same_pair(Line { id: 0, from, to })) {
+        if from == to
+            || self
+                .lines
+                .iter()
+                .any(|l| l.same_pair(Line { id: 0, from, to }))
+        {
             return false;
         }
         self.lines.push(Line {
@@ -192,13 +199,6 @@ impl Document {
     /// resolved at render time, so they would silently stop drawing).
     pub(crate) fn remove_lines_for_rect(&mut self, id: u32) {
         self.lines.retain(|l| l.from != id && l.to != id);
-    }
-
-    /// The center (SVG units) of the rectangle `id`, `None` when it
-    /// does not exist — the Delete tool maps it to a screen point
-    /// (`svg_to_screen`) for its line-removal hit test.
-    pub(crate) fn square_center(&self, id: u32) -> Option<egui::Pos2> {
-        self.squares.iter().find(|s| s.id == id).map(|s| s.center)
     }
 }
 

@@ -99,10 +99,15 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     segment): left-click a first rectangle
     to set the *pending endpoint* — highlighted with the same fill as the
     center hover — then, while hovering a *different* rectangle, a dashed
-    preview line from the pending rectangle's center to that rectangle's
-    center; a click on it commits the line (its endpoints are the two
-    rectangles themselves — moving either one later moves the line, and
-    it stays center-to-center); clicking the pending rectangle again or
+    preview line from the pending rectangle's facing edge to that
+    rectangle's facing edge (the midpoints of the pair of edges facing
+    each other — with several lines sharing one edge, they are spaced
+    evenly along it: `edge length / (n + 1)` apart, ordered by the
+    other endpoint's position along the edge); a click on it commits
+    the line (its endpoints are the
+    two rectangles themselves — moving either one later moves the line,
+    and it stays on their facing edges); clicking the pending rectangle
+    again or
     on empty space cancels; a duplicate connection does nothing. The
     tool only *adds* lines — removing a placed line is the Delete
     tool's job. Placed lines are drawn as `<line>` elements below the
@@ -376,9 +381,12 @@ a button.
   stroke-width="0.8"/>` per square after the grid background (render only
   — see the grid note below; later squares paint over earlier ones — SVG
   document order). Placed lines are emitted as `<line>` elements between
-  the grid and the squares — below them — from each endpoint rectangle's
-  center to the other's (`LINE_STROKE` @ `LINE_WIDTH`; a line with a
-  missing endpoint is skipped). With the Line tool active, the pending
+  the grid and the squares — below them — from the midpoint of each
+  endpoint rectangle's facing edge to the other's (the pair of edges
+  facing each other; several lines sharing one edge are spaced evenly
+  along it — `edge length / (n + 1)` apart, ordered by the other
+  endpoint's position along the edge — `LINE_STROKE` @ `LINE_WIDTH`; a
+  line with a missing endpoint is skipped). With the Line tool active, the pending
   rectangle gets the center-hover fill and a dashed preview line from it
   to the rectangle under the cursor is drawn on top — both screen aids,
   never saved. With the Add tool active, a placement preview is

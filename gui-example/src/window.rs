@@ -55,7 +55,9 @@ pub struct Window {
 
 impl Window {
     pub fn new() -> Self {
-        Self { grab_release_lost: false }
+        Self {
+            grab_release_lost: false,
+        }
     }
 
     /// The phantom-hold flag (see `grab_release_lost`): the Add tool's
@@ -185,7 +187,11 @@ impl Window {
         if full.clicked() {
             self.toggle_full_screen(ctx);
         }
-        full.on_hover_text(if active { "Exit full screen" } else { "Full screen" });
+        full.on_hover_text(if active {
+            "Exit full screen"
+        } else {
+            "Full screen"
+        });
     }
 
     /// The real full-screen state of the window: the winit backend
@@ -205,7 +211,9 @@ impl Window {
     /// `InnerSize` on exit, which the window manager ignored — the
     /// "can't exit full screen" bug.)
     pub fn toggle_full_screen(&self, ctx: &egui::Context) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!Self::is_full_screen(ctx)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!Self::is_full_screen(
+            ctx,
+        )));
     }
 }
 

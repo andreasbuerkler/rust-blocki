@@ -21,12 +21,12 @@ use eframe::egui;
 use crate::document::Document;
 use crate::layout::{BOTTOM_MARGIN, IMAGE_TOP, MARGIN};
 use crate::model::{
-    anchor_and_dir, frontmost_hit, point_segment_distance, resize_square, screen_to_svg,
-    svg_to_screen, DragState, Line, LINE_HIT_PX, Rectangle, RectangleHint, Tool,
+    DragState, LINE_HIT_PX, Line, Rectangle, RectangleHint, Tool, anchor_and_dir, frontmost_hit,
+    line_endpoints, point_segment_distance, resize_square, screen_to_svg, svg_to_screen,
 };
-use crate::svg::{build_screen_svg, ScreenAids};
+use crate::svg::{ScreenAids, build_screen_svg};
 use crate::view::{
-    clamp_view, clampf, fit_view_aspect, needs_rebuild, needs_refit, RASTER_OVERSAMPLE, reset_view,
+    RASTER_OVERSAMPLE, clamp_view, clampf, fit_view_aspect, needs_rebuild, needs_refit, reset_view,
     view_width_limits,
 };
 use crate::window::resize_dir_at;
@@ -153,10 +153,10 @@ struct InteractionState {
     /// hovered)` rectangle ids of the line the next click would commit,
     /// or `None` (no pending endpoint, or the pointer is not over a
     /// *different* rectangle). Drawn *inside the SVG* as a dashed
-    /// `<line>` between the two rectangles' centers, on top of
-    /// everything (see `build_screen_svg`); never saved (the `file_io`
-    /// module's `build_save_svg` takes no pending endpoint or preview
-    /// line).
+    /// `<line>` between the two rectangles' facing edge midpoints, on
+    /// top of everything (see `build_screen_svg`); never saved (the
+    /// `file_io` module's `build_save_svg` takes no pending endpoint or
+    /// preview line).
     line_preview: Option<(u32, u32)>,
 }
 
@@ -294,17 +294,21 @@ impl ImageView {
         // borrow of `self.render.svg_texture` (the handle is cheap to clone —
         // epaint's refcounted texture).
         let texture = self.render.svg_texture.clone();
-        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            match texture {
+        ui.with_layout(
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| match texture {
                 Some(texture) => self.show_texture(ui, texture, img, aspect, tool, release_lost),
                 None => {
                     ui.colored_label(
                         egui::Color32::RED,
-                        format!("SVG error: {}", self.render.svg_error.clone().unwrap_or_default()),
+                        format!(
+                            "SVG error: {}",
+                            self.render.svg_error.clone().unwrap_or_default()
+                        ),
                     );
                 }
-            }
-        });
+            },
+        );
     }
 
     /// Enforce the aspect invariant (uniform scale, no distortion): the
@@ -318,7 +322,8 @@ impl ImageView {
     fn fit_view(&mut self, img: egui::Rect) -> f32 {
         let aspect = img.height() / img.width(); // invariant: = view_h / view_w
         if needs_refit(self.doc.view, aspect, self.render.img_size, img.size()) {
-            self.doc.view = fit_view_aspect(self.doc.view, aspect, self.render.img_size, img.size());
+            self.doc.view =
+                fit_view_aspect(self.doc.view, aspect, self.render.img_size, img.size());
         }
         self.render.img_size = img.size();
         aspect
@@ -356,19 +361,13 @@ impl ImageView {
                 pending: self.interaction.line_pending,
                 preview_line: self.interaction.line_preview,
             };
-            let svg = build_screen_svg(
-                &self.doc.squares,
-                &self.doc.lines,
-                region,
-                raster,
-                aids,
-            ); // grid + hover hints + add preview + line pending/preview, no metadata
+            let svg = build_screen_svg(&self.doc.squares, &self.doc.lines, region, raster, aids); // grid + hover hints + add preview + line pending/preview, no metadata
             let size_hint = egui::SizeHint::Size(raster.x as u32, raster.y as u32);
             match egui_extras::image::load_svg_bytes_with_size(svg.as_bytes(), Some(size_hint)) {
                 Ok(image) => {
-                    let handle = ui
-                        .ctx()
-                        .load_texture("squares", image, egui::TextureOptions::LINEAR);
+                    let handle =
+                        ui.ctx()
+                            .load_texture("squares", image, egui::TextureOptions::LINEAR);
                     self.render.rendered = region;
                     self.render.tex_size = raster;
                     self.render.svg_texture = Some(handle);
@@ -541,8 +540,10 @@ impl ImageView {
             // Points per SVG unit at the current zoom; move the viewBox
             // against the pointer.
             let scale = img_rect.width() / self.doc.view.width();
-            self.doc.view =
-                self.doc.view.translate(egui::vec2(-frame.delta.x / scale, -frame.delta.y / scale));
+            self.doc.view = self
+                .doc
+                .view
+                .translate(egui::vec2(-frame.delta.x / scale, -frame.delta.y / scale));
             // The pan is limited to the placeable region (see `clamp_view`).
             self.doc.view = clamp_view(self.doc.view);
         }
@@ -676,16 +677,29 @@ impl ImageView {
                     // the view).
                     let view = self.doc.view;
                     let half = egui::vec2(sq.size.x, sq.size.y) / 2.0_f32;
-                    sq.center.x = sq.center.x.max(view.min.x + half.x).min(view.max.x - half.x);
-                    sq.center.y = sq.center.y.max(view.min.y + half.y).min(view.max.y - half.y);
+                    sq.center.x = sq
+                        .center
+                        .x
+                        .max(view.min.x + half.x)
+                        .min(view.max.x - half.x);
+                    sq.center.y = sq
+                        .center
+                        .y
+                        .max(view.min.y + half.y)
+                        .min(view.max.y - half.y);
                     // The SVG content changed → re-rasterize on the next frame.
                     self.render.content_dirty = true;
                 }
                 // Resize: the shape anchored at the fixed side(s) extends
                 // in its grab direction to the pointer's SVG position
                 // (`screen_to_svg` at the current view).
-                DragState::Resize { id, edges, anchor, dir }
-                    if !frame.primary_released && let Some(pos) = frame.pos =>
+                DragState::Resize {
+                    id,
+                    edges,
+                    anchor,
+                    dir,
+                } if !frame.primary_released
+                    && let Some(pos) = frame.pos =>
                 {
                     let grab = screen_to_svg(self.doc.view, img_rect, pos);
                     if let Some(sq) = self.doc.squares.iter_mut().find(|s| s.id == id) {
@@ -704,8 +718,10 @@ impl ImageView {
     /// edges) — the shared hit test (see `frontmost_hit`), which only
     /// hits inside the image rect.
     fn start_grab(&mut self, frame: &PointerFrame, img_rect: egui::Rect) {
-        if frame.primary_pressed && let Some(pos) = frame.pos
-            && let Some(RectangleHint { id, edges }) = frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect)
+        if frame.primary_pressed
+            && let Some(pos) = frame.pos
+            && let Some(RectangleHint { id, edges }) =
+                frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect)
             && let Some(sq) = self.doc.squares.iter().find(|s| s.id == id)
         {
             if edges.is_edge() {
@@ -713,7 +729,12 @@ impl ImageView {
                 // fixed; the grabbed edge(s) extend from it.
                 let grab = screen_to_svg(self.doc.view, img_rect, pos);
                 let (anchor, dir) = anchor_and_dir(sq, grab);
-                self.interaction.drag_state = Some(DragState::Resize { id, edges, anchor, dir });
+                self.interaction.drag_state = Some(DragState::Resize {
+                    id,
+                    edges,
+                    anchor,
+                    dir,
+                });
             } else {
                 self.interaction.drag_state = Some(DragState::Move { id });
             }
@@ -795,7 +816,10 @@ impl ImageView {
             return;
         }
         let frame = PointerFrame::snapshot(ui);
-        if frame.primary_pressed && let Some(pos) = frame.pos && img_rect.contains(pos) {
+        if frame.primary_pressed
+            && let Some(pos) = frame.pos
+            && img_rect.contains(pos)
+        {
             // Cursor screen point → SVG units at the current view (the
             // same mapping `update_square_drag` uses for its hit test).
             let center = screen_to_svg(self.doc.view, img_rect, pos);
@@ -817,21 +841,21 @@ impl ImageView {
         // the image).
         let pressed_over_image =
             frame.primary_pressed && frame.pos.is_some_and(|p| img_rect.contains(p));
-        let (held, release_lost_now) = primary_really_held(
-            frame.primary_down,
-            pressed_over_image,
-            *release_lost,
-        );
+        let (held, release_lost_now) =
+            primary_really_held(frame.primary_down, pressed_over_image, *release_lost);
         *release_lost = release_lost_now;
         let preview = if held {
             None
         } else {
-            frame.pos.filter(|p| img_rect.contains(*p)).map(|p| Rectangle {
-                id: 0, // a ghost, not a real square — the id is unused
-                center: screen_to_svg(self.doc.view, img_rect, p),
-                size: egui::vec2(self.doc.add.next_square_side, self.doc.add.next_square_side),
-                color: self.doc.add.next_square_color(),
-            })
+            frame
+                .pos
+                .filter(|p| img_rect.contains(*p))
+                .map(|p| Rectangle {
+                    id: 0, // a ghost, not a real square — the id is unused
+                    center: screen_to_svg(self.doc.view, img_rect, p),
+                    size: egui::vec2(self.doc.add.next_square_side, self.doc.add.next_square_side),
+                    color: self.doc.add.next_square_color(),
+                })
         };
         if preview != self.interaction.preview {
             self.interaction.preview = preview;
@@ -1007,7 +1031,10 @@ impl ImageView {
             .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect))
             .map(|hint| hint.id);
 
-        if frame.primary_pressed && let Some(pos) = frame.pos && img_rect.contains(pos) {
+        if frame.primary_pressed
+            && let Some(pos) = frame.pos
+            && img_rect.contains(pos)
+        {
             match (self.interaction.line_pending, hovered_id) {
                 (Some(pending), Some(hovered)) if pending == hovered => {
                     // Clicking the pending rectangle again cancels.
@@ -1058,16 +1085,18 @@ impl ImageView {
     }
 
     /// The first placed line whose on-screen segment (the two endpoint
-    /// rectangles' centers, mapped to screen points at the current view)
-    /// lies within `LINE_HIT_PX` of `pos` — or `None`. The Delete tool's
-    /// line-removal hit test: squares are hit-tested first (the
+    /// rectangles' facing edges — spaced evenly along the edge when
+    /// several lines share it — mapped to screen points at the current
+    /// view) lies within `LINE_HIT_PX` of `pos` — or `None`. The Delete
+    /// tool's line-removal hit test: squares are hit-tested first (the
     /// `frontmost_hit` in `update_delete`), so this only sees clicks in
     /// empty image space — over a line, or off it (a miss removes
     /// nothing).
     fn hit_line(&self, pos: egui::Pos2, img_rect: egui::Rect) -> Option<u32> {
         self.doc.lines.iter().find_map(|line| {
-            let a = svg_to_screen(self.doc.view, img_rect, self.doc.square_center(line.from)?);
-            let b = svg_to_screen(self.doc.view, img_rect, self.doc.square_center(line.to)?);
+            let (p, q) = line_endpoints(&self.doc.squares, &self.doc.lines, line)?;
+            let a = svg_to_screen(self.doc.view, img_rect, p);
+            let b = svg_to_screen(self.doc.view, img_rect, q);
             (point_segment_distance(pos, a, b) <= LINE_HIT_PX).then_some(line.id)
         })
     }

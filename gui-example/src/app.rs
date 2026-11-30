@@ -17,11 +17,11 @@
 
 use eframe::egui;
 
-use crate::buttons::{button_rows, file_name_label, Buttons, IoAction};
+use crate::buttons::{Buttons, IoAction, button_rows, file_name_label};
 use crate::feedback::Feedback;
-use crate::file_io::{file_name_of, FileIo};
-use crate::image_view::{image_rect, ImageView};
-use crate::window::{Window, WIN_RADIUS};
+use crate::file_io::{FileIo, file_name_of};
+use crate::image_view::{ImageView, image_rect};
+use crate::window::{WIN_RADIUS, Window};
 
 /// The app shell (see the module docs): the window, the buttons, the
 /// image view and the file I/O, composed into the single type eframe
@@ -101,84 +101,90 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::none()) // transparent: we paint the background ourselves
             .show(ctx, |ui| {
-            // Rounded window background: the OS window is transparent, so
-            // only this rounded rect is visible and the four corners stay
-            // see-through.
-            ui.painter().rect_filled(
-                ui.max_rect().shrink2(egui::vec2(1.0, 1.0)),
-                egui::Rounding::same(WIN_RADIUS),
-                egui::Color32::from_gray(30),
-            );
+                // Rounded window background: the OS window is transparent, so
+                // only this rounded rect is visible and the four corners stay
+                // see-through.
+                ui.painter().rect_filled(
+                    ui.max_rect().shrink2(egui::vec2(1.0, 1.0)),
+                    egui::Rounding::same(WIN_RADIUS),
+                    egui::Color32::from_gray(30),
+                );
 
-            let panel = ui.max_rect();
+                let panel = ui.max_rect();
 
-            // The image rect and the button rects are computed *before*
-            // the window interactions below, so the hit tests and the
-            // rendering share one source of truth.
-            let img_rect = image_rect(panel.width(), panel.height());
-            let rows = button_rows(panel.width());
-            let buttons = rows.all();
+                // The image rect and the button rects are computed *before*
+                // the window interactions below, so the hit tests and the
+                // rendering share one source of truth.
+                let img_rect = image_rect(panel.width(), panel.height());
+                let rows = button_rows(panel.width());
+                let buttons = rows.all();
 
-            // Window move/resize, the resize-band cursor, and the
-            // Add/Delete tool cursor — all claim-free (see the methods).
-            // In full screen the window cannot be moved or resized (the
-            // WM owns the full-screen state), so the window-level
-            // interactions are inert: no StartDrag/BeginResize on press
-            // (a press at the screen edge would otherwise be swallowed
-            // by a resize band instead of reaching the image), no resize
-            // cursor at the screen edges — the cursor is left unchanged —
-            // and the Add/Delete crosshair is not shadowed by the bands.
-            let full_screen = Window::is_full_screen(ctx);
-            if !full_screen {
-                self.window.move_or_resize(ctx, ui, panel, img_rect, &buttons);
-                self.window.update_band_cursor(ui, panel, &buttons);
-            }
-            self.image.update_tool_cursor(
-                ui,
-                panel,
-                img_rect,
-                &buttons,
-                !full_screen,
-                self.buttons.tool(),
-            );
+                // Window move/resize, the resize-band cursor, and the
+                // Add/Delete tool cursor — all claim-free (see the methods).
+                // In full screen the window cannot be moved or resized (the
+                // WM owns the full-screen state), so the window-level
+                // interactions are inert: no StartDrag/BeginResize on press
+                // (a press at the screen edge would otherwise be swallowed
+                // by a resize band instead of reaching the image), no resize
+                // cursor at the screen edges — the cursor is left unchanged —
+                // and the Add/Delete crosshair is not shadowed by the bands.
+                let full_screen = Window::is_full_screen(ctx);
+                if !full_screen {
+                    self.window
+                        .move_or_resize(ctx, ui, panel, img_rect, &buttons);
+                    self.window.update_band_cursor(ui, panel, &buttons);
+                }
+                self.image.update_tool_cursor(
+                    ui,
+                    panel,
+                    img_rect,
+                    &buttons,
+                    !full_screen,
+                    self.buttons.tool(),
+                );
 
-            // The SVG image with its movable squares (positioned below
-            // the two top button rows, so it does not overlap the
-            // buttons).
-            // Registered *before* the button widgets, so the buttons win
-            // the corner slivers they share (Close in the top-right
-            // corner; for the claimed widgets, egui registration order =
-            // hit priority, last = topmost).
-            self.image
-                .show_svg(ui, img_rect, self.buttons.tool(), self.window.grab_release_lost_mut());
+                // The SVG image with its movable squares (positioned below
+                // the two top button rows, so it does not overlap the
+                // buttons).
+                // Registered *before* the button widgets, so the buttons win
+                // the corner slivers they share (Close in the top-right
+                // corner; for the claimed widgets, egui registration order =
+                // hit priority, last = topmost).
+                self.image.show_svg(
+                    ui,
+                    img_rect,
+                    self.buttons.tool(),
+                    self.window.grab_release_lost_mut(),
+                );
 
-            // Two button rows (see `button_rows`): row 1 (y 10–38)
-            // holds the window controls in the top-right corner —
-            // Minimize 400–428, Fullscreen 435–463, Close 470–498 (fixed
-            // 7 px gaps); row 2 (y 48–76) holds the six icon buttons
-            // Save, Load, Add, Line, Select, Delete (64 px gaps at the
-            // default 508 px width, 58.4 px at the minimum width).
-            self.buttons.tool_buttons(ui, rows.add, rows.line, rows.select, rows.delete);
-            // Save/Load: the buttons report the click, the shell routes
-            // it to the file I/O class.
-            match self.buttons.save_load_buttons(
-                ui,
-                (rows.save, save_status.as_deref(), &save_hover),
-                (rows.load, load_status.as_deref(), &load_hover),
-            ) {
-                Some(IoAction::Save) => self.io.save(ctx, &self.image),
-                Some(IoAction::Load) => self.io.load(ctx, &mut self.image),
-                None => {}
-            }
-            self.window.minimize_button(ctx, ui, rows.minimize);
-            self.window.full_screen_button(ctx, ui, rows.fullscreen);
-            self.window.close_button(ctx, ui, rows.close);
+                // Two button rows (see `button_rows`): row 1 (y 10–38)
+                // holds the window controls in the top-right corner —
+                // Minimize 400–428, Fullscreen 435–463, Close 470–498 (fixed
+                // 7 px gaps); row 2 (y 48–76) holds the six icon buttons
+                // Save, Load, Add, Line, Select, Delete (64 px gaps at the
+                // default 508 px width, 58.4 px at the minimum width).
+                self.buttons
+                    .tool_buttons(ui, rows.add, rows.line, rows.select, rows.delete);
+                // Save/Load: the buttons report the click, the shell routes
+                // it to the file I/O class.
+                match self.buttons.save_load_buttons(
+                    ui,
+                    (rows.save, save_status.as_deref(), &save_hover),
+                    (rows.load, load_status.as_deref(), &load_hover),
+                ) {
+                    Some(IoAction::Save) => self.io.save(ctx, &self.image),
+                    Some(IoAction::Load) => self.io.load(ctx, &mut self.image),
+                    None => {}
+                }
+                self.window.minimize_button(ctx, ui, rows.minimize);
+                self.window.full_screen_button(ctx, ui, rows.fullscreen);
+                self.window.close_button(ctx, ui, rows.close);
 
-            // Row-1 center file-name label: the loaded or last-saved
-            // file's name ("not saved" until the first successful save
-            // or load), centered in row 1 between the left edge and the
-            // window controls (see `file_name_label`).
-            file_name_label(ui, panel.width(), &file_label, file_path.as_deref());
-        });
+                // Row-1 center file-name label: the loaded or last-saved
+                // file's name ("not saved" until the first successful save
+                // or load), centered in row 1 between the left edge and the
+                // window controls (see `file_name_label`).
+                file_name_label(ui, panel.width(), &file_label, file_path.as_deref());
+            });
     }
 }

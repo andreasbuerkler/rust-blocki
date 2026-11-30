@@ -22,7 +22,7 @@ use eframe::egui;
 use crate::feedback::Feedback;
 use crate::image_view::ImageView;
 use crate::model::{IMG_SIZE, Line, MAX_VIEW, MIN_VIEW, PALETTE, Rectangle};
-use crate::svg::{build_svg, hex_color, hex_rgb, BuildOptions, RX, STROKE_DEFAULT, STROKE_WIDTH};
+use crate::svg::{BuildOptions, RX, STROKE_DEFAULT, STROKE_WIDTH, build_svg, hex_color, hex_rgb};
 use crate::view::clamp_view;
 
 /// The file I/O: the native Save/Load dialogs (rfd), the `std::fs`
@@ -106,8 +106,10 @@ impl FileIo {
             Ok(()) => {
                 // The image now belongs to this file — the row-1 label
                 // shows its name until the next successful save/load.
-                self.save_feedback =
-                    Some(Feedback::success(now, format!("Saved to {}", path.display())));
+                self.save_feedback = Some(Feedback::success(
+                    now,
+                    format!("Saved to {}", path.display()),
+                ));
                 self.current_file = Some(path);
             }
             Err(err) => {
@@ -164,7 +166,9 @@ impl FileIo {
                     now,
                     format!(
                         "Loaded {} rectangle(s) and {} line(s) from {}",
-                        sq_count, line_count, path.display()
+                        sq_count,
+                        line_count,
+                        path.display()
                     ),
                 ));
                 self.current_file = Some(path);
@@ -417,7 +421,9 @@ pub(crate) fn metadata_text(svg: &str) -> Option<&str> {
 /// The three phases are their own functions: `parse_rectangles` (the
 /// squares + the saved-id → new-id remap), `remap_lines` (the lines'
 /// invariants) and `clamp_saved_view` (the `viewBox` clamps).
-pub(crate) fn parse_saved_svg(svg: &str) -> Result<(Vec<Rectangle>, Vec<Line>, egui::Rect), String> {
+pub(crate) fn parse_saved_svg(
+    svg: &str,
+) -> Result<(Vec<Rectangle>, Vec<Line>, egui::Rect), String> {
     let json = metadata_text(svg).ok_or_else(|| {
         "no <metadata> element — is this a file saved by the Squares app?".to_owned()
     })?;
@@ -500,7 +506,10 @@ fn remap_lines(meta: &[MetaLine], remap: &HashMap<u32, u32>) -> Vec<Line> {
 fn clamp_saved_view(view_box: Option<[f64; 4]>) -> egui::Rect {
     let mut view = view_box
         .map(|[x, y, w, h]| {
-            egui::Rect::from_min_size(egui::pos2(x as f32, y as f32), egui::vec2(w as f32, h as f32))
+            egui::Rect::from_min_size(
+                egui::pos2(x as f32, y as f32),
+                egui::vec2(w as f32, h as f32),
+            )
         })
         .unwrap_or(egui::Rect::from_min_size(
             egui::pos2(0.0, 0.0),

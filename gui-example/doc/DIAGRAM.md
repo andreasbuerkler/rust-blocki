@@ -209,7 +209,6 @@ classDiagram
         +add_line(from: u32, to: u32) bool
         +remove_line(id: u32) bool
         +remove_lines_for_rect(id: u32) void
-        +square_center(id: u32) Option~egui::Pos2~
     }
     ScreenAids --> RectangleHint
     ScreenAids --> Rectangle

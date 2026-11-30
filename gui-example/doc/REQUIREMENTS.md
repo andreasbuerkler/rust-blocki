@@ -53,10 +53,14 @@ works, the geometry, the mechanisms, and the test list) are in
   — the square with the usual edge hover, or (while no square is under
   the pointer) the placed line with the same darker, thicker stroke —
   screen aids, never saved.
-- **Line:** two clicks → center-to-center line between the two
-  rectangles, preview before commit; cancel by re-click or empty space;
-  add-only — removing a line is the Delete tool's job; deleting a
-  rectangle removes its lines; never duplicates a pair.
+- **Line:** two clicks → line between the two rectangles, from the
+  midpoint of each rectangle's facing edge (the pair of edges facing
+  each other — dominant center axis; a tie goes horizontal); when
+  several lines share one rectangle's edge they are spaced evenly along
+  it — `edge length / (n + 1)` apart, ordered by their other
+  endpoint's position along the edge — preview before commit; cancel by re-click or empty space; add-only — removing
+  a line is the Delete tool's job; deleting a rectangle removes its
+  lines; never duplicates a pair.
 - Crosshair over the image for Add/Delete/Line.
 - Double-click view-reset is **Select-only**.
 - `update_square_drag`’s early return must **not** clear the Line tool’s

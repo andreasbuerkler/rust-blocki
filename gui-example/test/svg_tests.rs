@@ -60,7 +60,13 @@ fn svg_hint_highlights_the_hovered_edges() {
     let right = r##"<line x1="90.00" y1="73.00" x2="90.00" y2="87.00" stroke="#0f172a" stroke-width="1.6"/>"##;
     // no hint → the square's own color + the subtle default outline,
     // no highlight lines at all:
-    let svg = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), ScreenAids::default());
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
     assert!(svg.contains(base));
     assert!(!svg.contains("<line"));
     // a hint on the *other* square leaves this one untouched:
@@ -81,7 +87,9 @@ fn svg_hint_highlights_the_hovered_edges() {
         },
     );
     assert!(svg.contains(base));
-    assert!(!svg.contains(top) && !svg.contains(bottom) && !svg.contains(left) && !svg.contains(right));
+    assert!(
+        !svg.contains(top) && !svg.contains(bottom) && !svg.contains(left) && !svg.contains(right)
+    );
     // center hover → the fill changes to the hover color, the outline
     // stays, no highlight lines:
     let svg = build_screen_svg(
@@ -177,11 +185,18 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
         r##"<rect x="28.00" y="48.00" width="24.00" height="24.00" rx="3" fill="#7db9ff" fill-opacity="0.50" stroke="#7db9ff" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
     ));
     // the ghost renders *after* the squares (on top):
-    assert!(svg
-        .find(r##"fill="#ff7a59"##)
-        .is_some_and(|i| i < svg.find("fill-opacity").unwrap()));
+    assert!(
+        svg.find(r##"fill="#ff7a59"##)
+            .is_some_and(|i| i < svg.find("fill-opacity").unwrap())
+    );
     // no preview → no ghost:
-    let svg = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), ScreenAids::default());
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
     assert!(!svg.contains("fill-opacity"));
     assert!(!svg.contains("stroke-dasharray"));
     // the saved file never carries the preview (a screen aid):
@@ -191,7 +206,7 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
 }
 
 #[test]
-fn placed_lines_render_center_to_center_below_the_squares() {
+fn placed_lines_connect_the_facing_edges_below_the_squares() {
     // two squares with distinct centers: sq1 at (80, 80), sq2 at
     // (120, 120) — `sample_rectangle(2)` would reuse sq1's center,
     // so the second one is defined explicitly:
@@ -204,7 +219,11 @@ fn placed_lines_render_center_to_center_below_the_squares() {
             color: egui::Color32::from_rgb(94, 225, 145),
         },
     ];
-    let lines = [Line { id: 1, from: 1, to: 2 }];
+    let lines = [Line {
+        id: 1,
+        from: 1,
+        to: 2,
+    }];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     let svg = build_screen_svg(
         &squares,
@@ -213,14 +232,70 @@ fn placed_lines_render_center_to_center_below_the_squares() {
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
     );
-    // center-to-center, in the line color at its width:
+    // facing edges — the centers are equally offset in both axes, a tie
+    // goes horizontal: sq1's right-edge midpoint to sq2's left-edge
+    // midpoint, in the line color at its width:
     assert!(svg.contains(
-        r##"<line x1="80.00" y1="80.00" x2="120.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
     ));
     // below the squares: the line comes before the first <rect>:
-    assert!(svg
-        .find("<line")
-        .is_some_and(|i| i < svg.find("<rect").unwrap()));
+    assert!(
+        svg.find("<line")
+            .is_some_and(|i| i < svg.find("<rect").unwrap())
+    );
+}
+
+#[test]
+fn lines_sharing_a_square_edge_render_spaced_along_it() {
+    // sq1 at (80, 80) — x 70..90, y 70..90 — with sq2 (120, 70) and
+    // sq3 (120, 90) to its right: both lines land on sq1's right edge
+    // (x = 90, length 20). Two lines on the edge → slots at 1/3 and
+    // 2/3 of its length (spacing 20 / (2 + 1)), ordered by the other
+    // endpoint's position along the edge (sq2, the higher one, first):
+    let squares = [
+        sample_rectangle(1),
+        Rectangle {
+            id: 2,
+            center: egui::pos2(120.0, 70.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+        Rectangle {
+            id: 3,
+            center: egui::pos2(120.0, 90.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        },
+    ];
+    let lines = [
+        Line {
+            id: 1,
+            from: 1,
+            to: 2,
+        },
+        Line {
+            id: 2,
+            from: 1,
+            to: 3,
+        },
+    ];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
+    // 70 + 20/3 = 76.67 and 70 + 40/3 = 83.33 — not stacked on the
+    // midpoint (80.00); the other endpoints are alone on their edges,
+    // so they stay at the midpoint (70.00 / 90.00):
+    assert!(svg.contains(
+        r##"<line x1="90.00" y1="76.67" x2="110.00" y2="70.00" stroke="#2563eb" stroke-width="1.6"/>"##
+    ));
+    assert!(svg.contains(
+        r##"<line x1="90.00" y1="83.33" x2="110.00" y2="90.00" stroke="#2563eb" stroke-width="1.6"/>"##
+    ));
 }
 
 #[test]
@@ -243,11 +318,22 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         },
     ];
     let lines = [
-        Line { id: 1, from: 1, to: 2 },
-        Line { id: 2, from: 1, to: 3 },
+        Line {
+            id: 1,
+            from: 1,
+            to: 2,
+        },
+        Line {
+            id: 2,
+            from: 1,
+            to: 3,
+        },
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    // no hint → both lines at the default stroke and width:
+    // no hint → both lines at the default stroke and width (both pairs
+    // are ties — |dx| == |dy| — so both go horizontal: line 1 from
+    // sq1's right-edge midpoint to sq2's left-edge midpoint, line 2
+    // from sq1's left-edge midpoint to sq3's right-edge midpoint):
     let svg = build_screen_svg(
         &squares,
         &lines,
@@ -256,10 +342,10 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         ScreenAids::default(),
     );
     assert!(svg.contains(
-        r##"<line x1="80.00" y1="80.00" x2="120.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="80.00" y1="80.00" x2="40.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
     ));
     // a hint on line 1 → only that line is restyled in place (thicker
     // and darker — the same restyle a square's edge hover gets), the
@@ -275,10 +361,10 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         },
     );
     assert!(svg.contains(
-        r##"<line x1="80.00" y1="80.00" x2="120.00" y2="120.00" stroke="#0f172a" stroke-width="3.2"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#0f172a" stroke-width="3.2"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="80.00" y1="80.00" x2="40.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
     ));
     // a hint on a non-existent line id restyles nothing:
     let svg = build_screen_svg(
@@ -295,7 +381,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     // the saved file never carries the line hint (a screen aid):
     let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
     assert!(saved.contains(
-        r##"<line x1="80.00" y1="80.00" x2="120.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
     ));
     assert!(!saved.contains("stroke=\"#0f172a\""));
 }
@@ -304,7 +390,11 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
 fn a_line_with_a_missing_endpoint_is_skipped() {
     let squares = [sample_rectangle(1)];
     // sq2 (id 2) is not in the list → the line must not render:
-    let lines = [Line { id: 1, from: 1, to: 2 }];
+    let lines = [Line {
+        id: 1,
+        from: 1,
+        to: 2,
+    }];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     let svg = build_screen_svg(
         &squares,
@@ -341,15 +431,17 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
             ..Default::default()
         },
     );
-    // the dashed 50%-opacity preview segment, center-to-center:
+    // the dashed 50%-opacity preview segment, facing edge to facing
+    // edge (the same tie-goes-horizontal rule as the placed lines):
     assert!(svg.contains(
-        r##"<line x1="80.00" y1="80.00" x2="120.00" y2="120.00" stroke="#2563eb" stroke-opacity="0.50" stroke-width="1.6" stroke-dasharray="4 3"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#2563eb" stroke-opacity="0.50" stroke-width="1.6" stroke-dasharray="4 3"/>"##
     ));
     // on top of everything: the (only) preview line comes after the
     // last <rect>:
-    assert!(svg
-        .rfind("<line")
-        .is_some_and(|i| i > svg.rfind("<rect").unwrap()));
+    assert!(
+        svg.rfind("<line")
+            .is_some_and(|i| i > svg.rfind("<rect").unwrap())
+    );
     // the pending square is highlighted like a center hover…
     assert!(svg.contains(
         r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#475569" stroke-width="0.8"/>"##

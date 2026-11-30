@@ -180,7 +180,8 @@ pub(crate) fn round_button(
     } else {
         egui::Color32::from_gray(230)
     };
-    ui.painter().rect_filled(rect, egui::Rounding::same(PILL_RADIUS), bg); // fully round
+    ui.painter()
+        .rect_filled(rect, egui::Rounding::same(PILL_RADIUS), bg); // fully round
     draw(ui.painter(), rect.center(), fg);
     response
 }
@@ -227,7 +228,11 @@ fn truncate_to_width<'a>(ui: &egui::Ui, text: &'a str, max_width: f32) -> Cow<'a
     let fits = |s: &str| {
         // `font.clone()`: the closure must stay `Fn` (the font is not
         // `Copy` in egui 0.29), so capture the font by reference.
-        ui.fonts(|f| f.layout_no_wrap(s.to_string(), font.clone(), color).size().x) <= max_width
+        ui.fonts(|f| {
+            f.layout_no_wrap(s.to_string(), font.clone(), color)
+                .size()
+                .x
+        }) <= max_width
     };
     if fits(text) {
         return Cow::Borrowed(text);
@@ -257,21 +262,20 @@ fn truncate_to_width<'a>(ui: &egui::Ui, text: &'a str, max_width: f32) -> Cow<'a
 /// reachable. The hover claim sits over the row-1 center, where no other
 /// widget is registered (the window controls are top-right, the canvas
 /// starts below row 2).
-pub(crate) fn file_name_label(
-    ui: &mut egui::Ui,
-    width: f32,
-    name: &str,
-    full_path: Option<&str>,
-) {
+pub(crate) fn file_name_label(ui: &mut egui::Ui, width: f32, name: &str, full_path: Option<&str>) {
     let font = egui::FontId::proportional(12.0_f32);
     let color = egui::Color32::from_gray(230);
     let text = truncate_to_width(ui, name, file_label_max_width(width));
     // The drawn text's width (for the hover region below) — measured
     // before `painter().text` moves `text` and `font`.
-    let galley_width = ui
-        .fonts(|f| f.layout_no_wrap(text.to_string(), font.clone(), color).size().x);
+    let galley_width = ui.fonts(|f| {
+        f.layout_no_wrap(text.to_string(), font.clone(), color)
+            .size()
+            .x
+    });
     let center = egui::pos2(width / 2.0, (ROW_TOP + ROW_1_BOTTOM) / 2.0);
-    ui.painter().text(center, egui::Align2::CENTER_CENTER, text, font, color);
+    ui.painter()
+        .text(center, egui::Align2::CENTER_CENTER, text, font, color);
     if let Some(full_path) = full_path {
         // Hover region around the drawn text (measured width + 8 px
         // padding, row-1 height) — nothing else is registered over the
@@ -357,42 +361,63 @@ impl Buttons {
         // "Line" tool button (row 2, right of Add, left of Select):
         // selects the Line tool — while it is the active tool, a left
         // click on a rectangle sets or cancels the pending endpoint, a
-        // left click on a second rectangle connects the two centers, and
+        // left click on a second rectangle connects the two rectangles'
+        // facing edges, and
         // a left click on empty image space cancels (see
         // `ImageView::update_line`). The icon is two small circles (the
-        // connected centers) joined by a segment — drawn as shapes,
+        // two connected endpoints) joined by a segment — drawn as shapes,
         // never a glyph (the same idiom as the Minimize, Fullscreen and
         // Close icons).
-        let line = round_button(ui, "line_button", line_rect, self.tool == Tool::Line, line_icon);
+        let line = round_button(
+            ui,
+            "line_button",
+            line_rect,
+            self.tool == Tool::Line,
+            line_icon,
+        );
         if line.clicked() {
             self.tool = Tool::Line;
         }
         line.on_hover_text(
-            "Line tool: left-click two rectangles to connect their centers (remove lines with the Delete tool)",
+            "Line tool: left-click two rectangles to connect them — the line runs between their facing edges (remove lines with the Delete tool)",
         );
 
         // "Select" tool button (row 2, between Line and Delete): selects
         // the Select tool — the default; while it is the active tool,
         // a left press on a square moves it (center) or resizes it
         // (outline band) — grab-and-hold (see `ImageView::update_square_drag`).
-        let select =
-            round_button(ui, "select_button", select_rect, self.tool == Tool::Select, select_icon);
+        let select = round_button(
+            ui,
+            "select_button",
+            select_rect,
+            self.tool == Tool::Select,
+            select_icon,
+        );
         if select.clicked() {
             self.tool = Tool::Select;
         }
-        select.on_hover_text("Select tool: left-drag a square's center to move it, its edge to resize it");
+        select.on_hover_text(
+            "Select tool: left-drag a square's center to move it, its edge to resize it",
+        );
 
         // "Delete" tool button (row 2, right of Select, at the row end):
         // selects the Delete tool — while it is the active tool, the
         // highlighted (frontmost) square under the cursor is removed by
         // a left click, as is a placed line in empty image space (see
         // `ImageView::update_delete`).
-        let delete =
-            round_button(ui, "delete_button", delete_rect, self.tool == Tool::Delete, delete_icon);
+        let delete = round_button(
+            ui,
+            "delete_button",
+            delete_rect,
+            self.tool == Tool::Delete,
+            delete_icon,
+        );
         if delete.clicked() {
             self.tool = Tool::Delete;
         }
-        delete.on_hover_text("Delete tool: hover highlights a square or a line, left-click removes it");
+        delete.on_hover_text(
+            "Delete tool: hover highlights a square or a line, left-click removes it",
+        );
     }
 
     /// The "Save" and "Load" buttons (row 2, left of the tool
@@ -421,7 +446,11 @@ impl Buttons {
         // (`save_icon`).
         let save = round_button(ui, "save_button", save_rect, false, save_icon);
         status_label(ui, save_rect, save_status);
-        let mut action = if save.clicked() { Some(IoAction::Save) } else { None };
+        let mut action = if save.clicked() {
+            Some(IoAction::Save)
+        } else {
+            None
+        };
         save.on_hover_text(save_hover);
 
         // "Load" button (row 2, right of Save, same icon-button style):

@@ -50,7 +50,8 @@ fn view_past_zoom_in_headroom_marks_deep_zoom_ins() {
     // The reported bug: zoom out (a re-raster at the 640×640 region), then
     // zoom back in to the default 160×160 — 4× inside the region, deep in
     // upscaling territory without this guard:
-    let zoomed_out = egui::Rect::from_min_size(egui::pos2(-240.0, -240.0), egui::vec2(640.0, 640.0));
+    let zoomed_out =
+        egui::Rect::from_min_size(egui::pos2(-240.0, -240.0), egui::vec2(640.0, 640.0));
     assert!(view_past_zoom_in_headroom(rendered, zoomed_out));
     // A zoom-out (view larger than the region) is not this guard's case —
     // `view_inside` handles that:
@@ -335,8 +336,20 @@ fn needs_rebuild_fires_on_each_of_the_four_conditions() {
         raster,
         false
     ));
-    assert!(needs_rebuild(rendered, view, tex, egui::vec2(896.0, 817.0), false));
-    assert!(!needs_rebuild(rendered, view, egui::vec2(895.5, 816.0), raster, false));
+    assert!(needs_rebuild(
+        rendered,
+        view,
+        tex,
+        egui::vec2(896.0, 817.0),
+        false
+    ));
+    assert!(!needs_rebuild(
+        rendered,
+        view,
+        egui::vec2(895.5, 816.0),
+        raster,
+        false
+    ));
     // 4. The content changed (a square added/moved, the hint changed):
     assert!(needs_rebuild(rendered, view, tex, raster, true));
 }

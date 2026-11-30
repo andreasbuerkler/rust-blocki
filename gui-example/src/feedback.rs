@@ -20,11 +20,19 @@ pub struct Feedback {
 
 impl Feedback {
     pub fn success(time: f64, detail: impl Into<String>) -> Self {
-        Self { time, ok: true, detail: detail.into() }
+        Self {
+            time,
+            ok: true,
+            detail: detail.into(),
+        }
     }
 
     pub fn failure(time: f64, detail: impl Into<String>) -> Self {
-        Self { time, ok: false, detail: detail.into() }
+        Self {
+            time,
+            ok: false,
+            detail: detail.into(),
+        }
     }
 
     /// The Save/Load status text + hover text for a (possibly stale)

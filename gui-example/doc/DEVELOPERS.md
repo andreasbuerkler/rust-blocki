@@ -95,7 +95,8 @@ that test file — it stops being compiled into the crate with no error (see
 `<rect>` per square, custom viewBox/raster size, hover-hint styling (center
 fill, per-edge highlight lines), the Add-preview ghost — 50%-opacity, on top
 of the squares, never saved — and the Line tool (the placed line rendered
-center-to-center below the squares, a line with a missing endpoint skipped,
+from facing edge to facing edge below the squares, lines sharing one
+edge spaced evenly along it, a line with a missing endpoint skipped,
 the pending-endpoint highlight + dashed preview render)); saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints) and its parsing (round-trip
@@ -107,7 +108,7 @@ hex-color parsing); the document's Add roll (the pre-rolled placement side
 rolled for the next placement — and the line bookkeeping: `add_line` dedupes
 the unordered pair and rejects self-loops, `remove_line` removes exactly one
 line by id, `remove_lines_for_rect` drops exactly the attached lines,
-`square_center` resolves ids to centers); the Add tool's "really held" ghost
+`square` resolves ids to their rectangles); the Add tool's "really held" ghost
 gate (`primary_really_held`: a real hold hides the ghost on the commit frame,
 the phantom hold left by the WM's eaten release after a native move/resize
 does not, and the phantom ends on a recovered down state or a fresh press

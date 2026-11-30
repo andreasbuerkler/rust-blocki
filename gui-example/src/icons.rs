@@ -18,10 +18,22 @@ use eframe::egui;
 pub(crate) fn save_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
     let stroke = egui::Stroke::new(1.8_f32, fg);
     // Shaft and arrowhead (pointing down), then the tray below.
-    p.line_segment([c + egui::vec2(0.0, -6.5), c + egui::vec2(0.0, 2.5)], stroke);
-    p.line_segment([c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, 2.5)], stroke);
-    p.line_segment([c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, 2.5)], stroke);
-    p.line_segment([c + egui::vec2(-6.0, 5.5), c + egui::vec2(6.0, 5.5)], stroke);
+    p.line_segment(
+        [c + egui::vec2(0.0, -6.5), c + egui::vec2(0.0, 2.5)],
+        stroke,
+    );
+    p.line_segment(
+        [c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, 2.5)],
+        stroke,
+    );
+    p.line_segment(
+        [c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, 2.5)],
+        stroke,
+    );
+    p.line_segment(
+        [c + egui::vec2(-6.0, 5.5), c + egui::vec2(6.0, 5.5)],
+        stroke,
+    );
 }
 
 /// Load: an up arrow out of a tray — "read an image in from a file"
@@ -29,10 +41,22 @@ pub(crate) fn save_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
 pub(crate) fn load_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
     let stroke = egui::Stroke::new(1.8_f32, fg);
     // Shaft and arrowhead (pointing up), then the tray below.
-    p.line_segment([c + egui::vec2(0.0, 2.5), c + egui::vec2(0.0, -5.5)], stroke);
-    p.line_segment([c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, -5.5)], stroke);
-    p.line_segment([c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, -5.5)], stroke);
-    p.line_segment([c + egui::vec2(-6.0, 5.5), c + egui::vec2(6.0, 5.5)], stroke);
+    p.line_segment(
+        [c + egui::vec2(0.0, 2.5), c + egui::vec2(0.0, -5.5)],
+        stroke,
+    );
+    p.line_segment(
+        [c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, -5.5)],
+        stroke,
+    );
+    p.line_segment(
+        [c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, -5.5)],
+        stroke,
+    );
+    p.line_segment(
+        [c + egui::vec2(-6.0, 5.5), c + egui::vec2(6.0, 5.5)],
+        stroke,
+    );
 }
 
 /// Add: a rectangle outline — "place a new square" (the object the
@@ -66,9 +90,9 @@ pub(crate) fn select_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
     ];
     // Bounding box of the outline → the shift that puts its center on
     // the button center, plus the rightward nudge above.
-    let (lo, hi) = points
-        .iter()
-        .fold((points[0], points[0]), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    let (lo, hi) = points.iter().fold((points[0], points[0]), |(lo, hi), v| {
+        (lo.min(*v), hi.max(*v))
+    });
     let o = c - (lo + hi) / 2.0_f32 + egui::vec2(1.0, 0.0);
     for w in points.windows(2) {
         p.line_segment([o + w[0], o + w[1]], stroke);
@@ -80,7 +104,10 @@ pub(crate) fn select_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
 pub(crate) fn delete_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
     let stroke = egui::Stroke::new(1.5_f32, fg);
     // Lid.
-    p.line_segment([c + egui::vec2(-6.5, -4.5), c + egui::vec2(6.5, -4.5)], stroke);
+    p.line_segment(
+        [c + egui::vec2(-6.5, -4.5), c + egui::vec2(6.5, -4.5)],
+        stroke,
+    );
     // Handle.
     p.rect_stroke(
         egui::Rect::from_min_max(c + egui::vec2(-2.0, -7.0), c + egui::vec2(2.0, -4.5)),
@@ -94,11 +121,17 @@ pub(crate) fn delete_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
         stroke,
     );
     // Ribs.
-    p.line_segment([c + egui::vec2(-1.5, -0.5), c + egui::vec2(-1.5, 4.5)], stroke);
-    p.line_segment([c + egui::vec2(1.5, -0.5), c + egui::vec2(1.5, 4.5)], stroke);
+    p.line_segment(
+        [c + egui::vec2(-1.5, -0.5), c + egui::vec2(-1.5, 4.5)],
+        stroke,
+    );
+    p.line_segment(
+        [c + egui::vec2(1.5, -0.5), c + egui::vec2(1.5, 4.5)],
+        stroke,
+    );
 }
 
-/// Line: two dots (the connected centers) joined by a segment.
+/// Line: two dots (the connected endpoints) joined by a segment.
 pub(crate) fn line_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
     let stroke = egui::Stroke::new(1.5_f32, fg);
     let left = c + egui::vec2(-6.0, 0.0);
@@ -112,8 +145,14 @@ pub(crate) fn line_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
 pub(crate) fn close_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
     let half = 6.0; // half the × size
     let stroke = egui::Stroke::new(2.0_f32, fg);
-    p.line_segment([c + egui::vec2(-half, -half), c + egui::vec2(half, half)], stroke);
-    p.line_segment([c + egui::vec2(half, -half), c + egui::vec2(-half, half)], stroke);
+    p.line_segment(
+        [c + egui::vec2(-half, -half), c + egui::vec2(half, half)],
+        stroke,
+    );
+    p.line_segment(
+        [c + egui::vec2(half, -half), c + egui::vec2(-half, half)],
+        stroke,
+    );
 }
 
 /// Minimize: a short horizontal line, slightly below the center (the
@@ -121,7 +160,10 @@ pub(crate) fn close_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
 pub(crate) fn minimize_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
     let half = 5.0;
     let stroke = egui::Stroke::new(2.0_f32, fg);
-    p.line_segment([c + egui::vec2(-half, 4.0), c + egui::vec2(half, 4.0)], stroke);
+    p.line_segment(
+        [c + egui::vec2(-half, 4.0), c + egui::vec2(half, 4.0)],
+        stroke,
+    );
 }
 
 /// Fullscreen: a small landscape rounded-rect outline (a "screen").

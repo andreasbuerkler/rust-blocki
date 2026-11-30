@@ -17,6 +17,179 @@ pub(crate) fn sample_rectangle(id: u32) -> Rectangle {
     }
 }
 
+/// A rectangle of the given id, center and (width, height) — the
+/// `line_endpoints` tests need distinct centers and, for the wide-rect
+/// case, an independent width.
+fn rect_at(id: u32, x: f32, y: f32, w: f32, h: f32) -> Rectangle {
+    Rectangle {
+        id,
+        center: egui::pos2(x, y),
+        size: egui::vec2(w, h),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    }
+}
+
+/// The endpoints of the single line between `a` and `b` (direction as
+/// given) — a one-line document, so each line is alone on its edge and
+/// lands in the middle:
+fn single_line_endpoints(a: Rectangle, b: Rectangle) -> (egui::Pos2, egui::Pos2) {
+    let squares = [a, b];
+    let line = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+    };
+    let lines = [line];
+    line_endpoints(&squares, &lines, &line).expect("both rectangles exist")
+}
+
+#[test]
+fn line_endpoints_pick_the_facing_edges() {
+    // b to the right of a (dominant x) → a's right-edge midpoint to
+    // b's left-edge midpoint (at each rect's center y):
+    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0); // x 50..70
+    let b = rect_at(2, 100.0, 60.0, 20.0, 20.0); // x 90..110
+    assert_eq!(
+        single_line_endpoints(a, b),
+        (egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0))
+    );
+    // reversed — the endpoints stay on the facing pair (a's left / b's
+    // right):
+    assert_eq!(
+        single_line_endpoints(b, a),
+        (egui::pos2(90.0, 60.0), egui::pos2(70.0, 60.0))
+    );
+    // b below a (dominant y) → a's bottom-edge midpoint to b's
+    // top-edge midpoint (at each rect's center x):
+    let a = rect_at(1, 80.0, 60.0, 20.0, 20.0); // y 50..70
+    let b = rect_at(2, 80.0, 100.0, 20.0, 20.0); // y 90..110
+    assert_eq!(
+        single_line_endpoints(a, b),
+        (egui::pos2(80.0, 70.0), egui::pos2(80.0, 90.0))
+    );
+    // reversed (b's bottom / a's top):
+    assert_eq!(
+        single_line_endpoints(b, a),
+        (egui::pos2(80.0, 90.0), egui::pos2(80.0, 70.0))
+    );
+    // a tie (|dx| == |dy|) goes to the left/right pair:
+    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0);
+    let b = rect_at(2, 120.0, 120.0, 20.0, 20.0);
+    assert_eq!(
+        single_line_endpoints(a, b),
+        (egui::pos2(90.0, 80.0), egui::pos2(110.0, 120.0))
+    );
+    // the dominant axis wins over a small offset on the other one:
+    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0);
+    let b = rect_at(2, 120.0, 90.0, 20.0, 20.0);
+    assert_eq!(
+        single_line_endpoints(a, b),
+        (egui::pos2(90.0, 80.0), egui::pos2(110.0, 90.0))
+    );
+    // a wide rectangle — the endpoints sit on its edges' midpoints
+    // (center y), not on its center:
+    let a = rect_at(1, 40.0, 80.0, 30.0, 20.0); // x 25..55
+    let b = rect_at(2, 100.0, 80.0, 20.0, 20.0);
+    assert_eq!(
+        single_line_endpoints(a, b),
+        (egui::pos2(55.0, 80.0), egui::pos2(90.0, 80.0))
+    );
+}
+
+#[test]
+fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
+    // b and c to the right of a (dominant x) — both lines land on a's
+    // right edge (x = 70, y 45..75, length 30): with two lines on the
+    // edge the slots are 1/3 and 2/3 of the way along it, ordered by
+    // the other endpoint's position along the edge (b, the higher one,
+    // first) — so a's endpoints are 10 units (30 / (2 + 1)) apart:
+    let a = rect_at(1, 60.0, 60.0, 20.0, 30.0); // x 50..70, y 45..75
+    let b = rect_at(2, 100.0, 50.0, 20.0, 20.0);
+    let c = rect_at(3, 100.0, 70.0, 20.0, 20.0);
+    let squares = [a, b, c];
+    let ab = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+    };
+    let ac = Line {
+        id: 2,
+        from: a.id,
+        to: c.id,
+    };
+    let lines = [ab, ac];
+    // b and c are each alone on their left edge — still the midpoint:
+    assert_eq!(
+        line_endpoints(&squares, &lines, &ab),
+        Some((egui::pos2(70.0, 55.0), egui::pos2(90.0, 50.0)))
+    );
+    assert_eq!(
+        line_endpoints(&squares, &lines, &ac),
+        Some((egui::pos2(70.0, 65.0), egui::pos2(90.0, 70.0)))
+    );
+    // three lines on the same edge (length 20) → slots at 1/4, 2/4
+    // and 3/4 — 5 units (20 / (3 + 1)) apart:
+    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0); // x 50..70, y 50..70
+    let b = rect_at(2, 100.0, 55.0, 20.0, 20.0);
+    let c = rect_at(3, 100.0, 60.0, 20.0, 20.0);
+    let d = rect_at(4, 100.0, 65.0, 20.0, 20.0);
+    let squares = [a, b, c, d];
+    let ab = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+    };
+    let ac = Line {
+        id: 2,
+        from: a.id,
+        to: c.id,
+    };
+    let ad = Line {
+        id: 3,
+        from: a.id,
+        to: d.id,
+    };
+    let lines = [ab, ac, ad];
+    assert_eq!(
+        line_endpoints(&squares, &lines, &ab),
+        Some((egui::pos2(70.0, 55.0), egui::pos2(90.0, 55.0)))
+    );
+    assert_eq!(
+        line_endpoints(&squares, &lines, &ac),
+        Some((egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)))
+    );
+    assert_eq!(
+        line_endpoints(&squares, &lines, &ad),
+        Some((egui::pos2(70.0, 65.0), egui::pos2(90.0, 65.0)))
+    );
+    // lines on different edges of a do not share spacing — a line
+    // alone on its edge stays in the middle (b on a's right edge, c on
+    // its top edge):
+    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0);
+    let b = rect_at(2, 100.0, 60.0, 20.0, 20.0);
+    let c = rect_at(3, 60.0, 20.0, 20.0, 20.0);
+    let squares = [a, b, c];
+    let ab = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+    };
+    let ac = Line {
+        id: 2,
+        from: a.id,
+        to: c.id,
+    };
+    let lines = [ab, ac];
+    assert_eq!(
+        line_endpoints(&squares, &lines, &ab),
+        Some((egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)))
+    );
+    assert_eq!(
+        line_endpoints(&squares, &lines, &ac),
+        Some((egui::pos2(60.0, 50.0), egui::pos2(60.0, 30.0)))
+    );
+}
+
 #[test]
 fn hit_edges_center_edge() {
     let rect = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(140.0, 140.0));
@@ -36,33 +209,56 @@ fn hit_edges_center_edge() {
     // an edge band → resize that edge:
     assert_eq!(
         hit_edges(rect, egui::pos2(101.0, 120.0), band),
-        Some(Edges { left: true, ..Edges::NONE })
+        Some(Edges {
+            left: true,
+            ..Edges::NONE
+        })
     ); // left
     assert_eq!(
         hit_edges(rect, egui::pos2(139.0, 120.0), band),
-        Some(Edges { right: true, ..Edges::NONE })
+        Some(Edges {
+            right: true,
+            ..Edges::NONE
+        })
     ); // right
     assert_eq!(
         hit_edges(rect, egui::pos2(120.0, 101.0), band),
-        Some(Edges { top: true, ..Edges::NONE })
+        Some(Edges {
+            top: true,
+            ..Edges::NONE
+        })
     ); // top
     assert_eq!(
         hit_edges(rect, egui::pos2(120.0, 139.0), band),
-        Some(Edges { bottom: true, ..Edges::NONE })
+        Some(Edges {
+            bottom: true,
+            ..Edges::NONE
+        })
     ); // bottom
     // the band boundary itself counts as the edge:
     assert_eq!(
         hit_edges(rect, egui::pos2(106.0, 120.0), band),
-        Some(Edges { left: true, ..Edges::NONE })
+        Some(Edges {
+            left: true,
+            ..Edges::NONE
+        })
     );
     // a corner is both of its edges:
     assert_eq!(
         hit_edges(rect, egui::pos2(101.0, 101.0), band),
-        Some(Edges { left: true, top: true, ..Edges::NONE })
+        Some(Edges {
+            left: true,
+            top: true,
+            ..Edges::NONE
+        })
     );
     assert_eq!(
         hit_edges(rect, egui::pos2(139.0, 139.0), band),
-        Some(Edges { right: true, bottom: true, ..Edges::NONE })
+        Some(Edges {
+            right: true,
+            bottom: true,
+            ..Edges::NONE
+        })
     );
     // a 40×20 rectangle: the band caps per axis (6 px left/right,
     // 5 px top/bottom) — a point within 6 px horizontally but 5+ px
@@ -75,23 +271,39 @@ fn hit_edges_center_edge() {
     );
     assert_eq!(
         hit_edges(rrect, egui::pos2(105.5, 120.0), rband),
-        Some(Edges { left: true, ..Edges::NONE })
+        Some(Edges {
+            left: true,
+            ..Edges::NONE
+        })
     );
     assert_eq!(
         hit_edges(rrect, egui::pos2(134.5, 120.0), rband),
-        Some(Edges { right: true, ..Edges::NONE })
+        Some(Edges {
+            right: true,
+            ..Edges::NONE
+        })
     );
     assert_eq!(
         hit_edges(rrect, egui::pos2(120.0, 115.0), rband),
-        Some(Edges { top: true, ..Edges::NONE })
+        Some(Edges {
+            top: true,
+            ..Edges::NONE
+        })
     );
     assert_eq!(
         hit_edges(rrect, egui::pos2(120.0, 125.0), rband),
-        Some(Edges { bottom: true, ..Edges::NONE })
+        Some(Edges {
+            bottom: true,
+            ..Edges::NONE
+        })
     );
     assert_eq!(
         hit_edges(rrect, egui::pos2(105.5, 115.0), rband),
-        Some(Edges { left: true, top: true, ..Edges::NONE })
+        Some(Edges {
+            left: true,
+            top: true,
+            ..Edges::NONE
+        })
     );
 }
 
@@ -118,21 +330,31 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
         frontmost_hit(view, &[sq1], egui::pos2(192.0, 252.0), img),
         Some(RectangleHint {
             id: 1,
-            edges: Edges { left: true, ..Edges::NONE }
+            edges: Edges {
+                left: true,
+                ..Edges::NONE
+            }
         })
     );
     assert_eq!(
         frontmost_hit(view, &[sq1], egui::pos2(214.0, 230.0), img),
         Some(RectangleHint {
             id: 1,
-            edges: Edges { top: true, ..Edges::NONE }
+            edges: Edges {
+                top: true,
+                ..Edges::NONE
+            }
         })
     );
     assert_eq!(
         frontmost_hit(view, &[sq1], egui::pos2(192.0, 230.0), img),
         Some(RectangleHint {
             id: 1,
-            edges: Edges { left: true, top: true, ..Edges::NONE }
+            edges: Edges {
+                left: true,
+                top: true,
+                ..Edges::NONE
+            }
         })
     );
     // outside the square → no hit at all:
@@ -161,7 +383,10 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
         frontmost_hit(view, &[small], egui::pos2(104.0, 150.0), img),
         Some(RectangleHint {
             id: 2,
-            edges: Edges { left: true, ..Edges::NONE }
+            edges: Edges {
+                left: true,
+                ..Edges::NONE
+            }
         })
     );
     // two overlapping squares (sq3 painted over sq1): the frontmost
@@ -189,7 +414,10 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
         frontmost_hit(view, &both, egui::pos2(260.0, 260.0), img),
         Some(RectangleHint {
             id: 3,
-            edges: Edges { right: true, ..Edges::NONE }
+            edges: Edges {
+                right: true,
+                ..Edges::NONE
+            }
         })
     );
     // (200,250) is only over sq1 (sq3 does not cover it):
@@ -318,7 +546,10 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(90.0, 70.0),
         egui::vec2(-1.0, 1.0),
-        Edges { left: true, ..Edges::NONE },
+        Edges {
+            left: true,
+            ..Edges::NONE
+        },
         egui::pos2(50.0, 80.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -330,7 +561,10 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(90.0, 70.0),
         egui::vec2(-1.0, 1.0),
-        Edges { left: true, ..Edges::NONE },
+        Edges {
+            left: true,
+            ..Edges::NONE
+        },
         egui::pos2(88.0, 80.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -344,7 +578,10 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(70.0, 90.0),
         egui::vec2(1.0, -1.0),
-        Edges { top: true, ..Edges::NONE },
+        Edges {
+            top: true,
+            ..Edges::NONE
+        },
         egui::pos2(80.0, 40.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -358,7 +595,11 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(90.0, 90.0),
         egui::vec2(-1.0, -1.0),
-        Edges { left: true, top: true, ..Edges::NONE },
+        Edges {
+            left: true,
+            top: true,
+            ..Edges::NONE
+        },
         egui::pos2(60.0, 50.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -376,7 +617,10 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(70.0, 110.0),
         egui::vec2(1.0, 1.0),
-        Edges { bottom: true, ..Edges::NONE },
+        Edges {
+            bottom: true,
+            ..Edges::NONE
+        },
         egui::pos2(80.0, 300.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -394,7 +638,10 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(100.0, 70.0),
         egui::vec2(-1.0, 1.0),
-        Edges { left: true, ..Edges::NONE },
+        Edges {
+            left: true,
+            ..Edges::NONE
+        },
         egui::pos2(20.0, 80.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
@@ -415,7 +662,10 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(290.0, 290.0),
         egui::vec2(1.0, 1.0),
-        Edges { right: true, ..Edges::NONE },
+        Edges {
+            right: true,
+            ..Edges::NONE
+        },
         egui::pos2(500.0, 300.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 640.0)),
     );
@@ -428,7 +678,10 @@ fn resize_square_edge_and_corner() {
         &mut sq,
         egui::pos2(290.0, 290.0),
         egui::vec2(1.0, 1.0),
-        Edges { right: true, ..Edges::NONE },
+        Edges {
+            right: true,
+            ..Edges::NONE
+        },
         egui::pos2(700.0, 300.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 640.0)),
     );
@@ -461,7 +714,11 @@ fn resize_keeps_min_side_when_the_view_edge_is_closer() {
         &mut sq,
         anchor,
         dir,
-        Edges { left: true, top: true, ..Edges::NONE },
+        Edges {
+            left: true,
+            top: true,
+            ..Edges::NONE
+        },
         egui::pos2(11.0, 71.0),
         egui::Rect::from_min_size(egui::pos2(11.0, 71.0), egui::vec2(100.0, 100.0)),
     );
@@ -472,10 +729,26 @@ fn resize_keeps_min_side_when_the_view_edge_is_closer() {
 
 #[test]
 fn line_same_pair_ignores_direction_and_id() {
-    let a = Line { id: 1, from: 1, to: 2 };
-    let reverse = Line { id: 7, from: 2, to: 1 };
-    let self_loop = Line { id: 8, from: 1, to: 1 };
-    let different = Line { id: 9, from: 2, to: 3 };
+    let a = Line {
+        id: 1,
+        from: 1,
+        to: 2,
+    };
+    let reverse = Line {
+        id: 7,
+        from: 2,
+        to: 1,
+    };
+    let self_loop = Line {
+        id: 8,
+        from: 1,
+        to: 1,
+    };
+    let different = Line {
+        id: 9,
+        from: 2,
+        to: 3,
+    };
     // the same unordered pair — in either direction, any id:
     assert!(a.same_pair(a));
     assert!(a.same_pair(reverse));
@@ -503,5 +776,3 @@ fn point_segment_distance_is_the_shortest_distance_to_the_segment() {
     // a degenerate segment (a == b) → the distance to that point:
     assert!((point_segment_distance(egui::pos2(5.0, 6.0), a, a) - (61.0_f32).sqrt()).abs() < 1e-6);
 }
-
-

@@ -17,8 +17,7 @@
 //! And the line bookkeeping: `add_line` connects a fresh pair (deduping
 //! the unordered pair, rejecting self-loops), `remove_line` removes
 //! exactly one line by id, `remove_lines_for_rect` drops exactly the
-//! lines attached to the deleted rectangle, and `square_center`
-//! resolves a rectangle id to its center.
+//! lines attached to the deleted rectangle.
 
 use super::*;
 
@@ -74,7 +73,14 @@ fn add_line_connects_a_new_pair_and_dedupes_the_unordered_one() {
     // a new pair connects and gets the next line id:
     assert!(doc.add_line(1, 2));
     assert_eq!(doc.lines.len(), 1);
-    assert_eq!(doc.lines[0], Line { id: 1, from: 1, to: 2 });
+    assert_eq!(
+        doc.lines[0],
+        Line {
+            id: 1,
+            from: 1,
+            to: 2
+        }
+    );
     // the same pair in either direction is a no-op…
     assert!(!doc.add_line(2, 1));
     assert!(!doc.add_line(1, 2));
@@ -85,7 +91,14 @@ fn add_line_connects_a_new_pair_and_dedupes_the_unordered_one() {
     // …and another pair gets the next id:
     assert!(doc.add_line(2, 3));
     assert_eq!(doc.lines.len(), 2);
-    assert_eq!(doc.lines[1], Line { id: 2, from: 2, to: 3 });
+    assert_eq!(
+        doc.lines[1],
+        Line {
+            id: 2,
+            from: 2,
+            to: 3
+        }
+    );
 }
 
 #[test]
@@ -104,22 +117,15 @@ fn remove_line_and_remove_lines_for_rect() {
     assert!(!doc.remove_line(99));
     // removing a rectangle drops exactly the lines attached to it:
     doc.remove_lines_for_rect(2); // drops (1, 2) and (2, 3)
-    assert_eq!(doc.lines, vec![Line { id: 2, from: 1, to: 3 }]);
+    assert_eq!(
+        doc.lines,
+        vec![Line {
+            id: 2,
+            from: 1,
+            to: 3
+        }]
+    );
     // a rectangle without (remaining) lines leaves the others alone:
     doc.remove_lines_for_rect(1);
     assert!(doc.lines.is_empty());
-}
-
-#[test]
-fn square_center_maps_the_rectangle_id_to_its_center() {
-    let mut doc = Document::new(42);
-    assert_eq!(doc.square_center(1), None);
-    doc.squares.push(Rectangle {
-        id: 1,
-        center: egui::pos2(80.0, 80.0),
-        size: egui::vec2(20.0, 20.0),
-        color: egui::Color32::from_rgb(255, 122, 89),
-    });
-    assert_eq!(doc.square_center(1), Some(egui::pos2(80.0, 80.0)));
-    assert_eq!(doc.square_center(2), None);
 }

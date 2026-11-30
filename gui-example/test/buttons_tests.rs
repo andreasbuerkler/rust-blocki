@@ -24,17 +24,13 @@ fn button_rows_layout_at_508() {
     // Row 1 (y 10–38): the three window controls in the top-right
     // corner — 28 px each, fixed 7 px gaps, Close flush with the right
     // margin (470–498 at the 508 px default width).
-    let row1 = |x: f32| {
-        egui::Rect::from_min_max(egui::pos2(x, 10.0), egui::pos2(x + 28.0, 38.0))
-    };
+    let row1 = |x: f32| egui::Rect::from_min_max(egui::pos2(x, 10.0), egui::pos2(x + 28.0, 38.0));
     assert_eq!(min, row1(400.0));
     assert_eq!(full, row1(435.0));
     assert_eq!(close, row1(470.0));
     // Row 2 (y 48–76): the six icon buttons left-aligned from the left
     // margin — 28 px each, 64 px gaps at this width.
-    let row2 = |x: f32| {
-        egui::Rect::from_min_max(egui::pos2(x, 48.0), egui::pos2(x + 28.0, 76.0))
-    };
+    let row2 = |x: f32| egui::Rect::from_min_max(egui::pos2(x, 48.0), egui::pos2(x + 28.0, 76.0));
     assert_eq!(save, row2(10.0));
     assert_eq!(load, row2(102.0));
     assert_eq!(add, row2(194.0));

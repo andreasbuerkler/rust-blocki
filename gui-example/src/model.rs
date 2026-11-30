@@ -39,7 +39,7 @@ pub(crate) const WORLD_MAX: f32 = IMG_SIZE / 2.0 + MAX_VIEW / 2.0; // 400
 /// `PartialEq` is derived so the Add tool's placement preview (a ghost
 /// `Rectangle` in `App::preview`) can be change-detected against the stored
 /// one — the same idiom as `RectangleHint`.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Rectangle {
     /// Stable id (identifies the square while it is being dragged).
     pub(crate) id: u32,
@@ -60,8 +60,110 @@ impl Rectangle {
     }
 }
 
-/// A line drawn between two rectangles: its endpoints are the *centers*
-/// of the rectangles with ids `from` and `to`. The endpoints are
+/// The two endpoints of `line`: one on each endpoint rectangle's
+/// **facing edge** — the pair of edges that face each other. The
+/// dominant axis of the center-to-center direction decides the pair:
+/// the left/right pair when the centers differ more along x, the
+/// top/bottom pair otherwise; a tie goes to the left/right pair.
+/// `line.from`'s rectangle gets the first endpoint, `line.to`'s the
+/// second.
+///
+/// When several lines share a rectangle's edge, they are spaced evenly
+/// along it instead of stacking in the middle: with `n` lines on the
+/// edge, the `i`-th — ordered by the other endpoint's position along
+/// the edge (ties by line id) — sits at `i / (n + 1)` of the way from
+/// the edge's start, so consecutive lines and both edge ends are
+/// `edge length / (n + 1)` apart. A line alone on its edge lands in the
+/// middle — the plain facing-edge midpoint.
+///
+/// The one place the rule is defined, used everywhere a line's
+/// endpoints are resolved at render time — the placed lines and the
+/// Line tool's preview (`svg::build_svg`) and the Delete tool's
+/// line-removal hit test (`ImageView::hit_line`) — so they all agree on
+/// where a line touches a rectangle.
+///
+/// Contract: `line` is one of the elements of `lines` — the Line tool's
+/// preview appends its candidate to a copy of `lines` before calling,
+/// so it counts itself in the spacing (it shows the slot the line will
+/// have once placed).
+pub(crate) fn line_endpoints(
+    squares: &[Rectangle],
+    lines: &[Line],
+    line: &Line,
+) -> Option<(egui::Pos2, egui::Pos2)> {
+    let from = squares.iter().find(|s| s.id == line.from)?;
+    let to = squares.iter().find(|s| s.id == line.to)?;
+    Some((
+        endpoint_on(from, to, squares, lines, line),
+        endpoint_on(to, from, squares, lines, line),
+    ))
+}
+
+/// `line`'s endpoint on `a`: the point of `a`'s edge that faces `b`
+/// where the line's slot lands (the spacing rule —
+/// [`line_endpoints`]). `b`'s position decides the edge; the other
+/// lines on `a` that land on that same edge decide the slot.
+fn endpoint_on(
+    a: &Rectangle,
+    b: &Rectangle,
+    squares: &[Rectangle],
+    lines: &[Line],
+    line: &Line,
+) -> egui::Pos2 {
+    let ra = a.rect();
+    let dx = b.center.x - a.center.x;
+    let dy = b.center.y - a.center.y;
+    let vertical_edge = dx.abs() >= dy.abs(); // a's left/right edge (a tie → left/right)
+    // The lines on `a` that land on that same edge — `line` included —
+    // keyed by their other endpoint's position along the edge, then by
+    // id, so the order is deterministic:
+    let mut occupants: Vec<(f32, u32)> = lines
+        .iter()
+        .filter_map(|l| {
+            let other_id = match (l.from, l.to) {
+                (f, t) if f == a.id => t,
+                (f, t) if t == a.id => f,
+                _ => return None,
+            };
+            let other = squares.iter().find(|s| s.id == other_id)?;
+            let (o_dx, o_dy) = (other.center.x - a.center.x, other.center.y - a.center.y);
+            let same_edge = if vertical_edge {
+                o_dx.abs() >= o_dy.abs() && (o_dx >= 0.0) == (dx >= 0.0)
+            } else {
+                o_dx.abs() < o_dy.abs() && (o_dy >= 0.0) == (dy >= 0.0)
+            };
+            same_edge.then_some((
+                if vertical_edge {
+                    other.center.y
+                } else {
+                    other.center.x
+                },
+                l.id,
+            ))
+        })
+        .collect();
+    occupants.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+    // `line` is among its edge's occupants (the caller's contract) — its
+    // 0-based rank `i` of `n` puts it at `(i + 1) / (n + 1)` along the
+    // edge:
+    let rank = occupants
+        .iter()
+        .position(|&(_, id)| id == line.id)
+        .expect("line_endpoints contract: `line` is one of `lines`");
+    let fraction = (rank + 1) as f32 / (occupants.len() + 1) as f32;
+    if vertical_edge {
+        let x = if dx >= 0.0 { ra.max.x } else { ra.min.x };
+        egui::pos2(x, ra.min.y + fraction * ra.height())
+    } else {
+        let y = if dy >= 0.0 { ra.max.y } else { ra.min.y };
+        egui::pos2(ra.min.x + fraction * ra.width(), y)
+    }
+}
+
+/// A line drawn between two rectangles: its endpoints lie on the
+/// **facing edges** of the rectangles with ids `from` and `to` (the pair
+/// of edges facing each other, spaced evenly along the edge when several
+/// lines share it — see [`line_endpoints`]). The endpoints are
 /// resolved at render time from the current rectangle positions — moving
 /// or deleting an endpoint rectangle moves or removes the line. The line
 /// is drawn inside the SVG (below the rectangles), is never an egui
@@ -160,8 +262,8 @@ pub(crate) struct RectangleHint {
 ///   hover, or a darker, thicker stroke on the line) (see `update_delete`).
 /// - [`Tool::Line`]: a left click on a rectangle starts a line from it;
 ///   a second click on another rectangle commits the line between the
-///   two centers, a click on the first rectangle (or on empty image
-///   space) cancels it (see `update_line`).
+///   two rectangles' facing edges, a click on the first rectangle (or on
+///   empty image space) cancels it (see `update_line`).
 ///
 /// The tool only changes what the left button does over the image — the
 /// buttons, the right-drag pan, the wheel zoom and the window move/resize
@@ -181,8 +283,10 @@ pub(crate) enum Tool {
     Delete,
     /// Draw lines between rectangles (add-only — removing a line is the
     /// Delete tool's job): a left click on one rectangle starts the line,
-    /// a second click on another rectangle connects the two centers, a
-    /// click on the first rectangle or on empty image space cancels.
+    /// a second click on another rectangle connects the two rectangles'
+    /// facing edges (spaced evenly along the edge when several lines
+    /// share it — see `line_endpoints`), a click on the first rectangle
+    /// or on empty image space cancels.
     Line,
 }
 
@@ -193,9 +297,7 @@ pub(crate) enum Tool {
 pub(crate) enum DragState {
     /// The square (id) is being moved — grabbed at its center; it follows
     /// the pointer while the button is held.
-    Move {
-        id: u32,
-    },
+    Move { id: u32 },
     /// The square (id) is being resized — grabbed at the edges in
     /// `edges` (a corner grabs both of its edges), with the side opposite
     /// the grab point fixed at `anchor` (SVG units) and the grabbed edge(s)
@@ -214,7 +316,10 @@ impl DragState {
     /// highlights the center (no edges), a resize the grabbed edges.
     pub(crate) fn hint(self) -> RectangleHint {
         match self {
-            DragState::Move { id } => RectangleHint { id, edges: Edges::NONE },
+            DragState::Move { id } => RectangleHint {
+                id,
+                edges: Edges::NONE,
+            },
             DragState::Resize { id, edges, .. } => RectangleHint { id, edges },
         }
     }
@@ -263,7 +368,10 @@ pub(crate) fn sq_screen_rect(view: egui::Rect, sq: &Rectangle, img_rect: egui::R
     let scale = img_rect.width() / view.width(); // points per SVG unit
     let r = sq.rect();
     let min = img_rect.left_top()
-        + egui::vec2((r.min.x - view.min.x) * scale, (r.min.y - view.min.y) * scale);
+        + egui::vec2(
+            (r.min.x - view.min.x) * scale,
+            (r.min.y - view.min.y) * scale,
+        );
     egui::Rect::from_min_max(min, min + egui::vec2(r.width() * scale, r.height() * scale))
 }
 
@@ -288,7 +396,7 @@ pub(crate) fn screen_to_svg(view: egui::Rect, img_rect: egui::Rect, pos: egui::P
 /// the image's aspect — see `fit_view_aspect` — so both axes use the same
 /// scale.)
 ///
-/// Used by the Delete tool to map a line's rectangle-center endpoints
+/// Used by the Delete tool to map a line's facing-edge endpoints
 /// into screen space for its line-removal hit test
 /// (`point_segment_distance` with the `LINE_HIT_PX` tolerance).
 pub(crate) fn svg_to_screen(view: egui::Rect, img_rect: egui::Rect, pos: egui::Pos2) -> egui::Pos2 {

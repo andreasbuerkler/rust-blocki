@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::model::tests::sample_rectangle;
-use crate::svg::{build_screen_svg, ScreenAids};
+use crate::svg::{ScreenAids, build_screen_svg};
 
 #[test]
 fn empty_svg_save_has_no_grid() {
@@ -93,7 +93,13 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
         serde_json::from_str(metadata_text(&saved_empty).unwrap()).unwrap();
     assert!(json_empty["rectangles"].as_array().unwrap().is_empty());
     // the on-screen build never carries the metadata:
-    let screen = build_screen_svg(&squares, &[], view, egui::vec2(640.0, 640.0), ScreenAids::default());
+    let screen = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
     assert!(!screen.contains("<metadata>"));
 }
 
@@ -110,8 +116,7 @@ fn saved_svg_metadata_numbers_use_at_most_two_decimals() {
             color: egui::Color32::from_rgb(255, 122, 89),
         }, // rect (-5.1233, 12.8317, 30.5, 15.25)
     ];
-    let view =
-        egui::Rect::from_min_size(egui::pos2(0.1234, 0.6543), egui::vec2(100.1267, 99.7534));
+    let view = egui::Rect::from_min_size(egui::pos2(0.1234, 0.6543), egui::vec2(100.1267, 99.7534));
     let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
     let text = metadata_text(&saved).unwrap();
     // no number in the JSON may carry a third (or further) decimal:
@@ -131,7 +136,10 @@ fn saved_svg_metadata_numbers_use_at_most_two_decimals() {
     // and the rounding itself is the expected one (none of these values
     // sits on a .005 half-boundary):
     let json: serde_json::Value = serde_json::from_str(text).unwrap();
-    assert_eq!(json["viewBox"], serde_json::json!([0.12, 0.65, 100.13, 99.75]));
+    assert_eq!(
+        json["viewBox"],
+        serde_json::json!([0.12, 0.65, 100.13, 99.75])
+    );
     let rect = &json["rectangles"][0];
     assert_eq!(rect["x"], serde_json::json!(-5.12));
     assert_eq!(rect["y"], serde_json::json!(12.83));
@@ -280,7 +288,11 @@ fn load_roundtrip_restores_lines_between_squares() {
             color: egui::Color32::from_rgb(94, 225, 145),
         }, // center (120, 120)
     ];
-    let lines = [Line { id: 1, from: 1, to: 2 }];
+    let lines = [Line {
+        id: 1,
+        from: 1,
+        to: 2,
+    }];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     let saved = build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
     // the metadata carries the line's endpoint ids:
@@ -317,7 +329,10 @@ fn parse_saved_svg_remaps_dedupes_and_drops_invalid_lines() {
     }</metadata></svg>"##;
     let (squares, lines, _view) = parse_saved_svg(svg).unwrap();
     // rectangle ids are reassigned 1..n in document order:
-    assert_eq!(squares.iter().map(|s| s.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+    assert_eq!(
+        squares.iter().map(|s| s.id).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
     // only the first valid, unique line survives, remapped to the new
     // ids (7 → 1, 9 → 2): the reverse is the same unordered pair, the
     // self-loop and the missing endpoints are dropped:

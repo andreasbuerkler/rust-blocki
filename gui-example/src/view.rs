@@ -55,12 +55,24 @@ pub(crate) fn view_width_limits(a: f32) -> (f32, f32) {
 /// the per-aspect zoom limits (see [`view_width_limits`]) so both
 /// dimensions stay inside `[MIN_VIEW, MAX_VIEW]`, and the view is
 /// clamped into the placeable region (see [`clamp_view`]).
-pub(crate) fn fit_view_aspect(view: egui::Rect, a: f32, old_img: egui::Vec2, new_img: egui::Vec2) -> egui::Rect {
+pub(crate) fn fit_view_aspect(
+    view: egui::Rect,
+    a: f32,
+    old_img: egui::Vec2,
+    new_img: egui::Vec2,
+) -> egui::Rect {
     let (min_w, max_w) = view_width_limits(a);
-    let ratio = if old_img.x > 0.0_f32 { new_img.x / old_img.x } else { 1.0_f32 };
+    let ratio = if old_img.x > 0.0_f32 {
+        new_img.x / old_img.x
+    } else {
+        1.0_f32
+    };
     let w = clampf(view.width() * ratio, min_w, max_w);
     let h = w * a;
-    clamp_view(egui::Rect::from_center_size(view.center(), egui::vec2(w, h)))
+    clamp_view(egui::Rect::from_center_size(
+        view.center(),
+        egui::vec2(w, h),
+    ))
 }
 
 /// Whether the view needs a re-fit (the aspect invariant in `show_svg`):
@@ -68,9 +80,14 @@ pub(crate) fn fit_view_aspect(view: egui::Rect, a: f32, old_img: egui::Vec2, new
 /// aspect no longer matches the image's aspect (within `1e-3` relative).
 /// Both tolerances keep ordinary frames — no resize, already fitted — a
 /// no-op (naive inequalities would chase floating-point/sub-pixel noise).
-pub(crate) fn needs_refit(view: egui::Rect, aspect: f32, old_img: egui::Vec2, new_img: egui::Vec2) -> bool {
-    let size_changed = (new_img.x - old_img.x).abs() > 0.5_f32
-        || (new_img.y - old_img.y).abs() > 0.5_f32;
+pub(crate) fn needs_refit(
+    view: egui::Rect,
+    aspect: f32,
+    old_img: egui::Vec2,
+    new_img: egui::Vec2,
+) -> bool {
+    let size_changed =
+        (new_img.x - old_img.x).abs() > 0.5_f32 || (new_img.y - old_img.y).abs() > 0.5_f32;
     let aspect_wrong = (view.height() / view.width() - aspect).abs() > aspect * 1.0e-3_f32;
     size_changed || aspect_wrong
 }
