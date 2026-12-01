@@ -100,13 +100,15 @@ edge spaced evenly along it, a line with a missing endpoint skipped,
 the pending-endpoint highlight + dashed preview render)); saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints) and its parsing (round-trip
-load, orphan/self/duplicate lines dropped on load, rejection of files
+load, orphan/self lines dropped on load (several lines between the same
+pair kept), rejection of files
 without or with invalid metadata, malformed rectangle entries skipped
 with ids kept contiguous 1..n, out-of-range saved-view clamping,
 hex-color parsing); the document's Add roll (the pre-rolled placement side
 — the placed square is exactly the size the preview showed, a fresh side is
-rolled for the next placement — and the line bookkeeping: `add_line` dedupes
-the unordered pair and rejects self-loops, `remove_line` removes exactly one
+rolled for the next placement — and the line bookkeeping: `add_line` allows
+several lines between the same pair and rejects self-loops,
+`remove_line` removes exactly one
 line by id, `remove_lines_for_rect` drops exactly the attached lines,
 `square` resolves ids to their rectangles); the Add tool's "really held" ghost
 gate (`primary_really_held`: a real hold hides the ghost on the commit frame,
@@ -125,8 +127,8 @@ and fits a foreign aspect without changing the zoom, `reset_view` shows the
 whole canvas centered); the window-resize geometry (`button_rows` reproduces
 the two-row layout at 508 px and stays ordered and inside the window at any width,
 `resize_dir_at` maps edges/corners/interior); the Line tool's model math
-(`Line::same_pair` dedup, `point_segment_distance` including the degenerate
-zero-length segment); and the Delete tool's line-removal hit test
+(`point_segment_distance` including the degenerate zero-length segment);
+and the Delete tool's line-removal hit test
 (`hit_line` hits a placed line's on-screen segment within `LINE_HIT_PX`
 and misses beyond it), the Delete tool's line hover hint (the hovered
 placed line is restyled in place with the edge-hover idiom — the darker,

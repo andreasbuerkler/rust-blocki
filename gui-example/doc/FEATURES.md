@@ -108,8 +108,9 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     two rectangles themselves — moving either one later moves the line,
     and it stays on their facing edges); clicking the pending rectangle
     again or
-    on empty space cancels; a duplicate connection does nothing. The
-    tool only *adds* lines — removing a placed line is the Delete
+    on empty space cancels. Several lines between the same pair are
+    allowed — each gets its own slot on the shared edges (the spacing
+    rule above). The tool only *adds* lines — removing a placed line is the Delete
     tool's job. Placed lines are drawn as `<line>` elements below the
     squares and
     are saved with the file. While Line is active, the cursor over the
@@ -174,8 +175,9 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   **replaces the current image** with it: the current squares and lines
   are discarded, every rectangle comes back with its position, size and
   color, the saved lines are restored (re-pointed at the re-numbered
-  rectangles by id; a line with a missing endpoint, a self-loop or a
-  duplicate is dropped), and the saved view (`viewBox`, clamped into the
+  rectangles by id; a line with a missing endpoint or a self-loop is
+  dropped, several lines between the same pair are all kept), and the
+  saved view (`viewBox`, clamped into the
   placeable region) is restored — if that view does not match the image area's
   aspect (e.g. a file loaded into a non-square image), it is
   aspect-corrected on the next frame with center and zoom level
@@ -698,7 +700,8 @@ a button.
   (short and long hex forms, fallback `#ffd65a`), rectangles with
   width/height ≤ 0 are skipped, and the saved `lines` (each `from`/`to`
   a saved rectangle id, `0` = missing) are remapped onto the new ids — a
-  line with a missing endpoint, a self-loop or a duplicate is dropped.
+  line with a missing endpoint or a self-loop is dropped (several lines
+  between the same pair are all kept).
   The result **replaces** the current
   image: `squares` rebuilt with ids `1..n` in document order (`next_id =
   n + 1`), `view` restored from the saved `viewBox` (fallback

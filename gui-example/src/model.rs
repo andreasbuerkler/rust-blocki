@@ -179,16 +179,6 @@ pub(crate) struct Line {
     pub(crate) to: u32,
 }
 
-impl Line {
-    /// `true` when `self` connects the same unordered pair of rectangle
-    /// ids as `other` (direction and id ignored) — the dedupe check when
-    /// a second line for the same pair would be placed.
-    pub(crate) fn same_pair(self, other: Line) -> bool {
-        (self.from == other.from && self.to == other.to)
-            || (self.from == other.to && self.to == other.from)
-    }
-}
-
 /// Which edges of a square the pointer is near (screen space): any
 /// combination of the four sides — all `false` (center) means a left press
 /// *moves* the square, one edge means the pointer is near that edge (a

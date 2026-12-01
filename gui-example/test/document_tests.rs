@@ -14,10 +14,10 @@
 //! `App::new` seeds the RNG from the system time, so the tests use
 //! `Document::new` with a constant.
 //!
-//! And the line bookkeeping: `add_line` connects a fresh pair (deduping
-//! the unordered pair, rejecting self-loops), `remove_line` removes
-//! exactly one line by id, `remove_lines_for_rect` drops exactly the
-//! lines attached to the deleted rectangle.
+//! And the line bookkeeping: `add_line` connects a pair (several lines
+//! between the same pair are allowed, self-loops rejected),
+//! `remove_line` removes exactly one line by id, `remove_lines_for_rect`
+//! drops exactly the lines attached to the deleted rectangle.
 
 use super::*;
 
@@ -68,7 +68,7 @@ fn doc_with_three_rects() -> Document {
 }
 
 #[test]
-fn add_line_connects_a_new_pair_and_dedupes_the_unordered_one() {
+fn add_line_connects_a_pair_and_allows_multiple_lines_per_pair() {
     let mut doc = doc_with_three_rects();
     // a new pair connects and gets the next line id:
     assert!(doc.add_line(1, 2));
@@ -81,20 +81,38 @@ fn add_line_connects_a_new_pair_and_dedupes_the_unordered_one() {
             to: 2
         }
     );
-    // the same pair in either direction is a no-op…
-    assert!(!doc.add_line(2, 1));
-    assert!(!doc.add_line(1, 2));
-    assert_eq!(doc.lines.len(), 1);
-    // …a self-loop is a no-op…
-    assert!(!doc.add_line(1, 1));
-    assert_eq!(doc.lines.len(), 1);
-    // …and another pair gets the next id:
-    assert!(doc.add_line(2, 3));
-    assert_eq!(doc.lines.len(), 2);
+    // a second line for the same pair (in either direction) is added,
+    // not deduped — each gets its own slot on the shared edges at
+    // render time…
+    assert!(doc.add_line(2, 1));
+    assert!(doc.add_line(1, 2));
+    assert_eq!(doc.lines.len(), 3);
     assert_eq!(
         doc.lines[1],
         Line {
             id: 2,
+            from: 2,
+            to: 1
+        }
+    );
+    assert_eq!(
+        doc.lines[2],
+        Line {
+            id: 3,
+            from: 1,
+            to: 2
+        }
+    );
+    // …a self-loop is a no-op…
+    assert!(!doc.add_line(1, 1));
+    assert_eq!(doc.lines.len(), 3);
+    // …and another pair gets the next id:
+    assert!(doc.add_line(2, 3));
+    assert_eq!(doc.lines.len(), 4);
+    assert_eq!(
+        doc.lines[3],
+        Line {
+            id: 4,
             from: 2,
             to: 3
         }

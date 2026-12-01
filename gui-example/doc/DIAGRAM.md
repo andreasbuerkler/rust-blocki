@@ -38,7 +38,6 @@ classDiagram
         -id: u32
         -from: u32
         -to: u32
-        +same_pair(self, other: Line) bool
     }
     class Edges {
         -left: bool

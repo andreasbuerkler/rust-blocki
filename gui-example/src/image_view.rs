@@ -995,8 +995,9 @@ impl ImageView {
     ///   over a placed line) just **cancels** a pending endpoint — removing
     ///   a line is the Delete tool's job (see `update_delete`).
     ///
-    /// The unordered pair is deduped (`Document::add_line`): a second
-    /// line between the same two rectangles is a no-op.
+    /// Several lines between the same two rectangles are allowed
+    /// (`Document::add_line`): each gets its own slot on the shared
+    /// edges at render time (see `line_endpoints`).
     ///
     /// Driven from the raw primary-pointer state, exactly like the Add
     /// tool in [`crate::image_view::ImageView::update_add`] — one-shot on the press
@@ -1043,8 +1044,8 @@ impl ImageView {
                     self.render.content_dirty = true;
                 }
                 (Some(pending), Some(hovered)) => {
-                    // Second endpoint: commit the line (a duplicated
-                    // unordered pair is a no-op — `add_line`).
+                    // Second endpoint: commit the line (several lines
+                    // between the same pair are allowed — `add_line`).
                     self.doc.add_line(pending, hovered);
                     self.interaction.line_pending = None;
                     self.interaction.line_preview = None;

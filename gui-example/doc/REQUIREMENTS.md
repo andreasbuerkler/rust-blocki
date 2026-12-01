@@ -60,7 +60,8 @@ works, the geometry, the mechanisms, and the test list) are in
   it — `edge length / (n + 1)` apart, ordered by their other
   endpoint's position along the edge — preview before commit; cancel by re-click or empty space; add-only — removing
   a line is the Delete tool's job; deleting a rectangle removes its
-  lines; never duplicates a pair.
+  lines; several lines between the same pair are allowed (each gets its
+  own slot on the shared edges).
 - Crosshair over the image for Add/Delete/Line.
 - Double-click view-reset is **Select-only**.
 - `update_square_drag`’s early return must **not** clear the Line tool’s
@@ -89,8 +90,9 @@ works, the geometry, the mechanisms, and the test list) are in
 - **Save** writes squares + lines + `<metadata>` JSON (reconstruction
   data), the current view as `viewBox`, transparent background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
-- **Load** **replaces** the image (ids `1..n`, lines remapped/deduped,
-  view clamped + aspect-refit) and rejects files without usable metadata.
+- **Load** **replaces** the image (ids `1..n`, lines remapped — several
+  lines between the same pair kept — view clamped + aspect-refit) and
+  rejects files without usable metadata.
 
 ## Claims
 

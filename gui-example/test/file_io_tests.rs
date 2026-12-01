@@ -308,10 +308,10 @@ fn load_roundtrip_restores_lines_between_squares() {
 }
 
 #[test]
-fn parse_saved_svg_remaps_dedupes_and_drops_invalid_lines() {
+fn parse_saved_svg_remaps_keeps_duplicate_lines_and_drops_invalid_ones() {
     // Hand-written metadata: three rectangles with saved ids 7, 9, 11.
-    // The lines cover the valid pair, its reverse (a duplicate), a
-    // self-loop, a missing endpoint and a missing `from`:
+    // The lines cover the valid pair, a second line for the same pair
+    // (reversed), a self-loop, a missing endpoint and a missing `from`:
     let svg = r##"<svg><metadata>{
         "viewBox": [0, 0, 160, 160],
         "rectangles": [
@@ -333,12 +333,26 @@ fn parse_saved_svg_remaps_dedupes_and_drops_invalid_lines() {
         squares.iter().map(|s| s.id).collect::<Vec<_>>(),
         vec![1, 2, 3]
     );
-    // only the first valid, unique line survives, remapped to the new
-    // ids (7 → 1, 9 → 2): the reverse is the same unordered pair, the
-    // self-loop and the missing endpoints are dropped:
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].from, 1);
-    assert_eq!(lines[0].to, 2);
+    // both lines for the pair survive, remapped to the new ids (7 → 1,
+    // 9 → 2), each with its own id: the self-loop and the missing
+    // endpoints are dropped:
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        lines[0],
+        Line {
+            id: 1,
+            from: 1,
+            to: 2
+        }
+    );
+    assert_eq!(
+        lines[1],
+        Line {
+            id: 2,
+            from: 2,
+            to: 1
+        }
+    );
 }
 
 #[test]

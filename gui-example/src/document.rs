@@ -164,18 +164,12 @@ impl Document {
     /// a new line: its endpoints lie on the two rectangles' facing
     /// edges (spaced evenly along the edge when several lines share it),
     /// resolved at render time — moving a rectangle later moves its
-    /// lines.
-    /// Returns `false`, leaving the document unchanged, when the
-    /// unordered pair is already connected (a line has no direction —
-    /// [`Line::same_pair`]) or `from == to` (a self-loop is
-    /// meaningless).
+    /// lines. Several lines between the same pair are allowed; each
+    /// gets its own slot on the shared edges (see `line_endpoints`).
+    /// Returns `false`, leaving the document unchanged, only when
+    /// `from == to` (a self-loop is meaningless).
     pub(crate) fn add_line(&mut self, from: u32, to: u32) -> bool {
-        if from == to
-            || self
-                .lines
-                .iter()
-                .any(|l| l.same_pair(Line { id: 0, from, to }))
-        {
+        if from == to {
             return false;
         }
         self.lines.push(Line {

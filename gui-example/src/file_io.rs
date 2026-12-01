@@ -124,8 +124,8 @@ impl FileIo {
     /// squares *and lines* are discarded, every rectangle comes back with
     /// its position, size and color, every line comes back with its two
     /// endpoint ids remapped to the new rectangle ids (a line whose
-    /// endpoint is missing, or a self-loop, is dropped; a duplicated
-    /// unordered pair is kept once), the saved `viewBox` is restored
+    /// endpoint is missing, or a self-loop, is dropped; several lines
+    /// between the same pair are kept), the saved `viewBox` is restored
     /// (clamped into the zoom/placement limits), and the texture is
     /// rebuilt on the next frame (`content_dirty`). Files without a
     /// parseable metadata element are rejected.
@@ -398,7 +398,7 @@ pub(crate) fn metadata_text(svg: &str) -> Option<&str> {
 /// [`svg_metadata`]) into the image it describes: the squares (ids
 /// reassigned `1..n`, in document order), the lines between them
 /// (endpoint ids remapped to the new ids; a line whose endpoint is
-/// missing, a self-loop, or a duplicated unordered pair is dropped) and
+/// missing, or a self-loop, is dropped) and
 /// the saved view (the `viewBox`, size clamped to `MIN_VIEW`–`MAX_VIEW`,
 /// then [`clamp_view`]-ed into the placeable region).
 ///
@@ -463,8 +463,9 @@ fn parse_rectangles(rectangles: &[MetaRect]) -> (Vec<Rectangle>, HashMap<u32, u3
 
 /// The lines between the parsed rectangles: the saved endpoint ids
 /// remapped to the new ones (a `0` endpoint or a missing one drops the
-/// line), self-loops dropped, each unordered pair kept once (the app's
-/// invariant — see `Line::same_pair`), and ids assigned `1..n`.
+/// line), self-loops dropped, and ids assigned `1..n` (several lines
+/// between the same pair are kept — each gets its own slot on the
+/// shared edges at render time).
 fn remap_lines(meta: &[MetaLine], remap: &HashMap<u32, u32>) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     for line in meta {
@@ -474,10 +475,6 @@ fn remap_lines(meta: &[MetaLine], remap: &HashMap<u32, u32>) -> Vec<Line> {
             (Some(from), Some(to)) if from != to => (from, to),
             _ => continue, // endpoint missing, or a self-loop → drop
         };
-        let candidate = Line { id: 0, from, to };
-        if lines.iter().any(|l| l.same_pair(candidate)) {
-            continue; // the unordered pair is already connected
-        }
         lines.push(Line {
             id: lines.len() as u32 + 1,
             from,

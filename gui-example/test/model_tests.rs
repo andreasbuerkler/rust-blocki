@@ -728,39 +728,6 @@ fn resize_keeps_min_side_when_the_view_edge_is_closer() {
 }
 
 #[test]
-fn line_same_pair_ignores_direction_and_id() {
-    let a = Line {
-        id: 1,
-        from: 1,
-        to: 2,
-    };
-    let reverse = Line {
-        id: 7,
-        from: 2,
-        to: 1,
-    };
-    let self_loop = Line {
-        id: 8,
-        from: 1,
-        to: 1,
-    };
-    let different = Line {
-        id: 9,
-        from: 2,
-        to: 3,
-    };
-    // the same unordered pair — in either direction, any id:
-    assert!(a.same_pair(a));
-    assert!(a.same_pair(reverse));
-    assert!(reverse.same_pair(a));
-    // a self-loop is never the same pair as a connection, and neither
-    // is a different pair:
-    assert!(!a.same_pair(self_loop));
-    assert!(!a.same_pair(different));
-    assert!(!self_loop.same_pair(different));
-}
-
-#[test]
 fn point_segment_distance_is_the_shortest_distance_to_the_segment() {
     let a = egui::pos2(0.0, 0.0);
     let b = egui::pos2(10.0, 0.0);
