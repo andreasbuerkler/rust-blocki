@@ -5,8 +5,8 @@
 //! [`app`] (shell + frame loop), [`window`] (window move/resize +
 //! window controls), [`buttons`] (top-row buttons + active tool),
 //! [`document`] (the document being edited), [`image_view`] (the SVG
-//! image), [`file_io`] (file I/O), plus the shared [`icons`], [`model`],
-//! [`view`], [`svg`], [`layout`] and [`feedback`] modules.
+//! image), [`file_io`] (file I/O), plus the shared [`icons`], [`input`],
+//! [`model`], [`view`], [`svg`], [`layout`] and [`feedback`] modules.
 
 use eframe::egui;
 
@@ -17,6 +17,7 @@ mod feedback;
 mod file_io;
 mod icons;
 mod image_view;
+mod input;
 mod layout;
 mod model;
 mod svg;

@@ -60,13 +60,16 @@ impl Rectangle {
     }
 }
 
-/// The two endpoints of `line`: one on each endpoint rectangle's
-/// **facing edge** — the pair of edges that face each other. The
-/// dominant axis of the center-to-center direction decides the pair:
-/// the left/right pair when the centers differ more along x, the
-/// top/bottom pair otherwise; a tie goes to the left/right pair.
-/// `line.from`'s rectangle gets the first endpoint, `line.to`'s the
-/// second.
+/// The two endpoints of a line and the rule that resolves them —
+/// built once per pass over a document snapshot (`squares`, `lines`)
+/// and then queried per line:
+///
+/// Each endpoint lies on its endpoint rectangle's **facing edge** — the
+/// pair of edges that face each other. The dominant axis of the
+/// center-to-center direction decides the pair: the left/right pair when
+/// the centers differ more along x, the top/bottom pair otherwise; a tie
+/// goes to the left/right pair. `line.from`'s rectangle gets the first
+/// endpoint, `line.to`'s the second.
 ///
 /// When several lines share a rectangle's edge, they are spaced evenly
 /// along it instead of stacking in the middle: with `n` lines on the
@@ -82,88 +85,124 @@ impl Rectangle {
 /// line-removal hit test (`ImageView::hit_line`) — so they all agree on
 /// where a line touches a rectangle.
 ///
-/// Contract: `line` is one of the elements of `lines` — the Line tool's
-/// preview appends its candidate to a copy of `lines` before calling,
-/// so it counts itself in the spacing (it shows the slot the line will
-/// have once placed).
-pub(crate) fn line_endpoints(
-    squares: &[Rectangle],
-    lines: &[Line],
-    line: &Line,
-) -> Option<(egui::Pos2, egui::Pos2)> {
-    let from = squares.iter().find(|s| s.id == line.from)?;
-    let to = squares.iter().find(|s| s.id == line.to)?;
-    Some((
-        endpoint_on(from, to, squares, lines, line),
-        endpoint_on(to, from, squares, lines, line),
-    ))
+/// Cost: the build is O(S log S + S·L + L log L) (S = squares, L =
+/// lines); each [`LineEndpointLayout::endpoints_of`] query is
+/// O(log S + log L) — a pass over all L lines costs O(S·L + L log L)
+/// instead of the O(L²·S) of re-scanning all lines for every endpoint.
+///
+/// Contract: [`LineEndpointLayout::endpoints_of`] expects `line` to be
+/// one of the `lines` passed to [`LineEndpointLayout::new`] — the Line
+/// tool's preview appends its candidate to a copy of `lines` before
+/// building, so it counts itself in the spacing (it shows the slot the
+/// line will have once placed). `endpoints_of` returns `None` if either
+/// endpoint rectangle is missing from `squares`.
+pub(crate) struct LineEndpointLayout<'a> {
+    /// `squares` sorted by id — the O(log S) endpoint-square lookup.
+    by_id: Vec<&'a Rectangle>,
+    /// Parallel to [`by_id`]: for each square, its four edges — index
+    /// 0 = left, 1 = right, 2 = bottom, 3 = top — each holding the
+    /// (key along the edge, line id) of the lines landing on that edge,
+    /// sorted, so a line's slot is its rank in the list.
+    edges: Vec<[Vec<(f32, u32)>; 4]>,
 }
 
-/// `line`'s endpoint on `a`: the point of `a`'s edge that faces `b`
-/// where the line's slot lands (the spacing rule —
-/// [`line_endpoints`]). `b`'s position decides the edge; the other
-/// lines on `a` that land on that same edge decide the slot.
-fn endpoint_on(
-    a: &Rectangle,
-    b: &Rectangle,
-    squares: &[Rectangle],
-    lines: &[Line],
-    line: &Line,
-) -> egui::Pos2 {
-    let ra = a.rect();
-    let dx = b.center.x - a.center.x;
-    let dy = b.center.y - a.center.y;
-    let vertical_edge = dx.abs() >= dy.abs(); // a's left/right edge (a tie → left/right)
-    // The lines on `a` that land on that same edge — `line` included —
-    // keyed by their other endpoint's position along the edge, then by
-    // id, so the order is deterministic:
-    let mut occupants: Vec<(f32, u32)> = lines
-        .iter()
-        .filter_map(|l| {
-            let other_id = match (l.from, l.to) {
-                (f, t) if f == a.id => t,
-                (f, t) if t == a.id => f,
-                _ => return None,
-            };
-            let other = squares.iter().find(|s| s.id == other_id)?;
-            let (o_dx, o_dy) = (other.center.x - a.center.x, other.center.y - a.center.y);
-            let same_edge = if vertical_edge {
-                o_dx.abs() >= o_dy.abs() && (o_dx >= 0.0) == (dx >= 0.0)
-            } else {
-                o_dx.abs() < o_dy.abs() && (o_dy >= 0.0) == (dy >= 0.0)
-            };
-            same_edge.then_some((
-                if vertical_edge {
-                    other.center.y
-                } else {
-                    other.center.x
-                },
-                l.id,
-            ))
-        })
-        .collect();
-    occupants.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-    // `line` is among its edge's occupants (the caller's contract) — its
-    // 0-based rank `i` of `n` puts it at `(i + 1) / (n + 1)` along the
-    // edge:
-    let rank = occupants
-        .iter()
-        .position(|&(_, id)| id == line.id)
-        .expect("line_endpoints contract: `line` is one of `lines`");
-    let fraction = (rank + 1) as f32 / (occupants.len() + 1) as f32;
-    if vertical_edge {
-        let x = if dx >= 0.0 { ra.max.x } else { ra.min.x };
-        egui::pos2(x, ra.min.y + fraction * ra.height())
-    } else {
-        let y = if dy >= 0.0 { ra.max.y } else { ra.min.y };
-        egui::pos2(ra.min.x + fraction * ra.width(), y)
+impl<'a> LineEndpointLayout<'a> {
+    /// Build the per-edge occupant lists for `lines` over `squares`:
+    /// each line that touches a square lands exactly once, on the edge
+    /// that faces its other endpoint; a line whose other endpoint is
+    /// missing from `squares` is skipped (its endpoints resolve to
+    /// `None`).
+    pub(crate) fn new(squares: &'a [Rectangle], lines: &'a [Line]) -> Self {
+        let mut by_id: Vec<&Rectangle> = squares.iter().collect();
+        by_id.sort_by_key(|a| a.id);
+        let mut edges = Vec::with_capacity(by_id.len());
+        for a in &by_id {
+            let mut list: [Vec<(f32, u32)>; 4] = Default::default();
+            for line in lines {
+                let other_id = match (line.from, line.to) {
+                    (f, t) if f == a.id => t,
+                    (f, t) if t == a.id => f,
+                    _ => continue,
+                };
+                let Some(i) = by_id.binary_search_by(|s| s.id.cmp(&other_id)).ok() else {
+                    continue;
+                };
+                let (edge, key) = edge_and_key(a, by_id[i]);
+                list[edge].push((key, line.id));
+            }
+            for edge in list.iter_mut() {
+                edge.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            }
+            edges.push(list);
+        }
+        Self { by_id, edges }
     }
+
+    /// `line`'s endpoints — one on each endpoint rectangle's facing
+    /// edge (the rule above), or `None` if either endpoint rectangle is
+    /// missing from the snapshot (checked first, as before).
+    pub(crate) fn endpoints_of(&self, line: &Line) -> Option<(egui::Pos2, egui::Pos2)> {
+        let from = self.index_of(line.from)?;
+        let to = self.index_of(line.to)?;
+        Some((
+            self.endpoint_on(from, to, line),
+            self.endpoint_on(to, from, line),
+        ))
+    }
+
+    /// `line`'s endpoint on the square at `a_idx`: the point of its
+    /// facing edge (the one facing the square at `b_idx`) where the
+    /// line's slot lands — O(log L) in the edge's occupant list.
+    fn endpoint_on(&self, a_idx: usize, b_idx: usize, line: &Line) -> egui::Pos2 {
+        let a = self.by_id[a_idx];
+        let (edge, key) = edge_and_key(a, self.by_id[b_idx]);
+        let occupants = &self.edges[a_idx][edge];
+        let rank = rank_in(occupants, key, line.id);
+        let fraction = (rank + 1) as f32 / (occupants.len() + 1) as f32;
+        let ra = a.rect();
+        match edge {
+            0 => egui::pos2(ra.min.x, ra.min.y + fraction * ra.height()),
+            1 => egui::pos2(ra.max.x, ra.min.y + fraction * ra.height()),
+            2 => egui::pos2(ra.min.x + fraction * ra.width(), ra.min.y),
+            3 => egui::pos2(ra.min.x + fraction * ra.width(), ra.max.y),
+            _ => unreachable!("edge_and_key returns an edge index 0..=3"),
+        }
+    }
+
+    /// The index of the square with `id` in the sorted `by_id` —
+    /// O(log S); `None` when the square is missing.
+    fn index_of(&self, id: u32) -> Option<usize> {
+        self.by_id.binary_search_by(|s| s.id.cmp(&id)).ok()
+    }
+}
+
+/// The edge of `a` that faces `c` (index 0 = left, 1 = right,
+/// 2 = bottom, 3 = top), and `c`'s key along that edge — `c.center.y`
+/// on a vertical edge, `c.center.x` on a horizontal one: the dominant
+/// axis of the center-to-center direction decides the pair (a tie →
+/// left/right), and within the pair the sign decides the side.
+fn edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
+    let dx = c.center.x - a.center.x;
+    let dy = c.center.y - a.center.y;
+    if dx.abs() >= dy.abs() {
+        (if dx >= 0.0 { 1 } else { 0 }, c.center.y)
+    } else {
+        (if dy >= 0.0 { 3 } else { 2 }, c.center.x)
+    }
+}
+
+/// `id`'s 0-based rank in a sorted occupant list (the sort order of
+/// [`LineEndpointLayout::new`]) — binary search by (key, id).
+fn rank_in(occupants: &[(f32, u32)], key: f32, id: u32) -> usize {
+    occupants
+        .binary_search_by(|(k, l)| k.total_cmp(&key).then(l.cmp(&id)))
+        .expect("LineEndpointLayout contract: `line` is one of `lines`")
 }
 
 /// A line drawn between two rectangles: its endpoints lie on the
 /// **facing edges** of the rectangles with ids `from` and `to` (the pair
 /// of edges facing each other, spaced evenly along the edge when several
-/// lines share it — see [`line_endpoints`]). The endpoints are
+/// lines share it — see [`LineEndpointLayout`]). The endpoints are
 /// resolved at render time from the current rectangle positions — moving
 /// or deleting an endpoint rectangle moves or removes the line. The line
 /// is drawn inside the SVG (below the rectangles), is never an egui
@@ -275,7 +314,7 @@ pub(crate) enum Tool {
     /// Delete tool's job): a left click on one rectangle starts the line,
     /// a second click on another rectangle connects the two rectangles'
     /// facing edges (spaced evenly along the edge when several lines
-    /// share it — see `line_endpoints`), a click on the first rectangle
+    /// share it — see `LineEndpointLayout`), a click on the first rectangle
     /// or on empty image space cancels.
     Line,
 }

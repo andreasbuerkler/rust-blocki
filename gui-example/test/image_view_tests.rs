@@ -1,34 +1,28 @@
 //! Unit tests for the `image_view` module — the code under test is
-//! [src/image_view.rs](../../src/image_view.rs).
+//! [src/image_view/mod.rs](../../src/image_view/mod.rs).
 //!
 //! This file is not compiled on its own: it is pulled into the
 //! crate as `crate::image_view::tests` by the `#[path]` declaration at
-//! the end of `src/image_view.rs`, so `use super::*;` below still
+//! the end of `src/image_view/mod.rs`, so `use super::*;` below still
 //! reaches the module's private items.
 //!
 //! (The document's tests — the pre-rolled placement side and the line
 //! bookkeeping — live in [document_tests.rs](document_tests.rs), next
-//! to the `document` module they test.)
+//! to the `document` module they test. The `image_view::tools`
+//! submodule's tests — the Delete tool's line hit test and the
+//! non-Select cleanup invariants — live in
+//! [tools_tests.rs](tools_tests.rs). The `primary_really_held` gate
+//! tests — the Add tool's "is the primary button really held" decision
+//! that hides the placement ghost — live in
+//! [input_tests.rs](input_tests.rs) with the gate in the `input`
+//! module.)
 //!
 //! These tests pin the `apply_load` id contract — after a load that
 //! skipped a malformed entry, the next Add must not collide with an
-//! existing id — and the `primary_really_held` gate — the Add tool's
-//! "is the primary button really held" decision that hides the
-//! placement ghost. A real hold must hide the ghost (the commit frame);
-//! a *phantom* hold — egui's down state stuck `true` after the WM ate
-//! the terminating release of a native move/resize we started — must
-//! *not* hide it (the "preview ghost stays dead after a window
-//! move/resize" bug), and the phantom must end when the down state
-//! recovers or a fresh press lands over the image.
-//!
-//! They also pin the `image_rect` layout (margins and the 10 px
-//! floor), the Delete tool's line-removal hit test (`hit_line`), and
-//! the per-frame cleanup invariants of the non-Select tools (the Line
-//! tool's aids and the Delete tool's line hint must survive
-//! `clear_non_select_state`).
+//! existing id — and the `image_rect` layout (margins and the 10 px
+//! floor).
 
 use super::*;
-use crate::model::Edges;
 
 fn image() -> ImageView {
     ImageView::from_seed(0x9E37_79B9_7F4A_7C15_u64)
@@ -71,47 +65,6 @@ fn apply_load_after_a_partial_load_keeps_ids_unique() {
 }
 
 #[test]
-fn real_hold_hides_the_ghost() {
-    // A plain hold (no lost release) is real → held:
-    assert_eq!(primary_really_held(true, false, false), (true, false));
-    // The commit frame of an Add click (press over the image, no lost
-    // release): held — the ghost stays hidden while the click commits:
-    assert_eq!(primary_really_held(true, true, false), (true, false));
-    // No hold at all → not held:
-    assert_eq!(primary_really_held(false, false, false), (false, false));
-}
-
-#[test]
-fn a_phantom_hold_does_not_hide_the_ghost() {
-    // After the native move/resize we started, the WM has eaten the
-    // terminating release: the down state is stuck `true`, but there is
-    // no new press (or a press elsewhere — the initiating press itself,
-    // a button, empty space). That must *not* count as a hold — the
-    // ghost must not stay dead until the next real click — and the
-    // phantom flag is kept (it ends only on recovery or an image
-    // press):
-    assert_eq!(primary_really_held(true, false, true), (false, true));
-}
-
-#[test]
-fn a_fresh_press_over_the_image_clears_the_phantom_and_holds() {
-    // A press over the image cannot have initiated the native op
-    // (`window_action_at` never fires over the image) — so the down
-    // state is real again: the hold is honored (the click commits) and
-    // the phantom flag is cleared:
-    assert_eq!(primary_really_held(true, true, true), (true, false));
-    // And once cleared, ordinary holds are real again:
-    assert_eq!(primary_really_held(true, false, false), (true, false));
-}
-
-#[test]
-fn a_recovered_down_state_clears_the_phantom() {
-    // When the missing release finally lands (the down state recovers),
-    // the phantom ends and the flag is cleared:
-    assert_eq!(primary_really_held(false, false, true), (false, false));
-}
-
-#[test]
 fn image_rect_fits_the_window_with_margins() {
     // The default 508×464 window → the 488×370 rect at (10,86):
     assert_eq!(
@@ -131,124 +84,4 @@ fn image_rect_fits_the_window_with_margins() {
     // Each dimension is floored at 10 px:
     let r = image_rect(20.0_f32, 20.0_f32);
     assert!(r.width() >= 10.0_f32 && r.height() >= 10.0_f32);
-}
-
-/// The Delete tool's line-removal hit test (`ImageView::hit_line`): the
-/// first placed line whose on-screen segment lies within `LINE_HIT_PX`
-/// of the point — the only way to remove a line (the Line tool only
-/// adds). With the default full-canvas view (`0 0 160 160`) and a
-/// 160×160 image rect, SVG units and screen px are 1:1, so the segment
-/// from the facing-edge midpoints (70, 60) to (90, 60) is the screen
-/// segment of the same coordinates.
-#[test]
-fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
-    let mut image = image();
-    image.doc.squares.push(Rectangle {
-        id: 1,
-        center: egui::pos2(60.0, 60.0),
-        size: egui::vec2(20.0, 20.0),
-        color: egui::Color32::from_rgb(255, 122, 89),
-    });
-    image.doc.squares.push(Rectangle {
-        id: 2,
-        center: egui::pos2(100.0, 60.0),
-        size: egui::vec2(20.0, 20.0),
-        color: egui::Color32::from_rgb(255, 122, 89),
-    });
-    image.doc.add_line(1, 2); // line id 1, endpoints (70, 60) and (90, 60)
-    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    // on the segment (its midpoint) and within tolerance…
-    assert_eq!(image.hit_line(egui::pos2(80.0, 60.0), img_rect), Some(1));
-    assert_eq!(image.hit_line(egui::pos2(80.0, 62.5), img_rect), Some(1));
-    // …but a point beyond `LINE_HIT_PX` (3 px) misses:
-    assert_eq!(image.hit_line(egui::pos2(80.0, 63.5), img_rect), None);
-}
-
-#[test]
-fn the_non_select_cleanup_keeps_the_line_tool_aids() {
-    // Regression: this cleanup — the `update_square_drag` early return,
-    // which runs every frame while *any* non-Select tool is active, the
-    // Line tool included — used to clear the Line tool's pending
-    // endpoint and preview along with the Select-tool state. That wiped
-    // the pending endpoint on the frame after the first click, so the
-    // second click was always treated as a first click and the line
-    // never committed ("select the Line tool, click two rectangles,
-    // nothing happens").
-    let mut image = image();
-    image.doc.squares.push(Rectangle {
-        id: 1,
-        center: egui::pos2(50.0, 50.0),
-        size: egui::vec2(20.0, 20.0),
-        color: egui::Color32::from_rgb(255, 122, 89),
-    });
-    image.doc.squares.push(Rectangle {
-        id: 2,
-        center: egui::pos2(110.0, 110.0),
-        size: egui::vec2(20.0, 20.0),
-        color: egui::Color32::from_rgb(255, 122, 89),
-    });
-    // The state after the Line tool's first click (the pending
-    // endpoint) and a hover over the other rectangle (the preview):
-    image.interaction.line_pending = Some(1);
-    image.interaction.line_preview = Some((1, 2));
-    // …plus a stale Select-tool grab and hover hint from before the
-    // tool switch:
-    image.interaction.drag_state = Some(DragState::Move { id: 1 });
-    image.interaction.hint = Some(RectangleHint {
-        id: 1,
-        edges: Edges::default(),
-    });
-    // The per-frame non-Select cleanup (what `update_square_drag` runs
-    // while the Line tool is active):
-    image.clear_non_select_state();
-    // The Select-tool state is dropped…
-    assert_eq!(image.interaction.drag_state, None);
-    assert_eq!(image.interaction.hint, None);
-    // …and the Line tool's aids survive — the pending endpoint is still
-    // there for the second click to commit against:
-    assert_eq!(image.interaction.line_pending, Some(1));
-    assert_eq!(image.interaction.line_preview, Some((1, 2)));
-}
-
-/// Regression: the `update_square_drag` early return (this cleanup)
-/// runs every frame while *any* non-Select tool is active — the Delete
-/// tool included. Clearing the Delete tool's line hover hint here would
-/// wipe it on the very frame `update_delete` sets it (and re-mark the
-/// content dirty every frame while a line is hovered): `update_delete`
-/// owns the hint (its own early return clears it when the tool
-/// switches away).
-#[test]
-fn the_non_select_cleanup_keeps_the_delete_line_hint() {
-    let mut image = image();
-    image.interaction.line_hint = Some(1);
-    image.render.content_dirty = false;
-    // The per-frame non-Select cleanup (what `update_square_drag` runs
-    // while the Delete tool is active):
-    image.clear_non_select_state();
-    // …keeps the Delete tool's line hover hint (and marks no spurious
-    // dirty):
-    assert_eq!(image.interaction.line_hint, Some(1));
-    assert!(!image.render.content_dirty);
-}
-
-/// The Delete tool's line hover hint (`line_hint`) clears when the
-/// Delete tool switches away — the early return of `update_delete` is
-/// the single source of truth (like the Add tool's ghost and the Line
-/// tool's aids), so a stale highlight never survives the tool switch;
-/// and the clear of an already-cleared hint is a no-op (no spurious
-/// `content_dirty` — the per-frame double-clear bug the Line-tool-aid
-/// invariant guards against).
-#[test]
-fn the_delete_line_hint_clears_when_the_tool_switches_away() {
-    let mut image = image();
-    image.interaction.line_hint = Some(1);
-    // The Delete tool's own early return (what `update_delete` runs
-    // while another tool is active):
-    image.clear_line_hint();
-    assert_eq!(image.interaction.line_hint, None);
-    assert!(image.render.content_dirty);
-    // clearing an already-cleared hint is a no-op:
-    image.render.content_dirty = false;
-    image.clear_line_hint();
-    assert!(!image.render.content_dirty);
 }

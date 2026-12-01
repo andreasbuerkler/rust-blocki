@@ -639,9 +639,10 @@ a button.
   button is really held (the commit frame and real holds) — the
   *phantom* hold left when the WM eats the terminating release of a
   native move/resize we started is not one: the `Window`'s
-  `grab_release_lost` flag is set by `Window::move_or_resize` and the
-  pure gate `primary_really_held` (unit-tested in
-  [test/image_view_tests.rs](../test/image_view_tests.rs))
+  `grab_release` state (the `GrabRelease` type in the `input` module)
+  is set by `Window::move_or_resize`, and the pure gate
+  `primary_really_held` (unit-tested in
+  [test/input_tests.rs](../test/input_tests.rs))
   clears it once the down state recovers or a fresh press lands over the
   image — a press that cannot have initiated the native op — so the
   ghost is not dead after a window drag/resize — and it is cleared when

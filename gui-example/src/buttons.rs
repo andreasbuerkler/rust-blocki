@@ -31,6 +31,14 @@ use crate::model::Tool;
 /// enough that both short ends become full semicircles at any button size.
 pub(crate) const PILL_RADIUS: f32 = 99.0_f32;
 
+/// Number of buttons in row 1 (the top-right window controls): Minimize
+/// / Fullscreen / Close.
+pub(crate) const ROW_1_BUTTONS: usize = 3;
+
+/// Number of buttons in row 2 (the icon buttons): Save / Load / Add /
+/// Line / Select / Delete.
+pub(crate) const ROW_2_BUTTONS: usize = 6;
+
 /// The two-row button layout for a window of a given width:
 ///
 /// - **row 1** (y 10–38) — the window controls in the top-right corner:
@@ -72,7 +80,7 @@ impl ButtonRects {
     /// All nine rects in row order (Save … Close), for the claim-free hit
     /// tests that take `&[egui::Rect]` (`window_action_at`,
     /// `update_band_cursor`, `update_tool_cursor`).
-    pub(crate) fn all(&self) -> [egui::Rect; 9] {
+    pub(crate) fn all(&self) -> [egui::Rect; ROW_1_BUTTONS + ROW_2_BUTTONS] {
         [
             self.save,
             self.load,
@@ -94,36 +102,37 @@ pub(crate) fn button_rows(width: f32) -> ButtonRects {
     const ICON: f32 = 28.0_f32;
     const GAP_1: f32 = 7.0_f32;
     const MIN_GAP: f32 = 3.0_f32;
-    // Row 1 (y 10–38, top right): the three window controls, fixed gaps,
-    // Close flush with the right margin.
+    // Row 1 (y 10–38, top right): the window controls (`ROW_1_BUTTONS`),
+    // fixed gaps, Close flush with the right margin. `row1_x` indexes
+    // them from the right: 0 = Close, `ROW_1_BUTTONS - 1` = the
+    // leftmost.
     let x_close = width - MARGIN - ICON;
-    let x_fullscreen = x_close - ICON - GAP_1;
-    let x_minimize = x_fullscreen - ICON - GAP_1;
-    // Row 2 (y 48–76): the six icon buttons, left-aligned from the left
-    // margin with equal width-adaptive gaps.
-    let gap = ((width - 2.0_f32 * MARGIN - 6.0_f32 * ICON) / 5.0_f32).max(MIN_GAP);
+    let row1_x = |i: usize| x_close - i as f32 * (ICON + GAP_1);
+    // Row 2 (y 48–76): the icon buttons (`ROW_2_BUTTONS`), left-aligned
+    // from the left margin with equal width-adaptive gaps — the gap
+    // derives from the count, so adding a button only needs the count
+    // bumped. `row2_x` indexes them from the left: 0 = Save,
+    // `ROW_2_BUTTONS - 1` = the rightmost.
+    let gap = ((width - 2.0_f32 * MARGIN - ROW_2_BUTTONS as f32 * ICON)
+        / (ROW_2_BUTTONS - 1) as f32)
+        .max(MIN_GAP);
+    let row2_x = |i: usize| MARGIN + i as f32 * (ICON + gap);
     let row1 = |x: f32| {
         egui::Rect::from_min_max(egui::pos2(x, ROW_TOP), egui::pos2(x + ICON, ROW_1_BOTTOM))
     };
     let row2 = |x: f32| {
         egui::Rect::from_min_max(egui::pos2(x, ROW_2_TOP), egui::pos2(x + ICON, ROW_2_BOTTOM))
     };
-    let x_save = MARGIN;
-    let x_load = x_save + ICON + gap;
-    let x_add = x_load + ICON + gap;
-    let x_line = x_add + ICON + gap;
-    let x_select = x_line + ICON + gap;
-    let x_delete = x_select + ICON + gap;
     ButtonRects {
-        save: row2(x_save),
-        load: row2(x_load),
-        add: row2(x_add),
-        select: row2(x_select),
-        delete: row2(x_delete),
-        line: row2(x_line),
-        minimize: row1(x_minimize),
-        fullscreen: row1(x_fullscreen),
-        close: row1(x_close),
+        save: row2(row2_x(0)),
+        load: row2(row2_x(1)),
+        add: row2(row2_x(2)),
+        line: row2(row2_x(3)),
+        select: row2(row2_x(4)),
+        delete: row2(row2_x(5)),
+        minimize: row1(row1_x(ROW_1_BUTTONS - 1)),
+        fullscreen: row1(row1_x(ROW_1_BUTTONS - 2)),
+        close: row1(row1_x(0)),
     }
 }
 

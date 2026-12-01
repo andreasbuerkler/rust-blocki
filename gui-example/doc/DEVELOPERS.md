@@ -33,11 +33,13 @@ split into small modules:
 | Module | Responsibility |
 |---|---|
 | [src/main.rs](../src/main.rs) | entry point only: window options + `App::new` |
-| [src/app.rs](../src/app.rs) | the thin `App` shell composing the four domain classes and routing Save/Load clicks, the active tool and the phantom-hold flag between them |
+| [src/app.rs](../src/app.rs) | the thin `App` shell composing the four domain classes and routing Save/Load clicks, the active tool and the phantom-hold state between them |
 | [src/window.rs](../src/window.rs) | the `Window` class: window move/resize bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*` consts |
 | [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, `button_rows` two-row geometry, `round_button` (the `*_icon` draws live in `icons`), and the `Tooltips` collector (the button hover texts — geometric gate, drawn last, on top) |
 | [src/document.rs](../src/document.rs) | the `Document` class: the squares, the lines between them, the view, and the **Add** roll machinery (`AddState`: the next square/line ids, the pre-rolled placement side, the xorshift64* RNG) |
-| [src/image_view.rs](../src/image_view.rs) | the `ImageView` class (over the `Document`): SVG texture render, zoom/pan, square add/move/resize/delete, `image_rect`, `primary_really_held` |
+| [src/image_view/mod.rs](../src/image_view/mod.rs) | the `ImageView` class (over the `Document`): the render state (the SVG texture + its screen-aid content), view manipulation (zoom/pan, the double-click reset), the IO bridge (`save_inputs`, `apply_load`), `image_rect`, and the `tools` submodule |
+| [src/image_view/tools.rs](../src/image_view/tools.rs) | the `ImageView` tool interactions: the 11 left-click methods (the `update_square_drag`/`update_add`/`update_delete`/`update_line` updates and their grab/hint/drag helpers, the `clear_*` cleanups, `update_tool_cursor`), as methods on `ImageView` |
+| [src/input.rs](../src/input.rs) | the shared pointer-input layer: `PointerFrame` (the per-frame pointer snapshot), the pure `primary_really_held` gate (real hold vs. phantom hold), and `GrabRelease` (the `Window`'s phantom-hold state after a native move/resize) |
 | [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the `<metadata>` JSON schema and its parser) and the Save/Load feedback status |
 | [src/layout.rs](../src/layout.rs) | window layout geometry: the shared button-rows/image margins, row height, row gaps and bottom margin — the single source of truth for the y 10–38 / y 48–76 button rows and the y 86 image top |
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
@@ -79,7 +81,10 @@ The `[profile.release]` in [Cargo.toml](../Cargo.toml) (lto, strip,
 They live in [test/](../test/) — one `<module>_tests.rs` per
 module — pulled into the crate as `crate::<module>::tests` by a
 `#[cfg(test)] #[path = "../test/<module>_tests.rs"] mod tests;`
-declaration at the end of the corresponding `src/<module>.rs`. The crate is
+declaration at the end of the corresponding `src/<module>.rs` (one level
+deeper for the `image_view` module's files: `#[path =
+"../../test/image_view_tests.rs"]` and `#[path =
+"../../test/tools_tests.rs"]`). The crate is
 binary-only with no lib target, so tests must stay in-crate to see
 `pub(crate)` items. The folder is `test/` (singular) on purpose: cargo
 auto-detects `tests/` (a file directly there would become a separate

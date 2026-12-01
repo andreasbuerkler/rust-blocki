@@ -1,5 +1,50 @@
 ```mermaid
 classDiagram
+    class image_view_ImageView {
+        +clear_non_select_state() void
+        +update_square_drag(ui: Ui, img_rect: Rect, tool: Tool) void
+        +apply_drag_frame(frame: &PointerFrame, img_rect: Rect) void
+        +start_grab(frame: &PointerFrame, img_rect: Rect) void
+        +update_square_hint(frame: &PointerFrame, img_rect: Rect) void
+        +update_add(ui: Ui, img_rect: Rect, tool: Tool, grab: &mut GrabRelease) void
+        +clear_line_hint() void
+        +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
+        +update_line(ui: Ui, img_rect: Rect, tool: Tool) void
+        +hit_line(pos: Pos2, img_rect: Rect) Option~u32~
+        +update_tool_cursor(ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect], bands_active: bool, tool: Tool) void
+    }
+    class image_view_RenderState {
+        -rendered: Rect
+        -tex_size: Vec2
+        -img_size: Vec2
+        -svg_texture: Option~egui::TextureHandle~
+        -svg_error: Option~String~
+        -content_dirty: bool
+    }
+    class image_view_InteractionState {
+        -panning: bool
+        -drag_state: Option~DragState~
+        -hint: Option~RectangleHint~
+        -line_hint: Option~u32~
+        -preview: Option~Rectangle~
+        -line_pending: Option~u32~
+        -line_preview: Option~(u32, u32)~
+    }
+    class image_view_ImageView {
+        -doc: Document
+        -render: image_view_RenderState
+        -interaction: image_view_InteractionState
+        +from_seed(seed: u64) Self
+        +show_svg(ui: Ui, img: Rect, tool: Tool, grab: &mut GrabRelease) void
+        +fit_view(img: Rect) f32
+        +reraster_if_needed(ui: Ui, raster: Vec2) void
+        +show_texture(ui: Ui, texture: TextureHandle, img: Rect, aspect: f32, tool: Tool, grab: &mut GrabRelease) void
+        +update_zoom(ui: Ui, canvas: Response, img_rect: Rect, aspect: f32) void
+        +reset_view_on_double_click(canvas: Response, aspect: f32, tool: Tool) void
+        +update_pan(ui: Ui, img_rect: Rect) void
+        +save_inputs() Vec2)
+        +apply_load(squares: Vec~Rectangle~, lines: Vec~Line~, view: Rect) void
+    }
     class ScreenAids {
         -hint: Option~RectangleHint~
         -line_hint: Option~u32~
@@ -34,6 +79,14 @@ classDiagram
         -color: Color32
         +rect() Rect
     }
+    class LineEndpointLayout~'a~ {
+        -by_id: Vec~&'a Rectangle~
+        -edges: Vec~[Vec<(f32, u32)>; 4]~
+        +new(squares: &'a [Rectangle], lines: &'a [Line]) Self
+        +endpoints_of(line: &Line) Option~(egui::Pos2, egui::Pos2)~
+        +endpoint_on(a_idx: usize, b_idx: usize, line: &Line) Pos2
+        +index_of(id: u32) Option~usize~
+    }
     class Line {
         -id: u32
         -from: u32
@@ -58,7 +111,7 @@ classDiagram
     class App {
         -window: Window
         -buttons: Buttons
-        -image: ImageView
+        -image: image_view_ImageView
         -io: FileIo
         +new(_cc: CreationContext~'_~) Self
         +clear_color(_visuals: Visuals) [f32; 4]
@@ -74,7 +127,7 @@ classDiagram
         -minimize: Rect
         -fullscreen: Rect
         -close: Rect
-        +all() Rect; 9]
+        +all() Rect; ROW_1_BUTTONS + ROW_2_BUTTONS]
     }
     class Tooltips {
         -width: f32
@@ -131,9 +184,9 @@ classDiagram
         -stroke_width: Option~f64~
     }
     class Window {
-        -grab_release_lost: bool
+        -grab_release: GrabRelease
         +new() Self
-        +grab_release_lost_mut() &mut bool
+        +grab_release_mut() &mut GrabRelease
         +move_or_resize(ctx: Context, ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect]) void
         +update_band_cursor(ui: Ui, panel: Rect, buttons: Rect]) void
         +close_button(ctx: Context, ui: Ui, close_rect: Rect, tips: &mut Tooltips) void
@@ -141,49 +194,6 @@ classDiagram
         +full_screen_button(ctx: Context, ui: Ui, full_rect: Rect, tips: &mut Tooltips) void
         +is_full_screen(ctx: Context) bool
         +toggle_full_screen(ctx: Context) void
-    }
-    class RenderState {
-        -rendered: Rect
-        -tex_size: Vec2
-        -img_size: Vec2
-        -svg_texture: Option~egui::TextureHandle~
-        -svg_error: Option~String~
-        -content_dirty: bool
-    }
-    class InteractionState {
-        -panning: bool
-        -drag_state: Option~DragState~
-        -hint: Option~RectangleHint~
-        -line_hint: Option~u32~
-        -preview: Option~Rectangle~
-        -line_pending: Option~u32~
-        -line_preview: Option~(u32, u32)~
-    }
-    class ImageView {
-        -doc: Document
-        -render: RenderState
-        -interaction: InteractionState
-        +from_seed(seed: u64) Self
-        +show_svg(ui: Ui, img: Rect, tool: Tool, release_lost: &mut bool) void
-        +fit_view(img: Rect) f32
-        +reraster_if_needed(ui: Ui, raster: Vec2) void
-        +show_texture(ui: Ui, texture: TextureHandle, img: Rect, aspect: f32, tool: Tool, release_lost: &mut bool) void
-        +update_zoom(ui: Ui, canvas: Response, img_rect: Rect, aspect: f32) void
-        +reset_view_on_double_click(canvas: Response, aspect: f32, tool: Tool) void
-        +update_pan(ui: Ui, img_rect: Rect) void
-        +clear_non_select_state() void
-        +update_square_drag(ui: Ui, img_rect: Rect, tool: Tool) void
-        +apply_drag_frame(frame: &PointerFrame, img_rect: Rect) void
-        +start_grab(frame: &PointerFrame, img_rect: Rect) void
-        +update_square_hint(frame: &PointerFrame, img_rect: Rect) void
-        +update_add(ui: Ui, img_rect: Rect, tool: Tool, release_lost: &mut bool) void
-        +clear_line_hint() void
-        +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
-        +update_line(ui: Ui, img_rect: Rect, tool: Tool) void
-        +hit_line(pos: Pos2, img_rect: Rect) Option~u32~
-        +update_tool_cursor(ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect], bands_active: bool, tool: Tool) void
-        +save_inputs() Vec2)
-        +apply_load(squares: Vec~Rectangle~, lines: Vec~Line~, view: Rect) void
     }
     class PointerFrame {
         -primary_pressed: bool
@@ -194,6 +204,11 @@ classDiagram
         -pos: Option~egui::Pos2~
         -delta: Vec2
         +snapshot(ui: Ui) Self
+    }
+    class GrabRelease {
+        -lost: bool
+        +mark_lost() void
+        +ghost_gate(down: bool, pressed_over_image: bool) bool
     }
     class AddState {
         -next_id: u32
@@ -216,6 +231,12 @@ classDiagram
         +remove_line(id: u32) bool
         +remove_lines_for_rect(id: u32) void
     }
+    image_view_InteractionState --> DragState
+    image_view_InteractionState --> RectangleHint
+    image_view_InteractionState --> Rectangle
+    image_view_ImageView --> Document
+    image_view_ImageView --> image_view_RenderState
+    image_view_ImageView --> image_view_InteractionState
     ScreenAids --> RectangleHint
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
@@ -224,7 +245,7 @@ classDiagram
     DragState ..> RectangleHint
     App --> Window
     App --> Buttons
-    App --> ImageView
+    App --> image_view_ImageView
     App --> FileIo
     FileIo --> Feedback
     FileIo --> Feedback
@@ -233,12 +254,7 @@ classDiagram
     MetaDoc --> MetaCanvas
     MetaDoc --> MetaRect
     MetaDoc --> MetaLine
-    InteractionState --> DragState
-    InteractionState --> RectangleHint
-    InteractionState --> Rectangle
-    ImageView --> Document
-    ImageView --> RenderState
-    ImageView --> InteractionState
+    Window --> GrabRelease
     Document --> Rectangle
     Document --> Line
     Document --> AddState

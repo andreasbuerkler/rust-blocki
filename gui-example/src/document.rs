@@ -165,7 +165,7 @@ impl Document {
     /// edges (spaced evenly along the edge when several lines share it),
     /// resolved at render time — moving a rectangle later moves its
     /// lines. Several lines between the same pair are allowed; each
-    /// gets its own slot on the shared edges (see `line_endpoints`).
+    /// gets its own slot on the shared edges (see `LineEndpointLayout`).
     /// Returns `false`, leaving the document unchanged, only when
     /// `from == to` (a self-loop is meaningless).
     pub(crate) fn add_line(&mut self, from: u32, to: u32) -> bool {

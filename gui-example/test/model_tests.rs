@@ -40,7 +40,9 @@ fn single_line_endpoints(a: Rectangle, b: Rectangle) -> (egui::Pos2, egui::Pos2)
         to: b.id,
     };
     let lines = [line];
-    line_endpoints(&squares, &lines, &line).expect("both rectangles exist")
+    LineEndpointLayout::new(&squares, &lines)
+        .endpoints_of(&line)
+        .expect("both rectangles exist")
 }
 
 #[test]
@@ -118,13 +120,14 @@ fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
         to: c.id,
     };
     let lines = [ab, ac];
+    let endpoints = LineEndpointLayout::new(&squares, &lines);
     // b and c are each alone on their left edge — still the midpoint:
     assert_eq!(
-        line_endpoints(&squares, &lines, &ab),
+        endpoints.endpoints_of(&ab),
         Some((egui::pos2(70.0, 55.0), egui::pos2(90.0, 50.0)))
     );
     assert_eq!(
-        line_endpoints(&squares, &lines, &ac),
+        endpoints.endpoints_of(&ac),
         Some((egui::pos2(70.0, 65.0), egui::pos2(90.0, 70.0)))
     );
     // three lines on the same edge (length 20) → slots at 1/4, 2/4
@@ -150,16 +153,17 @@ fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
         to: d.id,
     };
     let lines = [ab, ac, ad];
+    let endpoints = LineEndpointLayout::new(&squares, &lines);
     assert_eq!(
-        line_endpoints(&squares, &lines, &ab),
+        endpoints.endpoints_of(&ab),
         Some((egui::pos2(70.0, 55.0), egui::pos2(90.0, 55.0)))
     );
     assert_eq!(
-        line_endpoints(&squares, &lines, &ac),
+        endpoints.endpoints_of(&ac),
         Some((egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)))
     );
     assert_eq!(
-        line_endpoints(&squares, &lines, &ad),
+        endpoints.endpoints_of(&ad),
         Some((egui::pos2(70.0, 65.0), egui::pos2(90.0, 65.0)))
     );
     // lines on different edges of a do not share spacing — a line
@@ -180,12 +184,13 @@ fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
         to: c.id,
     };
     let lines = [ab, ac];
+    let endpoints = LineEndpointLayout::new(&squares, &lines);
     assert_eq!(
-        line_endpoints(&squares, &lines, &ab),
+        endpoints.endpoints_of(&ab),
         Some((egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)))
     );
     assert_eq!(
-        line_endpoints(&squares, &lines, &ac),
+        endpoints.endpoints_of(&ac),
         Some((egui::pos2(60.0, 50.0), egui::pos2(60.0, 30.0)))
     );
 }

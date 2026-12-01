@@ -12,7 +12,7 @@
 //!   routed to the `FileIo` class's `save` / `load`;
 //! - the active tool (`Buttons::tool`) is passed to the image view's
 //!   per-frame interaction methods;
-//! - the phantom-hold flag (`Window::grab_release_lost_mut`) is threaded
+//! - the phantom-hold state (`Window::grab_release_mut`) is threaded
 //!   into `ImageView::show_svg` → `update_add`.
 
 use eframe::egui;
@@ -146,7 +146,7 @@ impl eframe::App for App {
                     ui,
                     img_rect,
                     self.buttons.tool(),
-                    self.window.grab_release_lost_mut(),
+                    self.window.grab_release_mut(),
                 );
 
                 // Two button rows (see `button_rows`): row 1 (y 10–38)

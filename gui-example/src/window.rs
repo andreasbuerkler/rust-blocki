@@ -9,7 +9,7 @@ use eframe::egui;
 
 use crate::buttons::{Tooltips, round_button};
 use crate::icons::{close_icon, fullscreen_icon, minimize_icon};
-use crate::image_view::PointerFrame;
+use crate::input::{GrabRelease, PointerFrame};
 
 /// Minimum window size, enforced by the window manager during the native
 /// edge-resize (`with_min_inner_size` in `main`): both button rows still
@@ -38,33 +38,34 @@ pub(crate) const RESIZE_CORNER_PX: f32 = 16.0_f32;
 /// The window management: whole-window move and edge/corner resize
 /// (claim-free, raw-pointer triggers), the resize-band hover cursor, the
 /// Close / Minimize / Fullscreen control buttons, and the phantom-hold
-/// flag set when a native move/resize we started loses its terminating
-/// release (the Add tool's placement-ghost gate `primary_really_held` in
-/// `image_view.rs` reads and clears it).
+/// state set when a native move/resize we started loses its terminating
+/// release (the Add tool's placement-ghost gate `GrabRelease::ghost_gate`
+/// in the `input` module reads and clears it).
 pub struct Window {
     /// Set while the terminating release of a native window move/resize
     /// we started is lost (the WM eats it during the pointer grab, so
     /// egui's `primary_down()` stays stuck `true` until the user's next
     /// real click): that "hold" is a *phantom* and must not hide the
     /// Add tool's placement ghost. Set by `Window::move_or_resize`;
-    /// cleared by the `primary_really_held` gate (in `image_view.rs`)
-    /// once the down state recovers or a fresh press lands over the
-    /// image — a press that cannot have initiated the native op.
-    grab_release_lost: bool,
+    /// cleared by the `ghost_gate` gate (the `primary_really_held`
+    /// state machine in the `input` module) once the down state recovers
+    /// or a fresh press lands over the image — a press that cannot have
+    /// initiated the native op.
+    grab_release: GrabRelease,
 }
 
 impl Window {
     pub fn new() -> Self {
         Self {
-            grab_release_lost: false,
+            grab_release: GrabRelease::default(),
         }
     }
 
-    /// The phantom-hold flag (see `grab_release_lost`): the Add tool's
+    /// The phantom-hold state (see `grab_release`): the Add tool's
     /// placement-ghost gate in `ImageView::update_add` reads it and
     /// clears it when the phantom ends.
-    pub fn grab_release_lost_mut(&mut self) -> &mut bool {
-        &mut self.grab_release_lost
+    pub fn grab_release_mut(&mut self) -> &mut GrabRelease {
+        &mut self.grab_release
     }
 
     /// Whole-window move + edge/corner resize, driven from the
@@ -84,12 +85,12 @@ impl Window {
     /// held — the same semantics `drag_started()` had. Hit test:
     /// `window_action_at` (unit-tested).
     ///
-    /// Starting one of these native operations also sets
-    /// `grab_release_lost`: the WM eats the terminating button release
-    /// during the pointer grab, so egui's `primary_down()` stays stuck
-    /// `true` until the next real click — and that phantom hold must
-    /// not hide the Add tool's placement ghost (the gate is
-    /// `primary_really_held` in `update_add`).
+    /// Starting one of these native operations also marks `grab_release`
+    /// lost: the WM eats the terminating button release during the
+    /// pointer grab, so egui's `primary_down()` stays stuck `true` until
+    /// the next real click — and that phantom hold must not hide the Add
+    /// tool's placement ghost (the gate is `GrabRelease::ghost_gate` in
+    /// `update_add`).
     pub fn move_or_resize(
         &mut self,
         ctx: &egui::Context,
@@ -106,7 +107,7 @@ impl Window {
             // The native operation that is about to start will lose its
             // terminating release to the WM (see above) — flag the hold
             // as a phantom so the Add tool's ghost is not left dead.
-            self.grab_release_lost = true;
+            self.grab_release.mark_lost();
             match action {
                 WindowAction::StartDrag => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);

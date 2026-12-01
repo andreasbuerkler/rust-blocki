@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::file_io::svg_metadata;
-use crate::model::{Edges, Line, Rectangle, RectangleHint, line_endpoints};
+use crate::model::{Edges, Line, LineEndpointLayout, Rectangle, RectangleHint};
 
 // The render style of every square: the `<rect>` attributes both the
 // on-screen build (`build_screen_svg`) and the saved-file metadata
@@ -309,12 +309,16 @@ pub(crate) fn build_svg(
     // The placed lines (part of the image — both build flavors): one
     // <line> per line, from its first endpoint square's facing edge to
     // the second's (the pair of edges facing each other; several lines
-    // sharing an edge are spaced evenly along it — `line_endpoints`),
+    // sharing an edge are spaced evenly along it —
+    // `LineEndpointLayout`),
     // drawn before (below) the squares — a line never covers its
     // endpoints. A line whose endpoint square is missing (e.g. removed
     // out-of-band) is skipped.
+    // One layout for the whole pass (each endpoint query below is then
+    // O(log S + log L) instead of re-scanning all lines per endpoint):
+    let endpoints = LineEndpointLayout::new(squares, lines);
     for line in lines {
-        let Some((from_p, to_p)) = line_endpoints(squares, lines, line) else {
+        let Some((from_p, to_p)) = endpoints.endpoints_of(line) else {
             continue;
         };
         // The Delete tool's hovered line (the `line_hint` screen aid —
@@ -399,7 +403,7 @@ pub(crate) fn build_svg(
     }
     // Line-tool preview (a screen aid — never saved): the dashed
     // facing-edge segment between the pending square and the
-    // square under the pointer (the same `line_endpoints` rule as the
+    // square under the pointer (the same `LineEndpointLayout` rule as the
     // placed lines), drawn after everything (on top) — the
     // same 50%-opacity dashed idiom as the Add tool's ghost. The
     // candidate line counts itself in the edge spacing — it shows the
@@ -415,7 +419,10 @@ pub(crate) fn build_svg(
             from: from_id,
             to: to_id,
         });
-        if let Some((from_p, to_p)) = line_endpoints(squares, &lines, lines.last().unwrap()) {
+        let candidate = lines.last().expect("the candidate line was just pushed");
+        if let Some((from_p, to_p)) =
+            LineEndpointLayout::new(squares, &lines).endpoints_of(candidate)
+        {
             svg.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
             from_p.x,
