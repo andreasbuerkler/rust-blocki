@@ -1,9 +1,9 @@
 //! The button domain: the `Buttons` class — the two-row Save / Load /
-//! Add / Line / Select / Delete / Minimize / Fullscreen / Close buttons
-//! (row 1, top right: Minimize / Fullscreen / Close; row 2: the other
-//! six),
-//! the active tool (selected by the Add / Line / Select / Delete tool
-//! buttons),
+//! Add / Line / Color / Select / Delete / Minimize / Fullscreen / Close
+//! buttons (row 1, top right: Minimize / Fullscreen / Close; row 2:
+//! the other seven),
+//! the active tool (selected by the Add / Line / Color / Select /
+//! Delete tool buttons),
 //! the row-1 center file-name label (`file_name_label` — the loaded or
 //! last-saved file's name, "not saved" in a fresh session),
 //! the button tooltips (`Tooltips` — collected over the buttons, drawn
@@ -15,17 +15,21 @@
 //! Every button is a shape-drawn icon (`round_button` + one of the icon
 //! fns in `icons.rs`) — never a text label: Save a down arrow into a
 //! tray, Load an up arrow out of a tray, Add a rectangle outline, Select
-//! a cursor arrow, Delete a trash can, Line two dots joined by a segment
-//! (row 1: Minimize a short horizontal line, Fullscreen a screen outline,
-//! Close an ×).
+//! a cursor arrow, Delete a trash can, Line two dots joined by a segment,
+//! Color a filled swatch in the currently selected color (row 1:
+//! Minimize a short horizontal line, Fullscreen a screen outline, Close
+//! an ×).
 
 use std::borrow::Cow;
 
 use eframe::egui;
 
-use crate::icons::{add_icon, delete_icon, line_icon, load_icon, save_icon, select_icon};
+use crate::icons::{
+    add_icon, color_icon, delete_icon, line_icon, load_icon, save_icon, select_icon,
+};
+use crate::input::PointerFrame;
 use crate::layout::{MARGIN, ROW_1_BOTTOM, ROW_2_BOTTOM, ROW_2_TOP, ROW_HEIGHT, ROW_TOP};
-use crate::model::Tool;
+use crate::model::{COLOR_CHOICES, DEFAULT_COLOR, Tool};
 
 /// Corner radius for the pill buttons ([`round_button`]): a value large
 /// enough that both short ends become full semicircles at any button size.
@@ -36,24 +40,33 @@ pub(crate) const PILL_RADIUS: f32 = 99.0_f32;
 pub(crate) const ROW_1_BUTTONS: usize = 3;
 
 /// Number of buttons in row 2 (the icon buttons): Save / Load / Add /
-/// Line / Select / Delete.
-pub(crate) const ROW_2_BUTTONS: usize = 6;
+/// Line / Color / Select / Delete.
+pub(crate) const ROW_2_BUTTONS: usize = 7;
+
+/// The Color button's 8-swatch dropdown geometry (`color_menu`): 22 px
+/// swatches, 6 px gaps, 6 per row (the 8 `COLOR_CHOICES` in 2 rows),
+/// 8 px padding around the swatches.
+pub(crate) const SWATCH_SIZE: f32 = 22.0_f32;
+pub(crate) const SWATCH_GAP: f32 = 6.0_f32;
+pub(crate) const SWATCHES_PER_ROW: usize = 6;
+pub(crate) const MENU_PAD: f32 = 8.0_f32;
 
 /// The two-row button layout for a window of a given width:
 ///
 /// - **row 1** (y 10–38) — the window controls in the top-right corner:
 ///   Minimize / Fullscreen / Close (28 px each, fixed 7 px gaps, Close
 ///   flush with the right margin);
-/// - **row 2** (y 48–76) — Save / Load / Add / Line / Select / Delete
-///   (all 28×28 icon buttons), left-aligned from the left margin with
-///   equal gaps — the gap is computed from the width and shrinks to
-///   58.4 px at the minimum window width (`WIN_MIN_WIDTH`; the `MIN_GAP`
-///   3 px clamp is a safety net below that).
+/// - **row 2** (y 48–76) — Save / Load / Add / Line / Color / Select /
+///   Delete (all 28×28 icon buttons), left-aligned from the left margin
+///   with equal gaps — the gap is computed from the width and shrinks
+///   to 44 px at the minimum window width (`WIN_MIN_WIDTH`; the
+///   `MIN_GAP` 3 px clamp is a safety net below that).
 ///
 /// At the default 508 px width this is Minimize 400–428, Fullscreen
 /// 435–463, Close 470–498 (row 1, 7 px gaps) and Save 10–38,
-/// Load 102–130, Add 194–222, Line 286–314, Select 378–406,
-/// Delete 470–498 (row 2, 64 px gaps).
+/// Load 86.67–114.67, Add 163.33–191.33, Line 240–268,
+/// Color 316.67–344.67, Select 393.33–421.33, Delete 470–498 (row 2,
+/// 48.67 px gaps).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ButtonRects {
     /// The "Save" button (row 2, leftmost).
@@ -62,12 +75,14 @@ pub(crate) struct ButtonRects {
     pub(crate) load: egui::Rect,
     /// The "Add" tool button (right of Load).
     pub(crate) add: egui::Rect,
-    /// The "Select" tool button (right of Line).
+    /// The "Line" tool button (right of Add).
+    pub(crate) line: egui::Rect,
+    /// The "Color" tool button (right of Line).
+    pub(crate) color: egui::Rect,
+    /// The "Select" tool button (right of Color).
     pub(crate) select: egui::Rect,
     /// The "Delete" tool button (right of Select).
     pub(crate) delete: egui::Rect,
-    /// The "Line" tool button (right of Add).
-    pub(crate) line: egui::Rect,
     /// The Minimize button (row 1, top right, left of Fullscreen).
     pub(crate) minimize: egui::Rect,
     /// The Fullscreen button (row 1, between Minimize and Close).
@@ -77,7 +92,7 @@ pub(crate) struct ButtonRects {
 }
 
 impl ButtonRects {
-    /// All nine rects in row order (Save … Close), for the claim-free hit
+    /// All ten rects in row order (Save … Close), for the claim-free hit
     /// tests that take `&[egui::Rect]` (`window_action_at`,
     /// `update_band_cursor`, `update_tool_cursor`).
     pub(crate) fn all(&self) -> [egui::Rect; ROW_1_BUTTONS + ROW_2_BUTTONS] {
@@ -86,6 +101,7 @@ impl ButtonRects {
             self.load,
             self.add,
             self.line,
+            self.color,
             self.select,
             self.delete,
             self.minimize,
@@ -97,7 +113,8 @@ impl ButtonRects {
 
 /// Compute the [`ButtonRects`] for a window of the given width (see
 /// [`ButtonRects`] for the row layout): row 1 (the window controls) with
-/// fixed gaps, row 2 (the six icon buttons) with the width-adaptive gap.
+/// fixed gaps, row 2 (the seven icon buttons) with the width-adaptive
+/// gap.
 pub(crate) fn button_rows(width: f32) -> ButtonRects {
     const ICON: f32 = 28.0_f32;
     const GAP_1: f32 = 7.0_f32;
@@ -128,19 +145,22 @@ pub(crate) fn button_rows(width: f32) -> ButtonRects {
         load: row2(row2_x(1)),
         add: row2(row2_x(2)),
         line: row2(row2_x(3)),
-        select: row2(row2_x(4)),
-        delete: row2(row2_x(5)),
+        color: row2(row2_x(4)),
+        select: row2(row2_x(5)),
+        delete: row2(row2_x(6)),
         minimize: row1(row1_x(ROW_1_BUTTONS - 1)),
         fullscreen: row1(row1_x(ROW_1_BUTTONS - 2)),
         close: row1(row1_x(0)),
     }
 }
 
-/// Draw a round button (the style shared by Save / Load / Add / Select /
-/// Delete / Line / Minimize / Fullscreen / Close) and return its response.
+/// Draw a round button (the style shared by Save / Load / Add / Line /
+/// Color / Select / Delete / Minimize / Fullscreen / Close) and return
+/// its response.
 ///
-/// `active` renders the "selected" state (used by the Add / Select /
-/// Delete tool buttons so the active tool stays visibly selected): a solid
+/// `active` renders the "selected" state (used by the Add / Line / Color
+/// / Select / Delete tool buttons so the active tool stays visibly
+/// selected): a solid
 /// accent
 /// background (slightly brighter on hover) with a white icon — distinct
 /// from the plain hover highlight (gray → light blue) the other buttons
@@ -400,17 +420,19 @@ pub enum IoAction {
     Load,
 }
 
-/// The row-2 buttons: the six icon buttons (Save / Load / Add / Select /
-/// Delete / Line), and the active tool selected by the Add / Select /
-/// Delete / Line buttons. The Minimize, Fullscreen and Close buttons
-/// are window-level controls and live in the `Window` class.
+/// The row-2 buttons: the seven icon buttons (Save / Load / Add / Line /
+/// Color / Select / Delete), and the active tool selected by the
+/// Add / Line / Color / Select / Delete buttons. The Minimize,
+/// Fullscreen and Close buttons are window-level controls and live in
+/// the `Window` class.
 ///
 /// Save/Load clicks are reported back to the app shell as an `IoAction`
 /// (which then calls `FileIo::save` / `load`) instead of performing the
 /// file I/O here — the buttons do not know the file I/O class's API.
 pub struct Buttons {
-    /// The active left-mouse tool over the image (selected with the Add /
-    /// Select / Delete / Line buttons in row 2): `Select` (the
+    /// The active left-mouse tool over the image (selected with the
+    /// Add / Line / Color / Select / Delete buttons in row 2): `Select`
+    /// (the
     /// default) makes a left press on a square move it (center) or resize
     /// it (outline band) — grab-and-hold, see
     /// `ImageView::update_square_drag`; `Add` makes a left click on the
@@ -421,15 +443,31 @@ pub struct Buttons {
     /// highlighted on hover: the square's edge hover, or a darker,
     /// thicker stroke on the line)
     /// (`ImageView::update_delete`); `Line` makes a left click on a
-    /// rectangle connect it with the pending rectangle (center to
-    /// center) (`ImageView::update_line`). The active button renders a distinct
-    /// "selected" state (the `active` flag of `round_button`).
+    /// rectangle connect it with the pending rectangle (their facing
+    /// edges) (`ImageView::update_line`); `Color` makes a left click on
+    /// a rectangle recolor it to the currently selected color (one of
+    /// `COLOR_CHOICES`, picked on the Color button's dropdown — see
+    /// `color_menu` and `ImageView::update_color`). The active button
+    /// renders a distinct "selected" state (the `active` flag of
+    /// `round_button`).
     tool: Tool,
+    /// The color the **Color** tool applies: the swatch selected on the
+    /// Color button's dropdown (one of [`COLOR_CHOICES`]), default
+    /// [`DEFAULT_COLOR`] (Platinum).
+    color: egui::Color32,
+    /// The Color button's 12-color dropdown is open (toggled by the
+    /// Color button, closed by a swatch pick, by re-clicking the Color
+    /// button, or by a press outside it — see `color_menu`).
+    color_menu_open: bool,
 }
 
 impl Buttons {
     pub fn new() -> Self {
-        Self { tool: Tool::Select }
+        Self {
+            tool: Tool::Select,
+            color: DEFAULT_COLOR,
+            color_menu_open: false,
+        }
     }
 
     /// The active tool (the app shell passes it to the `ImageView`
@@ -438,28 +476,55 @@ impl Buttons {
         self.tool
     }
 
-    /// The Add / Line / Select / Delete tool buttons (row 2, between
-    /// Load and the row end): each selects its tool — the active one
-    /// renders in the "selected" state (the `active` flag of
-    /// `round_button`).
-    pub fn tool_buttons(
-        &mut self,
-        ui: &mut egui::Ui,
-        add_rect: egui::Rect,
-        line_rect: egui::Rect,
-        select_rect: egui::Rect,
-        delete_rect: egui::Rect,
-        tips: &mut Tooltips,
-    ) {
+    /// The color the **Color** tool applies (the app shell passes it to
+    /// `update_color` each frame).
+    pub fn color(&self) -> egui::Color32 {
+        self.color
+    }
+
+    /// The Color button's 12-color dropdown is open (the app shell
+    /// threads the menu rect into `update_color` while it is).
+    pub fn color_menu_open(&self) -> bool {
+        self.color_menu_open
+    }
+
+    /// The Add / Line / Color / Select / Delete tool buttons (row 2,
+    /// between Load and the row end): each selects its tool — the
+    /// active one renders in the "selected" state (the `active` flag of
+    /// `round_button`). The Color button also toggles the 12-color
+    /// dropdown (`color_menu`). `rows` is the two-row layout
+    /// ([`ButtonRects`]) — this method uses the five tool rects (the
+    /// other buttons take theirs in their own methods).
+    pub fn tool_buttons(&mut self, ui: &mut egui::Ui, rows: ButtonRects, tips: &mut Tooltips) {
         // "Add" tool button (row 2, between Load and Line): selects
         // the Add tool — while it is the active tool (rendered in the
         // "selected" state), a left click on the image places a new
         // square at the cursor position (see `ImageView::update_add`).
-        let add = round_button(ui, "add_button", add_rect, self.tool == Tool::Add, add_icon);
+        // The rectangle icon is drawn in the selected color while the
+        // Add tool is active (the button previews the color the new
+        // squares get) and in the button foreground otherwise.
+        let add_color = self.color;
+        let add = round_button(
+            ui,
+            "add_button",
+            rows.add,
+            self.tool == Tool::Add,
+            |p, c, fg| {
+                add_icon(
+                    p,
+                    c,
+                    if self.tool == Tool::Add {
+                        add_color
+                    } else {
+                        fg
+                    },
+                )
+            },
+        );
         if add.clicked() {
             self.tool = Tool::Add;
         }
-        tips.add(add_rect, "Add a rectangle");
+        tips.add(rows.add, "Add a rectangle");
 
         // "Line" tool button (row 2, right of Add, left of Select):
         // selects the Line tool — while it is the active tool, a left
@@ -474,14 +539,36 @@ impl Buttons {
         let line = round_button(
             ui,
             "line_button",
-            line_rect,
+            rows.line,
             self.tool == Tool::Line,
             line_icon,
         );
         if line.clicked() {
             self.tool = Tool::Line;
         }
-        tips.add(line_rect, "Connect two rectangles");
+        tips.add(rows.line, "Connect two rectangles");
+
+        // "Color" tool button (row 2, between Line and Select): selects
+        // the Color tool and toggles the 12-color dropdown (see
+        // `color_menu`) — the paintbrush icon is drawn in the selected
+        // color while the Color tool is active (the button previews
+        // what a click will paint) and in the button foreground
+        // otherwise; while it is the active tool, a left click on a
+        // rectangle recolors it to that color (see
+        // `ImageView::update_color`).
+        let brush = self.color;
+        let color_button = round_button(
+            ui,
+            "color_button",
+            rows.color,
+            self.tool == Tool::Color,
+            |p, c, fg| color_icon(p, c, if self.tool == Tool::Color { brush } else { fg }),
+        );
+        if color_button.clicked() {
+            self.tool = Tool::Color;
+            self.color_menu_open = !self.color_menu_open;
+        }
+        tips.add(rows.color, "Recolor a rectangle");
 
         // "Select" tool button (row 2, between Line and Delete): selects
         // the Select tool — the default; while it is the active tool,
@@ -490,14 +577,14 @@ impl Buttons {
         let select = round_button(
             ui,
             "select_button",
-            select_rect,
+            rows.select,
             self.tool == Tool::Select,
             select_icon,
         );
         if select.clicked() {
             self.tool = Tool::Select;
         }
-        tips.add(select_rect, "Move or resize a rectangle");
+        tips.add(rows.select, "Move or resize a rectangle");
 
         // "Delete" tool button (row 2, right of Select, at the row end):
         // selects the Delete tool — while it is the active tool, the
@@ -507,14 +594,106 @@ impl Buttons {
         let delete = round_button(
             ui,
             "delete_button",
-            delete_rect,
+            rows.delete,
             self.tool == Tool::Delete,
             delete_icon,
         );
         if delete.clicked() {
             self.tool = Tool::Delete;
         }
-        tips.add(delete_rect, "Remove a rectangle or a line");
+        tips.add(rows.delete, "Remove a rectangle or a line");
+    }
+
+    /// The Color button's 12-swatch dropdown, drawn below the Color
+    /// button (see `color_menu_rect`): each swatch is a `ui.interact`
+    /// claim over a fixed rect — the `round_button` idiom, registered
+    /// after the canvas claim, so a swatch over the image wins the click
+    /// — filled with its color; the currently selected swatch gets a
+    /// white ring, a hovered one a light overlay (both geometric, the
+    /// phantom-hold-proof idiom). A click on a swatch selects its color
+    /// and closes the menu; a press outside the menu and the Color
+    /// button closes it (a geometric check on the raw pointer frame —
+    /// no claim needed, the same idiom as the `Tooltips` gating).
+    pub fn color_menu(&mut self, ui: &mut egui::Ui, color_rect: egui::Rect) {
+        if !self.color_menu_open {
+            return;
+        }
+        let menu = self.color_menu_rect(color_rect, ui.max_rect().width());
+        // A press outside the menu (and the Color button, which toggles
+        // it in `tool_buttons`) closes it — a geometric check on the raw
+        // pointer frame (no claim needed — the same idiom as the tooltip
+        // gating in `Tooltips`).
+        let frame = PointerFrame::snapshot(ui);
+        if frame.primary_pressed
+            && let Some(pos) = frame.pos
+            && !menu.contains(pos)
+            && !color_rect.contains(pos)
+        {
+            self.color_menu_open = false;
+            return;
+        }
+        for (i, choice) in COLOR_CHOICES.iter().copied().enumerate() {
+            let row = i / SWATCHES_PER_ROW;
+            let col = i % SWATCHES_PER_ROW;
+            let ox = menu.min.x + MENU_PAD + col as f32 * (SWATCH_SIZE + SWATCH_GAP);
+            let oy = menu.min.y + MENU_PAD + row as f32 * (SWATCH_SIZE + SWATCH_GAP);
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(ox, oy),
+                egui::pos2(ox + SWATCH_SIZE, oy + SWATCH_SIZE),
+            );
+            let response = ui.interact(
+                rect,
+                egui::Id::new(format!("color_swatch_{i}")),
+                egui::Sense::click(),
+            );
+            ui.painter()
+                .rect_filled(rect, egui::Rounding::same(4.0_f32), choice);
+            if response.contains_pointer() {
+                ui.painter().rect_filled(
+                    rect,
+                    egui::Rounding::same(4.0_f32),
+                    egui::Color32::from_rgba_premultiplied(255, 255, 255, 60),
+                );
+            }
+            if choice == self.color {
+                ui.painter().rect_stroke(
+                    rect,
+                    egui::Rounding::same(4.0_f32),
+                    egui::Stroke::new(2.0_f32, egui::Color32::WHITE),
+                );
+            }
+            if response.clicked() {
+                self.color = choice;
+                self.color_menu_open = false;
+            }
+        }
+    }
+
+    /// The Color button's 8-swatch dropdown rect: the
+    /// `COLOR_CHOICES` in `SWATCHES_PER_ROW`-per-row rows (6 + 2
+    /// today) with `SWATCH_GAP` gaps and
+    /// `MENU_PAD` padding, 6 px below the Color button, centered on it,
+    /// clamped `MENU_PAD` inside the panel width — pure geometry, so
+    /// unit-testable: the app shell threads it into `update_color`,
+    /// which must treat a pointer over the open menu as *not* over the
+    /// image (the swatch claims are registered after the canvas claim,
+    /// but `update_color` is claim-free).
+    pub fn color_menu_rect(&self, color_rect: egui::Rect, width: f32) -> egui::Rect {
+        const MENU_OFFSET: f32 = 6.0_f32;
+        // The swatch rows the `COLOR_CHOICES` fill (6 + 2 today) — the
+        // height follows the count, so a palette change cannot leave a
+        // stranded last row clipped:
+        let rows = COLOR_CHOICES.len().div_ceil(SWATCHES_PER_ROW);
+        let w = 2.0_f32 * MENU_PAD
+            + SWATCHES_PER_ROW as f32 * SWATCH_SIZE
+            + (SWATCHES_PER_ROW - 1) as f32 * SWATCH_GAP;
+        let h = 2.0_f32 * MENU_PAD + rows as f32 * SWATCH_SIZE + (rows - 1) as f32 * SWATCH_GAP;
+        let left = (color_rect.center().x - w / 2.0_f32)
+            .clamp(MENU_PAD, (width - w - MENU_PAD).max(MENU_PAD));
+        egui::Rect::from_min_max(
+            egui::pos2(left, color_rect.max.y + MENU_OFFSET),
+            egui::pos2(left + w, color_rect.max.y + MENU_OFFSET + h),
+        )
     }
 
     /// The "Save" and "Load" buttons (row 2, left of the tool

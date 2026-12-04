@@ -11,15 +11,16 @@
 
 use eframe::egui;
 
-use crate::model::{IMG_SIZE, Line, PALETTE, Rectangle, SQ_SIDE_MAX, SQ_SIDE_MIN};
+use crate::model::{IMG_SIZE, Line, Rectangle, SQ_SIDE_MAX, SQ_SIDE_MIN};
 
 /// The **Add** roll machinery: the ids of the next square and line to
 /// add, the pre-rolled side the next **Add** click will place, and the
 /// xorshift64* RNG state behind the random sides.
 ///
-/// The pre-rolled side and the next palette color are shared with the
-/// Add tool's placement preview (`ImageView::update_add`), so the
-/// preview shows exactly what the click will place.
+/// The pre-rolled side is shared with the Add tool's placement preview
+/// (`ImageView::update_add`), so the preview shows the exact size the
+/// click will place (the color is the **Color** tool's selected color,
+/// passed in by the caller).
 ///
 /// The fields are `pub(crate)` because `ImageView` reads the roll
 /// (`update_add`'s preview) and resets the ids on load
@@ -33,13 +34,12 @@ pub(crate) struct AddState {
     /// from the `SQ_SIDE_MIN`–`SQ_SIDE_MAX` range (see
     /// `roll_square_side`) so the placement preview shows the exact
     /// size the click will place; `Document::add_square_at` consumes
-    /// it and rolls a fresh one (the same idiom as
-    /// `next_square_color`).
+    /// it and rolls a fresh one.
     pub(crate) next_square_side: f32,
     /// xorshift64* RNG state (no extra dependency): the random side of
     /// the squares added (pre-rolled into `next_square_side`; the
-    /// position is the cursor position and the color is the next of a
-    /// fixed palette cycle — see `Document::add_square_at`).
+    /// position is the cursor position and the color is the **Color**
+    /// tool's selected color — see `Document::add_square_at`).
     pub(crate) rng: u64,
 }
 
@@ -69,20 +69,11 @@ impl AddState {
         (n as f32) / (u32::MAX as f32)
     }
 
-    /// The color of the next square to be added: the fixed `PALETTE`
-    /// cycled by id — shared by `Document::add_square_at` and the Add
-    /// tool's placement preview (`ImageView::update_add`), so the
-    /// preview shows the exact color the click will place.
-    pub(crate) fn next_square_color(&self) -> egui::Color32 {
-        PALETTE[(self.next_id as usize) % PALETTE.len()]
-    }
-
     /// A fresh random side (`SQ_SIDE_MIN`–`SQ_SIDE_MAX`, SVG units)
     /// from the RNG. `AddState::new` rolls the first one and
     /// `Document::add_square_at` rolls the next after placing: the
     /// pre-rolled side is exactly what the placement preview shows, so
-    /// the preview and the placed square match in size (the same idiom
-    /// as `next_square_color`).
+    /// the preview and the placed square match in size.
     pub(crate) fn roll_square_side(&mut self) -> f32 {
         SQ_SIDE_MIN + (SQ_SIDE_MAX - SQ_SIDE_MIN) * self.next_float()
     }
@@ -138,14 +129,14 @@ impl Document {
     /// Add a new square centered at `center` (SVG units) with the
     /// pre-rolled side `add.next_square_side` — the exact size the Add
     /// tool's placement preview showed (the preview and the placed
-    /// square match) — and the next `PALETTE` color (see
-    /// `AddState::next_square_color`); a fresh side is rolled for the
-    /// next placement (see `AddState::roll_square_side`). The caller
-    /// marks the SVG content dirty (`ImageView` owns the render
-    /// bookkeeping) so the texture is re-rasterized on the next frame
-    /// (the square appears as a new `<rect>` inside the image — no egui
-    /// widget is involved).
-    pub(crate) fn add_square_at(&mut self, center: egui::Pos2) {
+    /// square match) — in the given `color` (the **Color** tool's
+    /// selected color, threaded in by the app shell each frame); a
+    /// fresh side is rolled for the next placement (see
+    /// `AddState::roll_square_side`). The caller marks the SVG content
+    /// dirty (`ImageView` owns the render bookkeeping) so the texture is
+    /// re-rasterized on the next frame (the square appears as a new
+    /// `<rect>` inside the image — no egui widget is involved).
+    pub(crate) fn add_square_at(&mut self, center: egui::Pos2, color: egui::Color32) {
         let side = self.add.next_square_side;
         self.add.next_square_side = self.add.roll_square_side();
         self.squares.push(Rectangle {
@@ -155,7 +146,7 @@ impl Document {
             // height); an edge/corner drag (Select tool) can stretch
             // them into a rectangle.
             size: egui::vec2(side, side),
-            color: self.add.next_square_color(),
+            color,
         });
         self.add.next_id += 1;
     }
@@ -178,6 +169,18 @@ impl Document {
             to,
         });
         self.add.next_line_id += 1;
+        true
+    }
+
+    /// Recolor the rectangle with id `id` to `color` (the **Color**
+    /// tool's click, see `ImageView::update_color`): `true` when a
+    /// rectangle with that id existed, `false` (leaving the document
+    /// unchanged) otherwise.
+    pub(crate) fn set_square_color(&mut self, id: u32, color: egui::Color32) -> bool {
+        let Some(sq) = self.squares.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        sq.color = color;
         true
     }
 

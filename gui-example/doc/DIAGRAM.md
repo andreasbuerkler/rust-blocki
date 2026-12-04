@@ -6,12 +6,22 @@ classDiagram
         +apply_drag_frame(frame: &PointerFrame, img_rect: Rect) void
         +start_grab(frame: &PointerFrame, img_rect: Rect) void
         +update_square_hint(frame: &PointerFrame, img_rect: Rect) void
-        +update_add(ui: Ui, img_rect: Rect, tool: Tool, grab: &mut GrabRelease) void
+        +update_add(ui: Ui, img_rect: Rect, tool: Tool, grab: &mut GrabRelease, color: Color32) void
         +clear_line_hint() void
         +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
         +update_line(ui: Ui, img_rect: Rect, tool: Tool) void
+        +update_color(ui: Ui, img_rect: Rect, tool: Tool, color_tool: image_view_ColorTool) void
         +hit_line(pos: Pos2, img_rect: Rect) Option~u32~
         +update_tool_cursor(ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect], bands_active: bool, tool: Tool) void
+    }
+    class image_view_ColorTool {
+        +color: Color32
+        +menu: Option~egui::Rect~
+    }
+    class image_view_ToolFrame~'a~ {
+        +tool: Tool
+        +grab: &'a mut GrabRelease
+        +color_tool: image_view_ColorTool
     }
     class image_view_RenderState {
         -rendered: Rect
@@ -35,10 +45,10 @@ classDiagram
         -render: image_view_RenderState
         -interaction: image_view_InteractionState
         +from_seed(seed: u64) Self
-        +show_svg(ui: Ui, img: Rect, tool: Tool, grab: &mut GrabRelease) void
+        +show_svg(ui: Ui, img: Rect, tool_frame: image_view_ToolFrame~'_~) void
         +fit_view(img: Rect) f32
         +reraster_if_needed(ui: Ui, raster: Vec2) void
-        +show_texture(ui: Ui, texture: TextureHandle, img: Rect, aspect: f32, tool: Tool, grab: &mut GrabRelease) void
+        +show_texture(ui: Ui, texture: TextureHandle, img: Rect, aspect: f32, tool_frame: image_view_ToolFrame~'_~) void
         +update_zoom(ui: Ui, canvas: Response, img_rect: Rect, aspect: f32) void
         +reset_view_on_double_click(canvas: Response, aspect: f32, tool: Tool) void
         +update_pan(ui: Ui, img_rect: Rect) void
@@ -121,9 +131,10 @@ classDiagram
         -save: Rect
         -load: Rect
         -add: Rect
+        -line: Rect
+        -color: Rect
         -select: Rect
         -delete: Rect
-        -line: Rect
         -minimize: Rect
         -fullscreen: Rect
         -close: Rect
@@ -138,9 +149,15 @@ classDiagram
     }
     class Buttons {
         -tool: Tool
+        -color: Color32
+        -color_menu_open: bool
         +new() Self
         +tool() Tool
-        +tool_buttons(ui: Ui, add_rect: Rect, line_rect: Rect, select_rect: Rect, delete_rect: Rect, tips: &mut Tooltips) void
+        +color() Color32
+        +color_menu_open() bool
+        +tool_buttons(ui: Ui, rows: ButtonRects, tips: &mut Tooltips) void
+        +color_menu(ui: Ui, color_rect: Rect) void
+        +color_menu_rect(color_rect: Rect, width: f32) Rect
         +save_load_buttons(ui: Ui, save: Rect, Option~&str~, load: Rect, Option~&str~, tips: &mut Tooltips) Option~IoAction~
     }
     class FileIo {
@@ -217,7 +234,6 @@ classDiagram
         -rng: u64
         +new(seed: u64) Self
         +next_float() f32
-        +next_square_color() Color32
         +roll_square_side() f32
     }
     class Document {
@@ -226,11 +242,13 @@ classDiagram
         -view: Rect
         -add: AddState
         +new(seed: u64) Self
-        +add_square_at(center: Pos2) void
+        +add_square_at(center: Pos2, color: Color32) void
         +add_line(from: u32, to: u32) bool
+        +set_square_color(id: u32, color: Color32) bool
         +remove_line(id: u32) bool
         +remove_lines_for_rect(id: u32) void
     }
+    image_view_ToolFrame --> image_view_ColorTool
     image_view_InteractionState --> DragState
     image_view_InteractionState --> RectangleHint
     image_view_InteractionState --> Rectangle

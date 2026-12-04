@@ -9,8 +9,9 @@
 //! These tests pin the **pre-rolled placement side** contract:
 //! `AddState::next_square_side` is the exact side the next Add click
 //! will place — the placement preview shows it and
-//! `Document::add_square_at` consumes it, then rolls a fresh one (the
-//! same idiom as `next_square_color`, which the preview also shows).
+//! `Document::add_square_at` consumes it, then rolls a fresh one — and
+//! that `add_square_at` places the color it is given (the **Color**
+//! tool's selected color, threaded in by the caller).
 //! `App::new` seeds the RNG from the system time, so the tests use
 //! `Document::new` with a constant.
 //!
@@ -20,6 +21,7 @@
 //! drops exactly the lines attached to the deleted rectangle.
 
 use super::*;
+use crate::model::COLOR_CHOICES;
 
 fn doc() -> Document {
     Document::new(0x9E37_79B9_7F4A_7C15_u64)
@@ -36,18 +38,21 @@ fn the_initial_placement_side_is_inside_the_range() {
 #[test]
 fn add_square_at_places_the_pre_rolled_side_and_rolls_the_next() {
     let mut doc = doc();
-    // the placed square is exactly the size the preview showed:
+    // the placed square is exactly the size the preview showed and
+    // carries the color it was given:
     let side1 = doc.add.next_square_side;
-    doc.add_square_at(egui::pos2(50.0, 50.0));
+    doc.add_square_at(egui::pos2(50.0, 50.0), COLOR_CHOICES[3]); // Tangerine Dream
     assert_eq!(doc.squares.len(), 1);
     assert_eq!(doc.squares[0].size, egui::vec2(side1, side1));
+    assert_eq!(doc.squares[0].color, COLOR_CHOICES[3]);
     // and a fresh in-range side is already rolled for the next
     // placement (and thus for the next preview):
     assert!(SQ_SIDE_MIN <= doc.add.next_square_side && doc.add.next_square_side <= SQ_SIDE_MAX);
     let side2 = doc.add.next_square_side;
-    doc.add_square_at(egui::pos2(60.0, 60.0));
+    doc.add_square_at(egui::pos2(60.0, 60.0), COLOR_CHOICES[6]); // Thistle
     assert_eq!(doc.squares.len(), 2);
     assert_eq!(doc.squares[1].size, egui::vec2(side2, side2));
+    assert_eq!(doc.squares[1].color, COLOR_CHOICES[6]);
     assert!(SQ_SIDE_MIN <= doc.add.next_square_side && doc.add.next_square_side <= SQ_SIDE_MAX);
 }
 
@@ -146,4 +151,27 @@ fn remove_line_and_remove_lines_for_rect() {
     // a rectangle without (remaining) lines leaves the others alone:
     doc.remove_lines_for_rect(1);
     assert!(doc.lines.is_empty());
+}
+
+#[test]
+fn set_square_color_recolors_the_target_only_and_reports_unknown_ids() {
+    let mut doc = doc_with_three_rects();
+    let before = doc.squares[0].color;
+    let new = egui::Color32::from_rgb(80, 200, 220);
+    assert_ne!(before, new);
+    // The targeted rectangle changes color; the others do not…
+    assert!(doc.set_square_color(2, new));
+    assert_eq!(doc.squares[1].color, new);
+    assert_eq!(doc.squares[0].color, before);
+    assert_eq!(doc.squares[2].color, before);
+    // …geometry and id are untouched…
+    assert_eq!(doc.squares[1].id, 2);
+    assert_eq!(doc.squares[1].center, egui::pos2(80.0, 80.0));
+    assert_eq!(doc.squares[1].size, egui::vec2(20.0, 20.0));
+    // …an unknown id is a reported no-op…
+    assert!(!doc.set_square_color(99, new));
+    // …and recoloring back to the original color works too (every
+    // COLOR_CHOICES entry is equally paintable).
+    assert!(doc.set_square_color(2, before));
+    assert_eq!(doc.squares[1].color, before);
 }

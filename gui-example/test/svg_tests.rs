@@ -51,15 +51,16 @@ fn svg_hint_highlights_the_hovered_edges() {
         },
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    let base = r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#475569" stroke-width="0.8"/>"##;
+    let base = r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#b32e0d" stroke-width="0.8"/>"##;
     // sq1's hover lines (inset by the corner radius 3): the rect keeps
-    // its default outline — the highlight is drawn on top:
+    // its derived outline (30% darker than its fill) — the highlight is
+    // drawn on top:
     let top = r##"<line x1="73.00" y1="70.00" x2="87.00" y2="70.00" stroke="#0f172a" stroke-width="1.6"/>"##;
     let bottom = r##"<line x1="73.00" y1="90.00" x2="87.00" y2="90.00" stroke="#0f172a" stroke-width="1.6"/>"##;
     let left = r##"<line x1="70.00" y1="73.00" x2="70.00" y2="87.00" stroke="#0f172a" stroke-width="1.6"/>"##;
     let right = r##"<line x1="90.00" y1="73.00" x2="90.00" y2="87.00" stroke="#0f172a" stroke-width="1.6"/>"##;
-    // no hint → the square's own color + the subtle default outline,
-    // no highlight lines at all:
+    // no hint → the square's own color + its derived outline (30%
+    // darker), no highlight lines at all:
     let svg = build_screen_svg(
         &squares,
         &[],
@@ -91,7 +92,8 @@ fn svg_hint_highlights_the_hovered_edges() {
         !svg.contains(top) && !svg.contains(bottom) && !svg.contains(left) && !svg.contains(right)
     );
     // center hover → the fill changes to the hover color, the outline
-    // stays, no highlight lines:
+    // stays (it is derived from the square's own fill, not the hover
+    // fill), no highlight lines:
     let svg = build_screen_svg(
         &squares,
         &[],
@@ -106,11 +108,11 @@ fn svg_hint_highlights_the_hovered_edges() {
         },
     );
     assert!(svg.contains(
-        r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#475569" stroke-width="0.8"/>"##
+        r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#b32e0d" stroke-width="0.8"/>"##
     ));
     assert!(!svg.contains("<line"));
     // bottom-edge hover → only the bottom edge is highlighted, the
-    // rect keeps its default outline, the other edges are untouched:
+    // rect keeps its derived outline, the other edges are untouched:
     let svg = build_screen_svg(
         &squares,
         &[],
@@ -179,10 +181,11 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
             ..Default::default()
         },
     );
-    // the ghost: the same rx/outline as a real square, but 50% fill +
-    // stroke opacity and a dashed outline — 40 − 12 = 28.00 etc.:
+    // the ghost: the same rx as a real square and its derived outline
+    // (30% darker than the ghost fill), but 50% fill + stroke opacity
+    // and a dashed outline — 40 − 12 = 28.00 etc.:
     assert!(svg.contains(
-        r##"<rect x="28.00" y="48.00" width="24.00" height="24.00" rx="3" fill="#7db9ff" fill-opacity="0.50" stroke="#7db9ff" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
+        r##"<rect x="28.00" y="48.00" width="24.00" height="24.00" rx="3" fill="#7db9ff" fill-opacity="0.50" stroke="#316db3" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
     ));
     // the ghost renders *after* the squares (on top):
     assert!(
@@ -236,7 +239,7 @@ fn placed_lines_connect_the_facing_edges_below_the_squares() {
     // goes horizontal: sq1's right-edge midpoint to sq2's left-edge
     // midpoint, in the line color at its width:
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
     ));
     // below the squares: the line comes before the first <rect>:
     assert!(
@@ -291,10 +294,10 @@ fn lines_sharing_a_square_edge_render_spaced_along_it() {
     // midpoint (80.00); the other endpoints are alone on their edges,
     // so they stay at the midpoint (70.00 / 90.00):
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="76.67" x2="110.00" y2="70.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="76.67" x2="110.00" y2="70.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="83.33" x2="110.00" y2="90.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="83.33" x2="110.00" y2="90.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
     ));
 }
 
@@ -342,10 +345,10 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         ScreenAids::default(),
     );
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
     ));
     // a hint on line 1 → only that line is restyled in place (thicker
     // and darker — the same restyle a square's edge hover gets), the
@@ -364,7 +367,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#0f172a" stroke-width="3.2"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
     ));
     // a hint on a non-existent line id restyles nothing:
     let svg = build_screen_svg(
@@ -381,7 +384,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     // the saved file never carries the line hint (a screen aid):
     let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
     assert!(saved.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#2563eb" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
     ));
     assert!(!saved.contains("stroke=\"#0f172a\""));
 }
@@ -404,7 +407,7 @@ fn a_line_with_a_missing_endpoint_is_skipped() {
         ScreenAids::default(),
     );
     assert!(svg.find("<line").is_none());
-    assert!(!svg.contains("2563eb"));
+    assert!(!svg.contains("1f1f1f"));
 }
 
 #[test]
@@ -434,7 +437,7 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
     // the dashed 50%-opacity preview segment, facing edge to facing
     // edge (the same tie-goes-horizontal rule as the placed lines):
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#2563eb" stroke-opacity="0.50" stroke-width="1.6" stroke-dasharray="4 3"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#1f1f1f" stroke-opacity="0.50" stroke-width="1.6" stroke-dasharray="4 3"/>"##
     ));
     // on top of everything: the (only) preview line comes after the
     // last <rect>:
@@ -444,10 +447,44 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
     );
     // the pending square is highlighted like a center hover…
     assert!(svg.contains(
-        r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#475569" stroke-width="0.8"/>"##
+        r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#2563eb" stroke="#b32e0d" stroke-width="0.8"/>"##
     ));
-    // …and the other square keeps its own fill:
+    // …and the other square keeps its own fill (and its derived
+    // outline):
     assert!(svg.contains(
-        r##"<rect x="110.00" y="110.00" width="20.00" height="20.00" rx="3" fill="#5ee191" stroke="#475569" stroke-width="0.8"/>"##
+        r##"<rect x="110.00" y="110.00" width="20.00" height="20.00" rx="3" fill="#5ee191" stroke="#129545" stroke-width="0.8"/>"##
     ));
+}
+
+#[test]
+fn outline_color_is_30_percent_darker_or_lighter() {
+    // 30% darker: each channel 76.5 (30% of the 0–255 range) down:
+    assert_eq!(
+        outline_color(egui::Color32::from_rgb(0x9C, 0xAF, 0xB7)),
+        egui::Color32::from_rgb(0x50, 0x63, 0x6B) // Cool Steel
+    );
+    assert_eq!(
+        outline_color(egui::Color32::from_rgb(0xEB, 0xEB, 0xEB)),
+        egui::Color32::from_rgb(0x9F, 0x9F, 0x9F) // Platinum
+    );
+    assert_eq!(
+        outline_color(egui::Color32::from_rgb(255, 122, 89)),
+        egui::Color32::from_rgb(179, 46, 13) // the `sample_rectangle` fixture
+    );
+    // 30% darker not possible (a channel under the 76.5 step would
+    // fall below 0) → 30% lighter instead — no current palette color
+    // reaches this, only fills carried over from older saved files:
+    assert_eq!(
+        outline_color(egui::Color32::BLACK),
+        egui::Color32::from_rgb(77, 77, 77)
+    );
+    // the outline always differs from the fill — for every color a
+    // rectangle can have:
+    for c in crate::model::COLOR_CHOICES {
+        assert_ne!(
+            outline_color(c),
+            c,
+            "the outline must be visible against its fill"
+        );
+    }
 }

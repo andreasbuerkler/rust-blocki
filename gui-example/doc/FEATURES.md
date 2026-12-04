@@ -15,7 +15,8 @@ the user can add squares with the **Add** tool (select it, then left-click
 on the image at the desired position), move or resize them with the
 **Select** tool (the default), delete them with the **Delete** tool,
 connect two of them with the **Line** tool (left-click two rectangles),
-and save or load the whole image (Save / Load buttons). Each square is a
+recolor them with the **Color** tool (left-click a rectangle), and save
+or load the whole image (Save / Load buttons). Each square is a
 plain `<rect>` inside the SVG string — the app draws **no** GUI elements
 or painter shapes for them; the only pixels come from the SVG being
 rasterized (resvg) into the shared texture.
@@ -36,7 +37,7 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   the screen edges and no resize on press (the window can't be moved or
   resized while full screen). Row 2 and the image adapt to the
   new size (row
-  2's gaps shrink to 58.4 px at the 480 px minimum width — the 3 px
+  2's gaps shrink to 44 px at the 480 px minimum width — the 3 px
   safety clamp of the gap formula is unreachable below it; the image rect
   follows the
   window's shape — `image_rect` keeps 10 px margins on the left and
@@ -57,29 +58,32 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   screen”. While in full screen the edge/corner resize bands and
   whole-window drag are inert — no resize cursor at the screen edges, no
   `BeginResize`/`StartDrag` on press (the window can't be moved or
-  resized) — and the Add/Delete/Line crosshair covers the whole image.
+  resized) — and the Add/Delete/Line/Color crosshair covers the whole image.
 - **Minimize button** in row 1 (top right), immediately left of Fullscreen
   (same 28×28 round style; its icon is a short horizontal line slightly
   below center — drawn as a shape, not a glyph): a click sends the native
   `ViewportCommand::Minimized(true)` — the window manager iconifies the
   window; restoring it is the WM's job (e.g. from the taskbar), so the
   button is one-way (no “selected” state).
-- **Tool model (row 2: Save / Load / Add / Line / Select / Delete; row 1
-  top right: Minimize / Fullscreen / Close):**
-  **Add**, **Select**, **Delete** and **Line** are *tool* buttons; the
+- **Tool model (row 2: Save / Load / Add / Line / Color / Select /
+  Delete; row 1 top right: Minimize / Fullscreen / Close):**
+  **Add**, **Select**, **Delete**, **Line** and **Color** are *tool*
+  buttons; the
   active one
   stays rendered in a solid “selected” state (accent background, brighter
   on hover, white icon), the inactive ones in the usual gray (light-blue
   hover).
-  - **Add** (between Load and Line; icon: a rectangle): a left click on the
+  - **Add** (between Load and Line; icon: a rectangle — drawn in the
+    selected color while the tool is active): a left click on the
     image places a
     new square **centered at the cursor position** (the cursor point
     converted to SVG units at the current view), with a random side
-    (16–42 SVG units) and color from a fixed 6-color palette. The square
+    (16–42 SVG units) and the **Color** tool's selected color (the same
+    8-color dropdown the Color button offers). The square
     appears as a new `<rect>` inside the re-rasterized image (one resvg
     pass), never as an egui widget or painter shape. While Add is active,
     the cursor over the image is a crosshair.
-  - **Select** (between Line and Delete; icon: a cursor arrow; the default
+  - **Select** (between Color and Delete; icon: a cursor arrow; the default
     tool): the left mouse
     on the image gets the usual move/resize behavior (below).
   - **Delete** (right of Select, at the end of row 2; icon: a trash can): a left click on the
@@ -95,7 +99,7 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     after a successful delete (square hint after a square delete, line
     hint after a line delete). While Delete is active, the cursor over the
     image is a crosshair (as with Add).
-  - **Line** (right of Add, left of Select; icon: two dots joined by a
+  - **Line** (right of Add, left of Color; icon: two dots joined by a
     segment): left-click a first rectangle
     to set the *pending endpoint* — highlighted with the same fill as the
     center hover — then, while hovering a *different* rectangle, a dashed
@@ -115,6 +119,27 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     squares and
     are saved with the file. While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
+  - **Color** (between Line and Select; icon: a paintbrush — drawn in
+    the currently selected color while the tool is active, so the
+    button itself previews what a click will paint): a click selects
+    the tool and opens the 8-color
+    dropdown below the button (6 + 2 swatches in 2 rows, 22 px each,
+    the selected swatch ringed white, a hovered one lightly overlaid).
+    Picking a swatch sets the selected color (the button icon updates
+    with it), closes the menu and keeps the Color tool active; a press
+    outside the menu or on another button closes it. While Color is
+    active, a left click on a rectangle recolors it to the selected
+    color — the frontmost rectangle under the cursor is highlighted
+    with the same center-fill hint the Select and Delete tools use, so
+    the target is visible before the click — and a click in empty image
+    space does nothing. The 8 choices (`COLOR_CHOICES`) are the named
+    palette — Cool Steel, Old Rose, Vanilla Custard, Tangerine Dream, Sky
+    Surge, Muted Teal, Thistle and Platinum — every color a
+    rectangle can have is selectable, the default selection is
+    Platinum
+    (`DEFAULT_COLOR`), and the selected color is also what new Add
+    squares get. While Color is active, the cursor over the image is a
+    crosshair (as with Add, Delete and Line).
 - **Move & resize squares (Select tool):** left-drag a square's
   **center** to move it; left-drag its **outline** (a 6 px band around the
   edge, per axis capped
@@ -137,8 +162,9 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   `<rect>`'s fill in place, the edge hover draws a `<line>` per
   highlighted edge over the `<rect>` (the rect keeps its own color and
   default outline), telling the user what a left press will do (move vs.
-  resize, and which axis a corner grab will resize); the **Delete** tool
-  shows the same hint — the square a click would remove — and, while no
+  resize, and which axis a corner grab will resize); the **Delete** and
+  **Color** tools show the same hint — the square a click would remove or
+  recolor — and, while no
   square is under the pointer, also highlights the placed line under the
   cursor (the same darker, thicker stroke as an edge hover) — and the
   **Line** tool highlights its pending endpoint the same way (plus a
@@ -196,7 +222,8 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   the canvas, `[-240, 400]²`), so zooming can never push it out of the
   region where squares can be placed. **Double-click** (Select tool — in the Add tool a double-click
   places two squares instead; in the Delete tool the first click already
-  removed the square under the cursor) resets the view
+  removed the square under the cursor; in the Color tool each click
+  recolors the rectangle under the cursor) resets the view
   to the whole 160×160 canvas, centered, at the image area's aspect
   (exactly `0 0 160 160` for a square image).
 
@@ -211,8 +238,11 @@ fix, only two widgets register claims each frame:
 1. canvas claim (image rect, `Sense::click_and_drag()` — hover, zoom,
    double-click reset — Select tool only; left-drag on the background is a
    no-op),
-2. Save, Load, Add, Line, Select, Delete, Minimize, Fullscreen, Close buttons
-   (`Sense::click_and_drag()`, `clicked()`).
+2. Save, Load, Add, Line, Color, Select, Delete, Minimize, Fullscreen,
+   Close buttons (`Sense::click_and_drag()`, `clicked()`), plus — while
+   the Color button's dropdown is open — its 8 swatches (each a
+   `Sense::click()` claim, registered after the canvas claim, so a
+   swatch over the image wins the click).
 
 The button tooltips are claim-free as well — the `Tooltips` collector in
 `buttons.rs` registers each button's rect and text while the buttons are
@@ -239,7 +269,7 @@ stale:
 - **In full screen** the window can't be moved or resized, so `App::update`
   skips `Window::move_or_resize` and `Window::update_band_cursor` entirely:
   no resize cursor at the screen edges (the cursor is left unchanged), no
-  `StartDrag`/`BeginResize` on press, and the Add/Delete/Line crosshair is no
+  `StartDrag`/`BeginResize` on press, and the Add/Delete/Line/Color crosshair is no
   longer suppressed by the bands (`ImageView::update_tool_cursor` gets
   `bands_active = false`).
 
@@ -290,8 +320,9 @@ The squares register **no** claims at all: they are hit-tested against
 the raw primary-pointer state (`update_square_drag`, Select tool),
 exactly like the right-drag pan (`update_pan`) uses the raw
 secondary-pointer state. The **Add** tool's click-to-place
-(`update_add`), the **Delete** tool's click-to-remove (`update_delete`)
-and the **Line** tool's click-to-connect (`update_line`) use the same
+(`update_add`), the **Delete** tool's click-to-remove (`update_delete`),
+the **Line** tool's click-to-connect (`update_line`) and the **Color**
+tool's click-to-recolor (`update_color`) use the same
 raw-pointer idiom — a one-shot `primary_pressed()` inside the image rect
 on the press frame (Delete removes the frontmost square under the cursor
 — the one the hover hint highlights — and clears the hint on success, or
@@ -299,7 +330,10 @@ a placed line within 3 px of the cursor in empty image space — the
 line's only removal path; Line's first click sets the pending endpoint,
 a second click on a different rectangle commits the line, and a click on
 the pending rectangle or on empty space cancels — the tool never removes
-anything). Both drags read `pressed`/`released` + `interact_pos()` +
+anything; Color recolors the frontmost square under the cursor — the one
+its hover hint highlights — to the selected color (marking the content
+dirty), and a press in empty image space — or over the open dropdown —
+does nothing). Both drags read `pressed`/`released` + `interact_pos()` +
 `delta()` from `InputState::pointer`, so:
 
 - a left press over a square grabs it (frontmost wins — later squares paint
@@ -337,8 +371,8 @@ a button.
   `with_transparent(true)`, `eframe::App::clear_color` → `[0,0,0,0]`; the
   dark rounded background is painted client-side with
   `rect_filled(..., Rounding::same(24.0), ...)`.
-- **Buttons:** Save / Load / Add / Line / Select / Delete / Minimize /
-  Fullscreen / Close are
+- **Buttons:** Save / Load / Add / Line / Color / Select / Delete /
+  Minimize / Fullscreen / Close are
   all
   `ui.interact`
   claims over fixed rects (no layout space), drawn with the shared
@@ -347,7 +381,9 @@ a button.
   survives a native window move/resize; Save with a down arrow into a tray,
   Load with an up arrow out of a tray, Add with a rectangle outline,
   Select with a
-  cursor-arrow outline, Delete with a trash can — all drawn as shapes,
+  cursor-arrow outline, Delete with a trash can, Color with a paintbrush
+  (the Add and Color icons are drawn in the selected color while their
+  tool is active, the button foreground otherwise) — all drawn as shapes,
   never glyphs — and Line with one
   `line_segment` and two `circle_filled` dots at its ends, Minimize with
   one short horizontal `line_segment`,
@@ -358,20 +394,21 @@ a button.
   "Add a rectangle", "Connect two rectangles", "Save the image"); it is
   drawn by the `Tooltips` collector in a final pass (see the phantom-hold
   note in the Interaction model), not by `on_hover_text`.
-  The Add / Line / Select / Delete *tool* buttons pass an `active` flag so the
+  The Add / Line / Color / Select / Delete *tool* buttons pass an `active` flag so the
   active tool
   renders in a solid “selected” state (accent `#2563eb`, brighter on
   hover, white icon), distinct from the plain hover highlight. The rects
   come from the pure `button_rows(width)` helper — two rows, 10 px outer
   margins: row 1 (y 10–38, top right) is the three 28 px window controls
-  with fixed 7 px gaps, and row 2 (y 48–76) is the six 28×28 icon buttons,
-  left-aligned with equal gaps computed from the current
-  window width (shrinking to 58.4 px
+  with fixed 7 px gaps, and row 2 (y 48–76) is the seven 28×28 icon
+  buttons, left-aligned with equal gaps computed from the current
+  window width (shrinking to 44 px
   at the 480 px minimum width — the formula's 3 px safety clamp is
   unreachable below it); at the default 508 px it is row 1: Minimize
   400–428, Fullscreen 435–463, Close 470–498 (7 px gaps), and row 2:
-  Save 10–38, Load 102–130, Add 194–222, Line 286–314,
-  Select 378–406, Delete 470–498 (64 px gaps). The rows sit *above* the image
+  Save 10–38, Load 86.67–114.67, Add 163.33–191.33, Line 240–268,
+  Color 316.67–344.67, Select 393.33–421.33, Delete 470–498
+  (48.67 px gaps). The rows sit *above* the image
   (the image starts
   10 px below them); a click on a button can never fall through to a window
   drag or a resize, because `window_action_at` returns no window action over
@@ -396,10 +433,16 @@ a button.
   it — zoom/pan — and squares may live anywhere in the visible image);
   `size` is the (width, height) pair — new objects start as equal-sized
   squares inside the canvas. `build_screen_svg` emits one
-  `<rect x y width height rx="3" fill="#rrggbb" stroke="#475569"
+  `<rect x y width height rx="3" fill="#rrggbb" stroke="#rrggbb"
   stroke-width="0.8"/>` per square after the grid background (render only
   — see the grid note below; later squares paint over earlier ones — SVG
-  document order). Placed lines are emitted as `<line>` elements between
+  document order). The outline is the square's own fill darkened by
+  30% — per channel, 30% of the full 0–255 range (e.g. `#ff7a59` →
+  `#b32e0d`; `outline_color` in `svg.rs`) — and where a channel is too
+  dark to be darkened it is lightened by 30% instead (no current
+  palette color reaches this — only fills from older saved files, e.g.
+  Onyx `#0b0a0a` → `#585757`); the Add ghost, the center-hover rect
+  and the saved-file metadata all carry the same fill-derived outline. Placed lines are emitted as `<line>` elements between
   the grid and the squares — below them — from the midpoint of each
   endpoint rectangle's facing edge to the other's (the pair of edges
   facing each other; several lines sharing one edge are spaced evenly
@@ -432,18 +475,19 @@ a button.
 - **Randomness:** a tiny xorshift64* RNG seeded from `SystemTime` (no
   dependency; the state and the roll methods live in `AddState`, the
   Add-roll part of the `document` module);
-  `Document::add_square_at(center)` picks a random side 16–42 (new
-  objects are squares) — the color is the next of the fixed 6-color
-  palette (a deterministic cycle) and the **position is the cursor
+  `Document::add_square_at(center, color)` picks a random side 16–42 (new
+  objects are squares) — the color is the **Color** tool's selected
+  color (passed in, not rolled) and the **position is the cursor
   position** (Add tool click, converted to SVG units at the current view),
   not random.
 - **Top button rows:** two rows — `button_rows(width)` (see
   *Buttons* above): row 1 (y 10–38, top right) is Minimize x 400–428
   (28×28), Fullscreen x 435–463 (28×28), Close x 470–498 (28×28) with
-  fixed 7 px gaps; row 2 (y 48–76, left-aligned) has all six buttons the
-  same 28×28 icon size — Save x 10–38, Load x 102–130, Add x 194–222,
-  Line x 286–314, Select x 378–406, Delete x 470–498 — with 64 px gaps
-  at the default 508 px width (58.4 px at the 480 px minimum width), in
+  fixed 7 px gaps; row 2 (y 48–76, left-aligned) has all seven buttons
+  the same 28×28 icon size — Save x 10–38, Load x 86.67–114.67,
+  Add x 163.33–191.33, Line x 240–268, Color x 316.67–344.67,
+  Select x 393.33–421.33, Delete x 470–498 — with 48.67 px gaps
+  at the default 508 px width (44 px at the 480 px minimum width), in
   the strip above
   the image
   (the image starts at y 86).
@@ -483,7 +527,7 @@ a button.
   `main()` sets
   `with_min_inner_size([480.0, 160.0])` so the window manager clamps
   native resizes (and any future manual resize) to a size where the
-  button rows still fit (row 2's gap is 58.4 px at the 480 px minimum —
+  button rows still fit (row 2's gap is 44 px at the 480 px minimum —
   the formula's 3 px safety clamp is unreachable below it) and the
   image keeps 66 px.
   The image rect and button rows are width/height-adaptive
@@ -508,8 +552,9 @@ a button.
   crop would upsample the texture and blur the image: the classic
   zoom-out → zoom-in blur), when the document changes (`content_dirty` —
   set by the Add tool, by moving/resizing a square (Select tool), by
-  adding a line (Line tool) or removing a square or line (Delete tool),
-  or by a hover-hint (including the Delete tool's line hover hint),
+  adding a line (Line tool), by removing a square or line (Delete tool),
+  by recoloring a square (Color tool), or by a hover-hint (including the
+  Delete tool's line hover hint),
   Add-preview or Line pending/preview change), when
   the
   raster size changes (window resize), after an error, or on the first
@@ -557,7 +602,7 @@ a button.
   state directly.)
 - **Square move & resize (left-drag, Select tool):** raw `PointerState`
   in `update_square_drag` (which returns early — dropping any in-flight
-  grab and the hover hint — in the Add, Delete and Line tools; the Line
+  grab and the hover hint — in the Add, Delete, Line and Color tools; the Line
   tool's pending endpoint / preview are *not* cleared there — `update_line`
   clears them in its own early return when the tool switches away,
   because `update_square_drag`'s early return runs every frame while the
@@ -597,13 +642,13 @@ a button.
   is near (a corner → both of its edges), each inset by the corner radius
   `RX` at both ends so it ends where the rounded arc begins, stroke
   `#0f172a` @ 1.6, drawn after (on top of) the rect — the rect itself
-  keeps the square's own color and the default stroke `#475569` @ 0.8.
+  keeps the square's own color and its fill-derived outline @ 0.8.
   Nothing is drawn with egui, and the
   re-raster happens **only** when the hint changes (a square or edge
   transition), not per frame. The save path (`build_save_svg`) takes no
-  hint — the cues are never saved. The **Delete** tool computes the same hint (its
-  `update_delete` sets it from the frontmost square under the pointer), so
-  the user sees which square a click would remove; while no square is
+  hint — the cues are never saved. The **Delete** and **Color** tools compute the same hint (their
+  `update_delete` / `update_color` set it from the frontmost square under the pointer), so
+  the user sees which square a click would remove or recolor; while no square is
   under the pointer, `update_delete` also sets the `InteractionState`'s
   `line_hint: Option<u32>` (a screen aid owned by that method — set on
   its active path, cleared in its own early return and in `apply_load`;
@@ -612,7 +657,7 @@ a button.
   (the shared `hit_line` test): `build_screen_svg` restyles that one
   hovered `<line>` in place — stroke `#0f172a` @ `LINE_HOVER_WIDTH` (3.2;
   the edge-hover idiom: double the placed `LINE_WIDTH` 1.6) — while the
-  other lines keep `LINE_STROKE` (#2563eb) @ 1.6. The square hint wins
+  other lines keep `LINE_STROKE` (#1f1f1f) @ 1.6. The square hint wins
   (squares are hit-tested first), and the re-raster happens only when
   the hint changes (the hover-hint idiom). The **Line** tool's
   pending endpoint is highlighted the same way (the SVG build's `pending`
@@ -626,11 +671,13 @@ a button.
   press frame, no egui claim — the same idiom as the Select-tool drag and
   the right-drag pan) converts the cursor's screen point to SVG units at
   the current view (`view.min + (pos − img.min) / (img.width() / view.width())`) and
-  calls `add_square_at(center)`. Before the click, while the pointer is
-  over the image and no button is held, the `InteractionState`'s `preview` holds the ghost of
+  calls `add_square_at(center, color)` (the **Color** tool's selected
+  color, passed with the per-frame `ToolFrame`). Before the click,
+  while the pointer is over the image and no button is held,
+  the `InteractionState`'s `preview` holds the ghost of
   the square the click would place — centered on the cursor, side
-  `next_square_side`, the exact next palette color (`next_square_color`,
-  shared with `add_square_at`): `add_square_at` places exactly
+  `next_square_side`, the selected color (the same one the click will
+  apply): `add_square_at` places exactly
   `next_square_side` and rolls a fresh one; `build_screen_svg` draws it as a
   50%-opacity dashed `<rect>` *inside the SVG*, after the squares (on
   top) — nothing is drawn with egui, and `build_save_svg` takes no
@@ -646,7 +693,7 @@ a button.
   clears it once the down state recovers or a fresh press lands over the
   image — a press that cannot have initiated the native op — so the
   ghost is not dead after a window drag/resize — and it is cleared when
-  the tool switches away. While Add, Delete or Line is active, the
+  the tool switches away. While Add, Delete, Line or Color is active, the
   cursor over the image is a crosshair (a plain position test, suppressed
   over the buttons
   and the resize bands — in full screen the bands are inert, so the
@@ -664,9 +711,10 @@ a button.
   texture, so the image stays sharp after a zoom-out → zoom-in cycle.
 - **Save:** `FileIo::save` (the `file_io` module) builds the SVG via
   `build_save_svg` —
-  squares and lines, transparent background (the grid, the hover hint and
-  the Line tool's pending endpoint / preview are screen aids and are never
-  saved), **with the reconstruction
+  squares and lines, transparent background (the grid, the hover hint
+  (including the Color tool's square hint) and the Line tool's pending
+  endpoint / preview are screen aids and are never saved), **with the
+  reconstruction
   metadata** (a `<metadata>` element right after the `<svg>` tag
   holding the JSON document from
   `svg_metadata` — `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/
@@ -698,7 +746,8 @@ a button.
   `version`, `generator`, `canvas`, and per rectangle `id`, `shape`,
   `rx`, `stroke`, `stroke-width`) are read and discarded (and may be
   missing in hand-written files); `fill` is parsed by `color_from_hex`
-  (short and long hex forms, fallback `#ffd65a`), rectangles with
+  (short and long hex forms, fallback Platinum `#ebebeb` —
+  `DEFAULT_COLOR`), rectangles with
   width/height ≤ 0 are skipped, and the saved `lines` (each `from`/`to`
   a saved rectangle id, `0` = missing) are remapped onto the new ids — a
   line with a missing endpoint or a self-loop is dropped (several lines
@@ -709,8 +758,9 @@ a button.
   `0 0 160 160`), size clamped to `MIN_VIEW`–`MAX_VIEW` and then
   `clamp_view`-ed into the placeable region (and re-fitted to the image
   area's aspect on the next frame — see *Aspect invariant*); any
-  in-flight move/resize/hint/pan and the Line tool's pending endpoint /
-  preview are dropped and `content_dirty = true` —
+  in-flight move/resize/hint/pan (including the Color tool's square
+  hint) and the Line tool's pending endpoint / preview are dropped and
+  `content_dirty = true` —
   the result is applied to the `ImageView` via `apply_load` (one
   re-raster). Files without a `<metadata>` element, with an empty one, or
   with invalid JSON are rejected with a human-readable error. Malformed

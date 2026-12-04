@@ -54,7 +54,10 @@ fn apply_load_after_a_partial_load_keeps_ids_unique() {
     );
     assert_eq!(image.doc.add.next_id, 3);
     // and the next placement really gets a fresh id:
-    image.doc.add_square_at(egui::pos2(20.0, 20.0));
+    image.doc.add_square_at(
+        egui::pos2(20.0, 20.0),
+        egui::Color32::from_rgb(255, 214, 90),
+    );
     let ids: Vec<u32> = image.doc.squares.iter().map(|s| s.id).collect();
     assert_eq!(ids, vec![1, 2, 3]);
     assert_eq!(

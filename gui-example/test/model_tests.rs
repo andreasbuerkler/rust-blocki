@@ -748,3 +748,39 @@ fn point_segment_distance_is_the_shortest_distance_to_the_segment() {
     // a degenerate segment (a == b) → the distance to that point:
     assert!((point_segment_distance(egui::pos2(5.0, 6.0), a, a) - (61.0_f32).sqrt()).abs() < 1e-6);
 }
+
+#[test]
+fn color_choices_are_the_eight_specified_colors() {
+    // The Color tool offers exactly the 8 specified colors, in the
+    // specified order…
+    assert_eq!(
+        COLOR_CHOICES,
+        [
+            egui::Color32::from_rgb(0x9C, 0xAF, 0xB7), // Cool Steel
+            egui::Color32::from_rgb(0xD1, 0x7B, 0x88), // Old Rose
+            egui::Color32::from_rgb(0xFF, 0xEF, 0xAD), // Vanilla Custard
+            egui::Color32::from_rgb(0xE5, 0x8F, 0x65), // Tangerine Dream
+            egui::Color32::from_rgb(0x58, 0xB7, 0xDA), // Sky Surge
+            egui::Color32::from_rgb(0x98, 0xCB, 0xB4), // Muted Teal
+            egui::Color32::from_rgb(0xCF, 0xBA, 0xE1), // Thistle
+            egui::Color32::from_rgb(0xEB, 0xEB, 0xEB), // Platinum
+        ]
+    );
+    // …all distinct:
+    for (i, a) in COLOR_CHOICES.iter().enumerate() {
+        for b in COLOR_CHOICES.iter().skip(i + 1) {
+            assert_ne!(a, b, "COLOR_CHOICES must be 8 distinct colors");
+        }
+    }
+}
+
+#[test]
+fn default_color_is_platinum_and_selectable() {
+    // Platinum (0xEBEBEB) is the default selected color…
+    assert_eq!(DEFAULT_COLOR, egui::Color32::from_rgb(0xEB, 0xEB, 0xEB));
+    // …and it must be one of the selectable choices:
+    assert!(
+        COLOR_CHOICES.contains(&DEFAULT_COLOR),
+        "DEFAULT_COLOR must be one of COLOR_CHOICES"
+    );
+}

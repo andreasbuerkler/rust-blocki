@@ -33,9 +33,10 @@ fn svg_contains_one_rect_per_square() {
         egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0)),
         egui::vec2(640.0, 640.0),
     );
-    // 80-20/2 = 70, side 20, color #ff7a59, default outline:
+    // 80-20/2 = 70, side 20, color #ff7a59, outline 30% darker
+    // (#b32e0d):
     assert!(svg.contains(
-        r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#475569" stroke-width="0.8"/>"##
+        r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#b32e0d" stroke-width="0.8"/>"##
     ));
     // Custom viewBox + raster size:
     assert!(svg.contains("viewBox=\"10.00 10.00 100.00 100.00\""));

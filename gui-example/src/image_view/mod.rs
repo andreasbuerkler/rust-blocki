@@ -4,9 +4,9 @@
 //! window resizes) and the save/load bridge for the `FileIo` class —
 //! over the document from the [`crate::document`] module (the squares,
 //! the lines between them, the view, the Add roll). The left-click tool
-//! interactions (the Select / Add / Delete / Line handling and the tool
-//! cursors) live in the [`tools`] submodule, as methods on the same
-//! `ImageView` state.
+//! interactions (the Select / Add / Delete / Line / Color handling and
+//! the tool cursors) live in the [`tools`] submodule, as methods on the
+//! same `ImageView` state.
 //!
 //! The active tool is *not* owned here: the `Buttons` class owns it and
 //! the app shell passes it to the interaction methods each frame. The
@@ -14,10 +14,12 @@
 //! `Window::move_or_resize`); `ImageView::update_add` reads and clears
 //! it via the `ghost_gate` gate in the [`crate::input`] module.
 //!
-//! Also the image-geometry helper `image_rect` and the wheel-zoom speed
-//! `ZOOM_SPEED`. The per-frame pointer snapshot `PointerFrame` and the
-//! Add-tool ghost gate `primary_really_held` live in the [`crate::input`]
-//! module (shared with the window domain).
+//! Also the image-geometry helper `image_rect`, the wheel-zoom speed
+//! `ZOOM_SPEED`, and the per-frame tool-input bundle `ToolFrame` (the
+//! tool-side counterpart of the pointer-side snapshot [`PointerFrame`]
+//! — both are built by the app shell each frame). The Add-tool ghost
+//! gate `primary_really_held` and the phantom-hold state `GrabRelease`
+//! live in the [`crate::input`] module (shared with the window domain).
 
 use eframe::egui;
 
@@ -36,6 +38,40 @@ mod tools;
 /// Wheel-zoom speed (per scroll pixel): the view is scaled by
 /// `(-ZOOM_SPEED * scroll.y).exp()` (the zoom block in `show_svg`).
 const ZOOM_SPEED: f32 = 0.001_f32;
+
+/// The **Color** tool's per-frame input (the app shell builds it from
+/// the `Buttons` state each frame): the color a click on a rectangle
+/// applies, and — while the Color button's dropdown is open — its
+/// rect, which `update_color` excludes from its hit test (a pointer
+/// over the open dropdown is not on the canvas).
+#[derive(Clone, Copy)]
+pub(crate) struct ColorTool {
+    /// The color the **Color** tool's click applies — and the color the
+    /// **Add** tool gives to each new square (one selected color, used
+    /// by both tools).
+    pub color: egui::Color32,
+    /// The open dropdown's rect (while it is open) — `None` while it is
+    /// closed.
+    pub menu: Option<egui::Rect>,
+}
+
+/// The per-frame tool input for the canvas (the app shell builds it
+/// from the `Buttons` / `Window` state each frame): the active tool and
+/// the **Color** tool's input ([`ColorTool`], owned by the `Buttons`
+/// class), and the **Add** tool's phantom-hold state (owned by the
+/// `Window` class). The tool-side counterpart of [`PointerFrame`], the
+/// pointer-side snapshot from egui — bundling the three keeps
+/// `show_svg` / `show_texture` on a narrow parameter list.
+pub(crate) struct ToolFrame<'a> {
+    /// The active tool (owned by the `Buttons` class).
+    pub tool: Tool,
+    /// The **Add** tool's phantom-hold state (owned by the `Window`
+    /// class) — `update_add` reads and clears it via the `ghost_gate`
+    /// gate in the [`crate::input`] module.
+    pub grab: &'a mut GrabRelease,
+    /// The **Color** tool's input (see [`ColorTool`]).
+    pub color_tool: ColorTool,
+}
 
 // Texture raster strategy. Raster pass cost (resvg, measured 2026-11-21
 // on this machine, 0–25 squares): dev profile 340² ≈ 21 ms, 680² ≈ 46 ms;
@@ -107,7 +143,11 @@ struct InteractionState {
     /// Hover highlight (screen aid): the frontmost square under the
     /// pointer with the edges the pointer is near — or the square being
     /// dragged with its edges — `None` when the pointer is not over a
-    /// square. Passed to [`crate::svg::build_screen_svg`], which changes the hovered square's
+    /// square. The Delete and Color tools reuse it for their target
+    /// (the frontmost square under the pointer, no edges): they re-set
+    /// it on their active path, because the Select tool's non-Select
+    /// cleanup (`update_square_drag`'s early return) clears it every
+    /// frame. Passed to [`crate::svg::build_screen_svg`], which changes the hovered square's
     /// fill (center) or the edge(s) the pointer is near (a corner →
     /// both of its edges) *inside the SVG*: nothing
     /// is drawn with egui, and the saved file (the `file_io` module's
@@ -131,9 +171,9 @@ struct InteractionState {
     /// Placement preview (screen aid): the ghost of the square a click
     /// with the **Add** tool would place — centered on the cursor, side
     /// `next_square_side` (the exact size the click will place —
-    /// pre-rolled, consumed and re-rolled by `add_square_at`), the exact
-    /// next palette color (`next_square_color`, shared with
-    /// `add_square_at`); `None`
+    /// pre-rolled, consumed and re-rolled by `add_square_at`), the
+    /// **Color** tool's selected color (the same one the click will
+    /// apply); `None`
     /// when the Add tool is inactive, the pointer is off the image, or
     /// the button is really held (the commit frame and real holds — the
     /// phantom hold left by the eaten release of a native move/resize is
@@ -210,7 +250,7 @@ impl ImageView {
 
     /// Show the dynamically generated SVG image, below the two top button
     /// rows (row 1, top right: Minimize / Fullscreen / Close; row 2:
-    /// Save / Load / Add / Line / Select / Delete):
+    /// Save / Load / Add / Line / Color / Select / Delete):
     ///
     /// - **left-drag** on a square's *center* moves that square; on its
     ///   *outline band* resizes it (a square is a `<rect>` inside the SVG —
@@ -251,20 +291,22 @@ impl ImageView {
     /// triggers one re-raster at its own size, restoring the full 2×
     /// supersample (`view_past_zoom_in_headroom`).
     ///
-    /// `tool` is the active tool (owned by the `Buttons` class) — the
-    /// tool-driven square handling below reads it; `grab` is the
-    /// `Window`'s phantom-hold state ([`crate::input::GrabRelease`]),
-    /// threaded through to `update_add` (which reads and clears it via
-    /// the `ghost_gate` gate in the [`crate::input`] module).
-    pub fn show_svg(
-        &mut self,
-        ui: &mut egui::Ui,
-        img: egui::Rect,
-        tool: Tool,
-        grab: &mut GrabRelease,
-    ) {
+    /// `tool_frame` is the per-frame tool input (see [`ToolFrame`]):
+    /// the active tool (owned by the `Buttons` class) — the
+    /// tool-driven square handling below reads it; the `Window`'s
+    /// phantom-hold state, threaded through to `update_add` (which
+    /// reads and clears it via the `ghost_gate` gate in the
+    /// [`crate::input`] module); and the **Color** tool's input (the
+    /// selected color and the open dropdown's rect — `None` while it is
+    /// closed; see [`ColorTool`]) — `update_color` excludes a pointer
+    /// over the open dropdown (the swatch claims are registered after
+    /// the canvas claim, but the tool updates are claim-free), and
+    /// `update_add` colors the new square (and its preview) with the
+    /// selected color.
+    pub fn show_svg(&mut self, ui: &mut egui::Ui, img: egui::Rect, tool_frame: ToolFrame<'_>) {
         // The two top button rows (row 1, top right: Minimize / Fullscreen /
-        // Close; row 2: Save / Load / Add / Line / Select / Delete) span
+        // Close; row 2: Save / Load / Add / Line / Color / Select / Delete)
+        // span
         // y 10–76, so
         // the image starts 10 px below them (y 86) and never overlaps the
         // buttons. The image is rectangular and follows the window's
@@ -300,7 +342,7 @@ impl ImageView {
         ui.with_layout(
             egui::Layout::top_down(egui::Align::Center),
             |ui| match texture {
-                Some(texture) => self.show_texture(ui, texture, img, aspect, tool, grab),
+                Some(texture) => self.show_texture(ui, texture, img, aspect, tool_frame),
                 None => {
                     ui.colored_label(
                         egui::Color32::RED,
@@ -395,9 +437,13 @@ impl ImageView {
         texture: egui::TextureHandle,
         img: egui::Rect,
         aspect: f32,
-        tool: Tool,
-        grab: &mut GrabRelease,
+        tool_frame: ToolFrame<'_>,
     ) {
+        let ToolFrame {
+            tool,
+            grab,
+            color_tool,
+        } = tool_frame;
         // The visible view is a sub-rect of the rendered region.
         // egui UV (0,0) = top-left, (1,1) = bottom-right, and both
         // egui and SVG grow downward, so the mapping is direct.
@@ -447,11 +493,17 @@ impl ImageView {
         // the highlighted (frontmost) square under the cursor
         // (or a placed line in empty image space — see
         // `update_delete`); the Line tool only adds lines between
-        // two rectangles (see `update_line`).
+        // two rectangles (see `update_line`); the Color tool
+        // recolors the highlighted (frontmost) rectangle under
+        // the cursor to the selected color (see `update_color`)
+        // — it runs last, so the Select tool's non-Select cleanup
+        // (the `hint` clear in `update_square_drag`'s early
+        // return) happens before it sets the shared hint.
         self.update_square_drag(ui, img_rect, tool);
-        self.update_add(ui, img_rect, tool, grab);
+        self.update_add(ui, img_rect, tool, grab, color_tool.color);
         self.update_delete(ui, img_rect, tool);
         self.update_line(ui, img_rect, tool);
+        self.update_color(ui, img_rect, tool, color_tool);
     }
 
     /// Wheel-zoom over the image: scrolling scales the view about the

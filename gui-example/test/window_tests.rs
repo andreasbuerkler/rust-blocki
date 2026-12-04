@@ -64,19 +64,25 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
         None
     );
 
-    // Over a button: the button handles it (its egui claim), not the window.
-    assert_eq!(
-        window_action_at(panel, egui::pos2(24.0, 62.0), img, &buttons),
-        None
-    ); // Save (row 2)
-    assert_eq!(
-        window_action_at(panel, egui::pos2(300.0, 62.0), img, &buttons),
-        None
-    ); // Line (row 2)
-    assert_eq!(
-        window_action_at(panel, egui::pos2(392.0, 62.0), img, &buttons),
-        None
-    ); // Select (row 2)
+    // Over a button: the button handles it (its egui claim), not the
+    // window — one point per row-2 button (at its center, so the
+    // width-adaptive layout stays in the test) and the three row-1
+    // window controls.
+    for rect in [
+        rows.save,
+        rows.load,
+        rows.add,
+        rows.line,
+        rows.color,
+        rows.select,
+        rows.delete,
+    ] {
+        assert_eq!(
+            window_action_at(panel, rect.center(), img, &buttons),
+            None,
+            "a press on a button belongs to the button"
+        );
+    }
     assert_eq!(
         window_action_at(panel, egui::pos2(414.0, 24.0), img, &buttons),
         None
@@ -121,10 +127,10 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
     );
 
     // Empty row-2 gap (between Save and Load, above the image): the only
-    // place a left press still moves the whole window. (88, 62) sits in
-    // that 38–102 gap at the default width.
+    // place a left press still moves the whole window. (62, 62) sits in
+    // that 38–86.67 gap at the default width.
     assert_eq!(
-        window_action_at(panel, egui::pos2(88.0, 62.0), img, &buttons),
+        window_action_at(panel, egui::pos2(62.0, 62.0), img, &buttons),
         Some(WindowAction::StartDrag)
     );
 }

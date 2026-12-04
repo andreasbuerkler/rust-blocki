@@ -14,7 +14,7 @@ use crate::input::{GrabRelease, PointerFrame};
 /// Minimum window size, enforced by the window manager during the native
 /// edge-resize (`with_min_inner_size` in `main`): both button rows still
 /// fit (row 1 needs 3×28 + 2×7 + 10 = 112 px; row 2 needs 2×10 margin +
-/// 6×28 + 5×3 = 203 ≤ 480, the `MIN_GAP` 3 px minimum gap of
+/// 7×28 + 6×3 = 234 ≤ 480, the `MIN_GAP` 3 px minimum gap of
 /// `button_rows`), and the image keeps a usable 66 px (86 px of rows +
 /// 66 image + 8 bottom margin, above the 10 px floor of `image_rect`).
 pub(crate) const WIN_MIN_WIDTH: f32 = 480.0_f32;

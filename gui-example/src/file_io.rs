@@ -21,8 +21,8 @@ use eframe::egui;
 
 use crate::feedback::Feedback;
 use crate::image_view::ImageView;
-use crate::model::{IMG_SIZE, Line, MAX_VIEW, MIN_VIEW, PALETTE, Rectangle};
-use crate::svg::{BuildOptions, RX, STROKE_DEFAULT, STROKE_WIDTH, build_svg, hex_color, hex_rgb};
+use crate::model::{DEFAULT_COLOR, IMG_SIZE, Line, MAX_VIEW, MIN_VIEW, Rectangle};
+use crate::svg::{BuildOptions, RX, STROKE_WIDTH, build_svg, hex_color, outline_color};
 use crate::view::clamp_view;
 
 /// The file I/O: the native Save/Load dialogs (rfd), the `std::fs`
@@ -256,7 +256,10 @@ pub(crate) fn svg_metadata(squares: &[Rectangle], lines: &[Line], view: egui::Re
                     height: round2(r.height() as f64),
                     rx: Some(round2(RX as f64)),
                     fill: Some(hex_color(sq.color)),
-                    stroke: Some(hex_rgb(STROKE_DEFAULT)),
+                    // The same derived outline the on-screen build draws
+                    // (see `outline_color`), so the saved file stays
+                    // self-describing:
+                    stroke: Some(hex_color(outline_color(sq.color))),
                     stroke_width: Some(round2(STROKE_WIDTH as f64)),
                 }
             })
@@ -450,7 +453,7 @@ fn parse_rectangles(rectangles: &[MetaRect]) -> (Vec<Rectangle>, HashMap<u32, u3
             .fill
             .as_deref()
             .and_then(color_from_hex)
-            .unwrap_or(PALETTE[0]); // first palette color, like a new square
+            .unwrap_or(DEFAULT_COLOR); // the default color (the fallback fill)
         squares.push(Rectangle {
             id: new_id,
             center: egui::pos2(rect.x as f32 + w / 2.0_f32, rect.y as f32 + h / 2.0_f32),

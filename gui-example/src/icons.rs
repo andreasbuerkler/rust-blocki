@@ -1,10 +1,13 @@
-//! The icon draws shared by all nine buttons: a simple shape picture of
+//! The icon draws shared by all ten buttons: a simple shape picture of
 //! the function each button performs (never a text glyph: shapes stay
 //! geometrically centered regardless of font metrics).
 //!
 //! Row 2 (drawn by `buttons.rs`): Save a down arrow into a tray, Load an
 //! up arrow out of a tray, Add a rectangle outline, Select a cursor
-//! arrow, Delete a trash can, Line two dots joined by a segment.
+//! arrow, Delete a trash can, Line two dots joined by a segment, Color a
+//! paintbrush. The Add and Color icons are drawn in the selected color
+//! while their tool is active (the button previews the current color),
+//! in the button foreground otherwise.
 //!
 //! Row 1 (drawn by `window.rs`): Minimize a short horizontal line,
 //! Fullscreen a screen outline, Close an ×.
@@ -128,6 +131,31 @@ pub(crate) fn delete_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
     p.line_segment(
         [c + egui::vec2(1.5, -0.5), c + egui::vec2(1.5, 4.5)],
         stroke,
+    );
+}
+
+/// Color: a paintbrush — handle, ferrule and bristle tip — "paint the
+/// rectangle under the cursor with the selected color". The brush is
+/// drawn in the selected color while the **Color** tool is active (the
+/// button previews what a click will paint) and in the button
+/// foreground otherwise (the other icons' treatment).
+pub(crate) fn color_icon(p: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
+    // Handle (top).
+    p.line_segment(
+        [c + egui::vec2(0.0, -7.0), c + egui::vec2(0.0, -2.0)],
+        egui::Stroke::new(2.0_f32, color),
+    );
+    // Ferrule (middle).
+    p.rect_filled(
+        egui::Rect::from_min_max(c + egui::vec2(-2.0, -2.0), c + egui::vec2(2.0, 0.5)),
+        egui::Rounding::same(0.5_f32),
+        color,
+    );
+    // Bristle tip (bottom), rounded.
+    p.rect_filled(
+        egui::Rect::from_min_max(c + egui::vec2(-2.6, 0.5), c + egui::vec2(2.6, 7.0)),
+        egui::Rounding::same(2.0_f32),
+        color,
     );
 }
 

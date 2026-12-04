@@ -8,8 +8,11 @@ use crate::model::{Edges, Line, LineEndpointLayout, Rectangle, RectangleHint};
 // (the `file_io` module's `svg_metadata`) are formatted from these —
 // one source of truth.
 
-/// Rectangle outline (stroke), default: a subtle dark line.
-pub(crate) const STROKE_DEFAULT: (u8, u8, u8) = (71, 85, 105); // #475569
+/// How far a rectangle's outline is shifted from its fill (see
+/// [`outline_color`]): 30% of the full 0–255 channel range —
+/// `255 × 0.3 = 76.5`, written as the exactly-representable literal
+/// `76.5_f32`, so the shift is exact for every integer channel.
+pub(crate) const OUTLINE_DELTA: f32 = 76.5_f32;
 
 /// Rectangle outline when the outline band is hovered / being resized:
 /// clearly darker (and thicker), so a left press there reads as "resize".
@@ -37,10 +40,10 @@ pub(crate) const STROKE_EDGE_HOVER_WIDTH: f32 = 1.6_f32;
 /// takes no preview).
 pub(crate) const PREVIEW_OPACITY: f32 = 0.5_f32;
 
-/// Stroke of a placed line (and of the Line tool's live preview): the
-/// same blue as the center-hover fill, so a line reads as an interaction
-/// affordance rather than artwork.
-pub(crate) const LINE_STROKE: (u8, u8, u8) = (37, 99, 235); // #2563eb
+/// Stroke of a placed line (and of the Line tool's live preview): a
+/// neutral dark tone (Carbon Black) that reads as artwork rather than
+/// an interaction affordance.
+pub(crate) const LINE_STROKE: (u8, u8, u8) = (31, 31, 31); // #1f1f1f
 
 /// Stroke width of a placed line (SVG units): clearly wider than a
 /// square's default outline (`STROKE_WIDTH`), so a line stays readable
@@ -63,6 +66,25 @@ pub(crate) fn hex_color(c: egui::Color32) -> String {
 /// `#rrggbb` from an `(r, g, b)` tuple.
 pub(crate) fn hex_rgb(rgb: (u8, u8, u8)) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2)
+}
+
+/// A rectangle's outline: its fill **30% darker** — each channel moved
+/// `OUTLINE_DELTA` (30% of the full 0–255 range) down. A channel that
+/// cannot be darkened (the shift would fall below 0) is moved **30%
+/// lighter** instead, so the outline always differs from the fill in a
+/// visible way: every `COLOR_CHOICES` color darkens on all three
+/// channels, so the lighten branch only fires for fills carried over
+/// from older saved files (e.g. the removed Onyx `#0b0a0a` → `#585757`).
+pub(crate) fn outline_color(fill: egui::Color32) -> egui::Color32 {
+    let shift = |c: u8| {
+        let v = c as f32;
+        if v >= OUTLINE_DELTA {
+            (v - OUTLINE_DELTA).round() as u8
+        } else {
+            (v + OUTLINE_DELTA).round() as u8
+        }
+    };
+    egui::Color32::from_rgb(shift(fill.r()), shift(fill.g()), shift(fill.b()))
 }
 
 /// Grid lines (graph paper) covering `view`: one line at every multiple of
@@ -213,7 +235,8 @@ impl<'a> BuildOptions<'a> {
 /// reconstruction data (see the `file_io` module's `svg_metadata`). The
 /// on-screen build never carries the metadata.
 ///
-/// Every square carries a subtle outline (`STROKE_DEFAULT`); `hint`
+/// Every square carries an outline 30% darker than its own fill
+/// (`outline_color`); `hint`
 /// (the hovered square + edges, a screen aid — never passed by the save
 /// path) is drawn *inside the SVG* as a press cue: center → hover fill
 /// (`FILL_CENTER_HOVER`); edge → one `<line>` per edge the pointer is
@@ -364,8 +387,9 @@ pub(crate) fn build_svg(
         } else {
             hex_color(sq.color)
         };
-        // The rect keeps its default outline — the hover cue is drawn on
-        // top, never a restyled stroke:
+        // The rect's outline is 30% darker than its own fill (see
+        // `outline_color`) — the hover cue is drawn on top, never a
+        // restyled stroke:
         svg.push_str(&format!(
             r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" stroke="{}" stroke-width="{:.1}"/>"##,
             r.min.x,
@@ -374,7 +398,7 @@ pub(crate) fn build_svg(
             r.height(),
             RX,
             fill,
-            hex_rgb(STROKE_DEFAULT),
+            hex_color(outline_color(sq.color)),
             STROKE_WIDTH
         ));
         if let Some(RectangleHint { edges, .. }) = hint {
@@ -386,7 +410,10 @@ pub(crate) fn build_svg(
     // color the click will place.
     if let Some(sq) = preview {
         let r = sq.rect();
-        let c = hex_color(sq.color);
+        let fill = hex_color(sq.color);
+        // The ghost shows exactly what a click will place: the fill
+        // plus its derived outline (both at 50% opacity):
+        let stroke = hex_color(outline_color(sq.color));
         svg.push_str(&format!(
             r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" fill-opacity="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
             r.min.x,
@@ -394,9 +421,9 @@ pub(crate) fn build_svg(
             r.width(),
             r.height(),
             RX,
-            c,
+            fill,
             PREVIEW_OPACITY,
-            c,
+            stroke,
             PREVIEW_OPACITY,
             STROKE_WIDTH
         ));

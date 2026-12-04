@@ -1,6 +1,7 @@
 //! The left-click tool interactions of the `ImageView` class — the
-//! Select / Add / Delete / Line handling (the square grab and the
-//! placement and removal of squares and lines) and the tool cursors —
+//! Select / Add / Delete / Line / Color handling (the square grab, the
+//! placement and removal of squares and lines, and the recoloring of
+//! squares) and the tool cursors —
 //! as methods on [`super::ImageView`], sharing its `doc` / `render` /
 //! `interaction` state with the render and view code in [`super`].
 //!
@@ -12,7 +13,7 @@
 
 use eframe::egui;
 
-use super::ImageView;
+use super::{ColorTool, ImageView};
 use crate::input::{GrabRelease, PointerFrame};
 use crate::model::{
     DragState, LINE_HIT_PX, LineEndpointLayout, Rectangle, RectangleHint, Tool, anchor_and_dir,
@@ -247,7 +248,8 @@ impl ImageView {
     /// `preview` holds the ghost of the square the click would place —
     /// centered on the cursor, side `next_square_side` (the exact size the click will
     /// place — pre-rolled, consumed and re-rolled by `add_square_at`),
-    /// and the exact color the click will get (`next_square_color`).
+    /// and the **Color** tool's selected color (the same one the click
+    /// will apply — threaded in as `color` from the app shell).
     ///
     /// "Really held" is the `ghost_gate` gate of the `Window`'s
     /// `GrabRelease` state (the pure state machine `primary_really_held`
@@ -277,6 +279,7 @@ impl ImageView {
         img_rect: egui::Rect,
         tool: Tool,
         grab: &mut GrabRelease,
+        color: egui::Color32,
     ) {
         if tool != Tool::Add {
             // A stale preview (switched away from the Add tool) is a
@@ -296,7 +299,7 @@ impl ImageView {
             // Cursor screen point → SVG units at the current view (the
             // same mapping `update_square_drag` uses for its hit test).
             let center = screen_to_svg(self.doc.view, img_rect, pos);
-            self.doc.add_square_at(center);
+            self.doc.add_square_at(center, color);
             self.render.content_dirty = true;
         }
         // Is the primary button *really* held? A real hold hides the
@@ -325,7 +328,7 @@ impl ImageView {
                     id: 0, // a ghost, not a real square — the id is unused
                     center: screen_to_svg(self.doc.view, img_rect, p),
                     size: egui::vec2(self.doc.add.next_square_side, self.doc.add.next_square_side),
-                    color: self.doc.add.next_square_color(),
+                    color,
                 })
         };
         if preview != self.interaction.preview {
@@ -556,6 +559,74 @@ impl ImageView {
         }
     }
 
+    /// Interact with the image with the **left** mouse button while the
+    /// **Color** tool is active: a click on a rectangle recolors it to
+    /// the currently selected color (the Color button's dropdown choice
+    /// — threaded in as `color_tool.color`, owned by the `Buttons`
+    /// class); a click
+    /// in empty image space (or over the open dropdown) does nothing.
+    ///
+    /// Driven from the raw primary-pointer state, exactly like the
+    /// Delete tool in `update_delete` — one-shot on the press frame, no
+    /// egui claim — so it cannot leave a stale interaction behind. The
+    /// target rectangle is highlighted the same way the Delete tool
+    /// highlights its target (the shared `hint` screen aid — the
+    /// Select tool's non-Select cleanup clears it every frame, so this
+    /// method re-sets it on its active path), so the user sees which
+    /// rectangle a left click would recolor; the hint is kept after a
+    /// successful recolor (the pointer is still over the rectangle,
+    /// which now shows its new color).
+    ///
+    /// `color_tool` carries the selected color and the open
+    /// dropdown's rect (`None` while it is closed): a pointer over the
+    /// open dropdown is excluded from the hit test — the swatch claims
+    /// are registered after the canvas claim, so a swatch over the
+    /// image wins the click, but this method is claim-free, so the
+    /// exclusion is geometric.
+    pub fn update_color(
+        &mut self,
+        ui: &mut egui::Ui,
+        img_rect: egui::Rect,
+        tool: Tool,
+        color_tool: ColorTool,
+    ) {
+        if tool != Tool::Color {
+            // The shared `hint` is owned by the Select tool: the
+            // non-Select early return of `update_square_drag` (which
+            // runs first, see `show_texture`) clears it every frame —
+            // the same invariant the Delete tool's `line_hint` relies
+            // on. This method must not clear it itself: it also runs
+            // every frame while the Select tool is active.
+            return;
+        }
+        let frame = PointerFrame::snapshot(ui);
+        // The rectangle under the pointer (frontmost first) — the
+        // shared hit test (see `frontmost_hit`), which only hits
+        // inside the image rect; a pointer over the open dropdown is
+        // excluded geometrically (see `color_tool.menu`).
+        let hit = frame
+            .pos
+            .filter(|pos| !color_tool.menu.is_some_and(|r| r.contains(*pos)))
+            .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect));
+        if hit != self.interaction.hint {
+            self.interaction.hint = hit;
+            self.render.content_dirty = true;
+        }
+        if frame.primary_pressed
+            && let Some(pos) = frame.pos
+            && img_rect.contains(pos)
+            && let Some(RectangleHint { id, .. }) = hit
+        {
+            // The frontmost rectangle under the cursor (the one the
+            // hover hint highlights) is recolored — a pure state
+            // change (the saved file already persists the fill). A
+            // press in empty image space (or over the dropdown) does
+            // nothing.
+            self.doc.set_square_color(id, color_tool.color);
+            self.render.content_dirty = true;
+        }
+    }
+
     /// The first placed line whose on-screen segment (the two endpoint
     /// rectangles' facing edges — spaced evenly along the edge when
     /// several lines share it — mapped to screen points at the current
@@ -576,12 +647,13 @@ impl ImageView {
         })
     }
 
-    /// Add- / Delete- / Line-tool cursor (a plain position test — no
-    /// claim, so it cannot leave a stale interaction): a crosshair over
-    /// the image, outside the buttons and the resize bands, tells the
-    /// user a left click acts on the image — Add places a new square at
-    /// the cursor position, Delete removes the square or the line under
-    /// the cursor, Line connects two rectangles.
+    /// Add- / Delete- / Line- / Color-tool cursor (a plain position test
+    /// — no claim, so it cannot leave a stale interaction): a crosshair
+    /// over the image, outside the buttons and the resize bands, tells
+    /// the user a left click acts on the image — Add places a new square
+    /// at the cursor position, Delete removes the square or the line
+    /// under the cursor, Line connects two rectangles, Color recolors
+    /// the rectangle under the cursor.
     /// With `bands_active = false` (full screen — the caller sends no
     /// BeginResize there) the crosshair covers the whole image: the
     /// 16 px corner bands no longer shadow its corner slivers.
@@ -595,7 +667,7 @@ impl ImageView {
         tool: Tool,
     ) {
         let frame = PointerFrame::snapshot(ui);
-        if (tool == Tool::Add || tool == Tool::Delete || tool == Tool::Line)
+        if (tool == Tool::Add || tool == Tool::Delete || tool == Tool::Line || tool == Tool::Color)
             && let Some(pos) = frame.pos
             && img_rect.contains(pos)
             && !buttons.iter().any(|b| b.contains(pos))

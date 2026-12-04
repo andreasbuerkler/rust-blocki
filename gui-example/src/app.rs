@@ -10,17 +10,22 @@
 //!
 //! - Save/Load clicks (`Buttons::save_load_buttons` → [`IoAction`]) are
 //!   routed to the `FileIo` class's `save` / `load`;
-//! - the active tool (`Buttons::tool`) is passed to the image view's
-//!   per-frame interaction methods;
-//! - the phantom-hold state (`Window::grab_release_mut`) is threaded
-//!   into `ImageView::show_svg` → `update_add`.
+//! - the per-frame tool input ([`crate::image_view::ToolFrame`]) is
+//!   built each frame from the active tool and the Color tool's input
+//!   (the selected color and the open dropdown's rect, built from
+//!   `Buttons::tool` / `color` / `color_menu_open` as
+//!   [`crate::image_view::ColorTool`]) and the phantom-hold state
+//!   (`Window::grab_release_mut`), and threaded into
+//!   `ImageView::show_svg` (→ `update_add` / `update_color`); the Color
+//!   dropdown itself is drawn by `Buttons::color_menu` after the canvas
+//!   claim (so a swatch over the image wins its click);
 
 use eframe::egui;
 
 use crate::buttons::{Buttons, IoAction, Tooltips, button_rows, file_name_label};
 use crate::feedback::Feedback;
 use crate::file_io::{FileIo, file_name_of};
-use crate::image_view::{ImageView, image_rect};
+use crate::image_view::{ColorTool, ImageView, ToolFrame, image_rect};
 use crate::window::{WIN_RADIUS, Window};
 
 /// The app shell (see the module docs): the window, the buttons, the
@@ -30,7 +35,8 @@ pub struct App {
     /// Whole-window move/resize, the resize-band cursor, and the Close /
     /// Minimize / Fullscreen control buttons.
     window: Window,
-    /// Save / Load / Add / Line / Select / Delete and the active tool.
+    /// Save / Load / Add / Line / Color / Select / Delete and the active
+    /// tool (plus the Color tool's selected color and dropdown state).
     buttons: Buttons,
     /// The SVG image: document, texture, zoom/pan, square interaction.
     image: ImageView,
@@ -142,30 +148,44 @@ impl eframe::App for App {
                 // the corner slivers they share (Close in the top-right
                 // corner; for the claimed widgets, egui registration order =
                 // hit priority, last = topmost).
-                self.image.show_svg(
-                    ui,
-                    img_rect,
-                    self.buttons.tool(),
-                    self.window.grab_release_mut(),
-                );
+                // The per-frame tool input for the canvas (see
+                // `ToolFrame`): the active tool and the Color tool's
+                // state from the `Buttons` class — the open dropdown's
+                // rect makes the claim-free `update_color` exclude a
+                // pointer over it (the swatch claims — registered
+                // after this canvas claim, below — win the click; the
+                // exclusion is geometric) — and the Add tool's
+                // phantom-hold state from the `Window` class.
+                let tool_frame = ToolFrame {
+                    tool: self.buttons.tool(),
+                    grab: self.window.grab_release_mut(),
+                    color_tool: ColorTool {
+                        color: self.buttons.color(),
+                        menu: self
+                            .buttons
+                            .color_menu_open()
+                            .then(|| self.buttons.color_menu_rect(rows.color, panel.width())),
+                    },
+                };
+                self.image.show_svg(ui, img_rect, tool_frame);
 
                 // Two button rows (see `button_rows`): row 1 (y 10–38)
                 // holds the window controls in the top-right corner —
                 // Minimize 400–428, Fullscreen 435–463, Close 470–498 (fixed
-                // 7 px gaps); row 2 (y 48–76) holds the six icon buttons
-                // Save, Load, Add, Line, Select, Delete (64 px gaps at the
-                // default 508 px width, 58.4 px at the minimum width).
+                // 7 px gaps); row 2 (y 48–76) holds the seven icon buttons
+                // Save, Load, Add, Line, Color, Select, Delete (48.67 px
+                // gaps at the default 508 px width, 44 px at the minimum
+                // width).
                 // The button tooltips: collected over the rows and drawn
                 // last, on top of everything (see `Tooltips`).
                 let mut tips = Tooltips::new(panel.width());
-                self.buttons.tool_buttons(
-                    ui,
-                    rows.add,
-                    rows.line,
-                    rows.select,
-                    rows.delete,
-                    &mut tips,
-                );
+                self.buttons.tool_buttons(ui, rows, &mut tips);
+                // The Color button's 12-color dropdown (while open): the
+                // swatch claims register after the canvas claim, so a
+                // swatch over the image wins the click; a press outside
+                // the menu and the Color button closes it (see
+                // `color_menu`).
+                self.buttons.color_menu(ui, rows.color);
                 // Save/Load: the buttons report the click, the shell routes
                 // it to the file I/O class.
                 match self.buttons.save_load_buttons(

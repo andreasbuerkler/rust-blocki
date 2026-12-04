@@ -21,7 +21,7 @@ works, the geometry, the mechanisms, and the test list) are in
 - Two rows at the top of the window (`button_rows`):
   - **row 1** (y 10–38): only Minimize / Fullscreen / Close, right-aligned
     in the top-right corner, fixed 7 px gaps;
-  - **row 2** (y 48–76): Save / Load / Add / Line / Select / Delete,
+  - **row 2** (y 48–76): Save / Load / Add / Line / Color / Select / Delete,
     left-aligned from the left margin, width-adaptive gaps — **all the
     same 28×28 icon size**.
 - The icons are drawn as shapes, never glyphs.
@@ -43,10 +43,19 @@ works, the geometry, the mechanisms, and the test list) are in
 - **SVG-only:** squares and lines are `<rect>`/`<line>` inside the built
   SVG, rasterized into one texture — **no egui widgets or painter shapes**
   for them (stated twice by the user).
+- **Rectangle outline:** 30% darker than the rectangle's own fill — per
+  channel, 30% of the full 0–255 range; a channel too dark to be
+  darkened is lightened by 30% instead (no current palette color
+  reaches this — only fills from older saved files). It follows the
+  stored fill everywhere: placed squares, the Add ghost preview, the
+  center-hover rect and the saved-file metadata.
 
 ## Tool model
 
-- **Add:** cursor-centered placement + ghost preview.
+- **Add:** cursor-centered placement + ghost preview; the new square
+  gets the **Color** tool's selected color (one of the 8
+  `COLOR_CHOICES`; the default selection is Platinum,
+  `DEFAULT_COLOR`).
 - **Select** (default): move/resize.
 - **Delete:** click removes the hinted frontmost square, or a placed
   line in empty image space. The delete target is highlighted on hover
@@ -62,7 +71,12 @@ works, the geometry, the mechanisms, and the test list) are in
   a line is the Delete tool's job; deleting a rectangle removes its
   lines; several lines between the same pair are allowed (each gets its
   own slot on the shared edges).
-- Crosshair over the image for Add/Delete/Line.
+- **Color:** left click on a rectangle recolors it to the selected color
+  (chosen on the Color button's 8-swatch dropdown (6 + 2) — the swatches
+  register claims only while the dropdown is open); the hinted frontmost
+  rectangle is the target, like Delete; a click in empty image space
+  does nothing.
+- Crosshair over the image for Add/Delete/Line/Color.
 - Double-click view-reset is **Select-only**.
 - `update_square_drag`’s early return must **not** clear the Line tool’s
   pending endpoint / preview (`update_line` owns those — the per-frame
@@ -97,7 +111,8 @@ works, the geometry, the mechanisms, and the test list) are in
 ## Claims
 
 - Per frame only the canvas (Select-tool hover/zoom/double-click,
-  `Sense::click_and_drag()`) and the 9 buttons register egui claims.
+  `Sense::click_and_drag()`) and the 10 buttons register egui claims
+  (plus the Color dropdown's 8 swatches while it is open).
 - Hover, tooltips and zoom gate on geometric pointer tests
   (`contains_pointer()` / `interact_pos()`), never `hovered()` (they must
   survive a native window move/resize).

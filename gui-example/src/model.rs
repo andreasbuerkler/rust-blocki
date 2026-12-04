@@ -303,7 +303,8 @@ pub(crate) enum Tool {
     /// outline band (resize).
     Select,
     /// Place new squares: a left click on the image adds a square at the
-    /// cursor position.
+    /// cursor position in the **Color** tool's selected color (one of
+    /// [`COLOR_CHOICES`]).
     Add,
     /// Remove squares and lines: a left click on the image deletes the
     /// square under the cursor, or a placed line in empty image space —
@@ -317,6 +318,12 @@ pub(crate) enum Tool {
     /// share it — see `LineEndpointLayout`), a click on the first rectangle
     /// or on empty image space cancels.
     Line,
+    /// Recolor rectangles: a left click on a rectangle sets it to the
+    /// currently selected color (one of [`COLOR_CHOICES`], picked on
+    /// the Color button's dropdown — see `Buttons::color_menu`); the
+    /// rectangle under the cursor is highlighted the same way the Delete
+    /// tool highlights its target (see `ImageView::update_color`).
+    Color,
 }
 
 /// The in-flight left-drag interaction with a square (Select tool), held
@@ -376,18 +383,27 @@ pub(crate) const SQ_SIDE_MIN: f32 = 16.0_f32;
 
 pub(crate) const SQ_SIDE_MAX: f32 = 42.0_f32;
 
-/// The palette of new squares (cycled by id, see `Document::add_square_at`):
-/// fixed colors — egui 0.29's `Color32` has no HSV constructor.
-/// `PALETTE[0]` is also the fallback fill when a saved SVG's rectangle
-/// color is missing or unparseable (see `parse_saved_svg`).
-pub(crate) const PALETTE: [egui::Color32; 6] = [
-    egui::Color32::from_rgb(255, 214, 90),
-    egui::Color32::from_rgb(94, 225, 145),
-    egui::Color32::from_rgb(255, 122, 89),
-    egui::Color32::from_rgb(125, 185, 255),
-    egui::Color32::from_rgb(244, 114, 182),
-    egui::Color32::from_rgb(235, 235, 245),
+/// The 8 colors a rectangle can have — the **Color** tool's dropdown
+/// choices (see `Buttons::color_menu`) and the color the **Add** tool
+/// gives each new square: every color a rectangle can have is
+/// therefore selectable (Cool Steel, Old Rose, Vanilla Custard, Tangerine
+/// Dream, Sky Surge, Muted Teal, Thistle and Platinum).
+pub(crate) const COLOR_CHOICES: [egui::Color32; 8] = [
+    egui::Color32::from_rgb(0x9C, 0xAF, 0xB7), // Cool Steel
+    egui::Color32::from_rgb(0xD1, 0x7B, 0x88), // Old Rose
+    egui::Color32::from_rgb(0xFF, 0xEF, 0xAD), // Vanilla Custard
+    egui::Color32::from_rgb(0xE5, 0x8F, 0x65), // Tangerine Dream
+    egui::Color32::from_rgb(0x58, 0xB7, 0xDA), // Sky Surge
+    egui::Color32::from_rgb(0x98, 0xCB, 0xB4), // Muted Teal
+    egui::Color32::from_rgb(0xCF, 0xBA, 0xE1), // Thistle
+    egui::Color32::from_rgb(0xEB, 0xEB, 0xEB), // Platinum
 ];
+
+/// The default selected color — Platinum, the last `COLOR_CHOICES`
+/// entry: the **Color** tool's selection at startup (`Buttons::new`)
+/// and the fallback fill when a saved SVG's rectangle color is missing
+/// or unparseable (see `parse_saved_svg`).
+pub(crate) const DEFAULT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xEB, 0xEB, 0xEB);
 
 /// The square's on-screen rect at the current zoom: its SVG rect mapped
 /// into `img_rect`. (Built from min/max — `from_center_size` with a

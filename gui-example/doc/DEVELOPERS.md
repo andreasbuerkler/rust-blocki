@@ -35,18 +35,18 @@ split into small modules:
 | [src/main.rs](../src/main.rs) | entry point only: window options + `App::new` |
 | [src/app.rs](../src/app.rs) | the thin `App` shell composing the four domain classes and routing Save/Load clicks, the active tool and the phantom-hold state between them |
 | [src/window.rs](../src/window.rs) | the `Window` class: window move/resize bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*` consts |
-| [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, `button_rows` two-row geometry, `round_button` (the `*_icon` draws live in `icons`), and the `Tooltips` collector (the button hover texts — geometric gate, drawn last, on top) |
+| [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, the Color tool's selected color and its 8-color dropdown (`color_menu`/`color_menu_rect`), `button_rows` two-row geometry, `round_button` (the `*_icon` draws live in `icons`), and the `Tooltips` collector (the button hover texts — geometric gate, drawn last, on top) |
 | [src/document.rs](../src/document.rs) | the `Document` class: the squares, the lines between them, the view, and the **Add** roll machinery (`AddState`: the next square/line ids, the pre-rolled placement side, the xorshift64* RNG) |
-| [src/image_view/mod.rs](../src/image_view/mod.rs) | the `ImageView` class (over the `Document`): the render state (the SVG texture + its screen-aid content), view manipulation (zoom/pan, the double-click reset), the IO bridge (`save_inputs`, `apply_load`), `image_rect`, and the `tools` submodule |
-| [src/image_view/tools.rs](../src/image_view/tools.rs) | the `ImageView` tool interactions: the 11 left-click methods (the `update_square_drag`/`update_add`/`update_delete`/`update_line` updates and their grab/hint/drag helpers, the `clear_*` cleanups, `update_tool_cursor`), as methods on `ImageView` |
+| [src/image_view/mod.rs](../src/image_view/mod.rs) | the `ImageView` class (over the `Document`): the render state (the SVG texture + its screen-aid content), view manipulation (zoom/pan, the double-click reset), the IO bridge (`save_inputs`, `apply_load`), `image_rect`, the per-frame tool-input bundle (`ToolFrame` + `ColorTool`), and the `tools` submodule |
+| [src/image_view/tools.rs](../src/image_view/tools.rs) | the `ImageView` tool interactions: the 12 left-click methods (the `update_square_drag`/`update_add`/`update_delete`/`update_line`/`update_color` updates and their grab/hint/drag helpers, the `clear_*` cleanups, `update_tool_cursor`), as methods on `ImageView` |
 | [src/input.rs](../src/input.rs) | the shared pointer-input layer: `PointerFrame` (the per-frame pointer snapshot), the pure `primary_really_held` gate (real hold vs. phantom hold), and `GrabRelease` (the `Window`'s phantom-hold state after a native move/resize) |
 | [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the `<metadata>` JSON schema and its parser) and the Save/Load feedback status |
 | [src/layout.rs](../src/layout.rs) | window layout geometry: the shared button-rows/image margins, row height, row gaps and bottom margin — the single source of truth for the y 10–38 / y 48–76 button rows and the y 86 image top |
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
-| [src/icons.rs](../src/icons.rs) | the nine button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments |
+| [src/icons.rs](../src/icons.rs) | the ten button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments (the Add and Color draws take the selected color while their tool is active, the button foreground otherwise) |
 | [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
-| [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts |
+| [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) |
 
 **Dependencies:** `eframe` 0.29, `egui_extras` 0.29 (with the `svg`
 feature), `rfd` 0.15 (native file dialogs), `serde` + `serde_json`
@@ -97,7 +97,9 @@ that test file — it stops being compiled into the crate with no error (see
 [Gotchas](#gotchas-egui-029)).
 
 **Coverage:** the SVG builder (grid-only render, grid-free save, one
-`<rect>` per square, custom viewBox/raster size, hover-hint styling (center
+`<rect>` per square with its fill-derived outline, the `outline_color`
+derivation (30% darker per channel, lighter where darkening is impossible),
+custom viewBox/raster size, hover-hint styling (center
 fill, per-edge highlight lines), the Add-preview ghost — 50%-opacity, on top
 of the squares, never saved — and the Line tool (the placed line rendered
 from facing edge to facing edge below the squares, lines sharing one
@@ -111,7 +113,8 @@ without or with invalid metadata, malformed rectangle entries skipped
 with ids kept contiguous 1..n, out-of-range saved-view clamping,
 hex-color parsing); the document's Add roll (the pre-rolled placement side
 — the placed square is exactly the size the preview showed, a fresh side is
-rolled for the next placement — and the line bookkeeping: `add_line` allows
+rolled for the next placement — and it carries the color `add_square_at`
+was given — and the line bookkeeping: `add_line` allows
 several lines between the same pair and rejects self-loops,
 `remove_line` removes exactly one
 line by id, `remove_lines_for_rect` drops exactly the attached lines,
@@ -140,7 +143,7 @@ placed line is restyled in place with the edge-hover idiom — the darker,
 thicker stroke — while the other lines keep theirs and the save path
 never carries the restyle), and the hint-clearing invariant (the
 `update_delete` early return clears the hint; `clear_non_select_state`
-must not — no spurious per-frame re-raster); the row-1 file-name label
+must not — no spurious per-frame re-raster); the Color tool (`set_square_color` recolors the target only and reports unknown ids, `COLOR_CHOICES` are the 8 specified distinct colors and `DEFAULT_COLOR` (Platinum, the saved-file fallback) is one of them, `color_menu_rect` is below, centered and clamped); the row-1 file-name label
 (`file_name_of` shows the last path component — componentless paths like
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
