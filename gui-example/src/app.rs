@@ -24,7 +24,7 @@ use eframe::egui;
 
 use crate::buttons::{Buttons, IoAction, Tooltips, button_rows, file_name_label};
 use crate::feedback::Feedback;
-use crate::file_io::{FileIo, file_name_of};
+use crate::file_io::{FileIo, file_format_version_string, file_name_of};
 use crate::image_view::{ColorTool, ImageView, ToolFrame, image_rect};
 use crate::window::{WIN_RADIUS, Window};
 
@@ -88,13 +88,16 @@ impl eframe::App for App {
         let (load_status, load_hover) =
             Feedback::label(self.io.load_feedback(), now, "Loaded", "Load an image");
         // The row-1 center file-name label (see `file_name_label`):
-        // the loaded or last-saved file's name, "not saved" in a fresh
-        // session (no successful save or load yet). Owned strings,
-        // because the panel closure borrows `self` mutably.
+        // the loaded or last-saved file's name — "not saved" in a fresh
+        // session (no successful save or load yet) — followed by the
+        // saved-file format version (`FILE_FORMAT_VERSION` as a string).
+        // Owned strings, because the panel closure borrows `self`
+        // mutably.
         let (file_label, file_path) = match self.io.current_file() {
             Some(path) => (file_name_of(path), Some(path.display().to_string())),
             None => ("not saved".to_owned(), None),
         };
+        let format_version = file_format_version_string();
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none()) // transparent: we paint the background ourselves
@@ -206,12 +209,14 @@ impl eframe::App for App {
 
                 // Row-1 center file-name label: the loaded or last-saved
                 // file's name ("not saved" until the first successful save
-                // or load), centered in row 1 between the left edge and the
-                // window controls (see `file_name_label`).
+                // or load) followed by the saved-file format version,
+                // centered in row 1 between the left edge and the window
+                // controls (see `file_name_label`).
                 file_name_label(
                     ui,
                     panel.width(),
                     &file_label,
+                    &format_version,
                     file_path.as_deref(),
                     &mut tips,
                 );

@@ -40,15 +40,15 @@ mod tools;
 const ZOOM_SPEED: f32 = 0.001_f32;
 
 /// The **Color** tool's per-frame input (the app shell builds it from
-/// the `Buttons` state each frame): the color a click on a rectangle
-/// applies, and — while the Color button's dropdown is open — its
-/// rect, which `update_color` excludes from its hit test (a pointer
-/// over the open dropdown is not on the canvas).
+/// the `Buttons` state each frame): the color a click on a rectangle or
+/// a placed line applies, and — while the Color button's dropdown is
+/// open — its rect, which `update_color` excludes from its hit test (a
+/// pointer over the open dropdown is not on the canvas).
 #[derive(Clone, Copy)]
 pub(crate) struct ColorTool {
     /// The color the **Color** tool's click applies — and the color the
-    /// **Add** tool gives to each new square (one selected color, used
-    /// by both tools).
+    /// **Add** tool gives to each new square and the **Line** tool to
+    /// each new line (one selected color, used by all three tools).
     pub color: egui::Color32,
     /// The open dropdown's rect (while it is open) — `None` while it is
     /// closed.
@@ -153,20 +153,21 @@ struct InteractionState {
     /// is drawn with egui, and the saved file (the `file_io` module's
     /// `build_save_svg`) never carries a hint.
     hint: Option<RectangleHint>,
-    /// Delete tool (screen aid): the id of the placed line the cursor
-    /// is over (in empty image space — no square under the pointer),
-    /// restyled by [`crate::svg::build_screen_svg`] with a thicker,
-    /// darker stroke (`STROKE_EDGE_HOVER` @ `LINE_HOVER_WIDTH` — the
-    /// same restyle a square's edge hover gets), so the user sees which
-    /// line a left press would remove. Owned by `update_delete`: set on
-    /// its active path (every frame, while the pointer is inside the
-    /// image), cleared in its own early return when the tool switches
-    /// away (the same invariant as the Add tool's ghost and the Line
-    /// tool's aids — `clear_non_select_state` must not touch it,
-    /// because that cleanup also runs every frame while the Delete
-    /// tool is active), and in `apply_load` (the ids changed). Never
-    /// saved (the `file_io` module's `build_save_svg` takes no line
-    /// hint).
+    /// Delete- and Color-tool (screen aid): the id of the placed line
+    /// the cursor is over (in empty image space — no square under the
+    /// pointer), restyled by [`crate::svg::build_screen_svg`] with a
+    /// thicker, darker stroke (`STROKE_EDGE_HOVER` @ `LINE_HOVER_WIDTH`
+    /// — the same restyle a square's edge hover gets), so the user sees
+    /// which line a left press would remove (Delete) or recolor (Color).
+    /// Co-owned by `update_delete` and `update_color` (the same idiom as
+    /// the shared `hint` above): each is set on its tool's active path
+    /// (every frame, while the pointer is inside the image) and cleared
+    /// in its own early return when that tool switches away (the same
+    /// invariant as the Add tool's ghost and the Line tool's aids —
+    /// `clear_non_select_state` must not touch it, because that cleanup
+    /// also runs every frame while the Delete or the Color tool is
+    /// active), and in `apply_load` (the ids changed). Never saved (the
+    /// `file_io` module's `build_save_svg` takes no line hint).
     line_hint: Option<u32>,
     /// Placement preview (screen aid): the ghost of the square a click
     /// with the **Add** tool would place — centered on the cursor, side
@@ -192,14 +193,15 @@ struct InteractionState {
     /// would start from.
     line_pending: Option<u32>,
     /// Line tool (screen aid): the dashed preview — the `(pending,
-    /// hovered)` rectangle ids of the line the next click would commit,
-    /// or `None` (no pending endpoint, or the pointer is not over a
-    /// *different* rectangle). Drawn *inside the SVG* as a dashed
-    /// `<line>` between the two rectangles' facing edge midpoints, on
-    /// top of everything (see `build_screen_svg`); never saved (the
-    /// `file_io` module's `build_save_svg` takes no pending endpoint or
-    /// preview line).
-    line_preview: Option<(u32, u32)>,
+    /// hovered, color)` of the line the next click would commit (the
+    /// color is the one that line will get — the **Color** tool's
+    /// selected color), or `None` (no pending endpoint, or the pointer
+    /// is not over a *different* rectangle). Drawn *inside the SVG* as
+    /// a dashed `<line>` in that color between the two rectangles'
+    /// facing edge midpoints, on top of everything (see
+    /// `build_screen_svg`); never saved (the `file_io` module's
+    /// `build_save_svg` takes no pending endpoint or preview line).
+    line_preview: Option<(u32, u32, egui::Color32)>,
 }
 
 /// The SVG image: the document being edited (`doc`), its rasterized
@@ -300,9 +302,10 @@ impl ImageView {
     /// selected color and the open dropdown's rect — `None` while it is
     /// closed; see [`ColorTool`]) — `update_color` excludes a pointer
     /// over the open dropdown (the swatch claims are registered after
-    /// the canvas claim, but the tool updates are claim-free), and
+    /// the canvas claim, but the tool updates are claim-free),
     /// `update_add` colors the new square (and its preview) with the
-    /// selected color.
+    /// selected color, and `update_line` gives each new line (and its
+    /// preview) the selected color.
     pub fn show_svg(&mut self, ui: &mut egui::Ui, img: egui::Rect, tool_frame: ToolFrame<'_>) {
         // The two top button rows (row 1, top right: Minimize / Fullscreen /
         // Close; row 2: Save / Load / Add / Line / Color / Select / Delete)
@@ -495,14 +498,15 @@ impl ImageView {
         // `update_delete`); the Line tool only adds lines between
         // two rectangles (see `update_line`); the Color tool
         // recolors the highlighted (frontmost) rectangle under
-        // the cursor to the selected color (see `update_color`)
+        // the cursor — or a placed line in empty image space —
+        // to the selected color (see `update_color`)
         // — it runs last, so the Select tool's non-Select cleanup
         // (the `hint` clear in `update_square_drag`'s early
         // return) happens before it sets the shared hint.
         self.update_square_drag(ui, img_rect, tool);
         self.update_add(ui, img_rect, tool, grab, color_tool.color);
         self.update_delete(ui, img_rect, tool);
-        self.update_line(ui, img_rect, tool);
+        self.update_line(ui, img_rect, tool, color_tool.color);
         self.update_color(ui, img_rect, tool, color_tool);
     }
 

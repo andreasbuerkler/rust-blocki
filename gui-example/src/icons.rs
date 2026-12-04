@@ -4,8 +4,8 @@
 //!
 //! Row 2 (drawn by `buttons.rs`): Save a down arrow into a tray, Load an
 //! up arrow out of a tray, Add a rectangle outline, Select a cursor
-//! arrow, Delete a trash can, Line two dots joined by a segment, Color a
-//! paintbrush. The Add and Color icons are drawn in the selected color
+//! arrow, Delete a trash can, Line two dots joined by a segment, Color an
+//! artist palette. The Add and Color icons are drawn in the selected color
 //! while their tool is active (the button previews the current color),
 //! in the button foreground otherwise.
 //!
@@ -134,29 +134,26 @@ pub(crate) fn delete_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
     );
 }
 
-/// Color: a paintbrush — handle, ferrule and bristle tip — "paint the
-/// rectangle under the cursor with the selected color". The brush is
-/// drawn in the selected color while the **Color** tool is active (the
-/// button previews what a click will paint) and in the button
-/// foreground otherwise (the other icons' treatment).
+/// Color: an artist palette — a round body with four paint dabs (two
+/// at the top, two at the sides) — "paint the rectangle under the
+/// cursor with the selected color". The palette is drawn in the
+/// selected color while the **Color** tool is active (the button
+/// previews what a click will paint) and in the button foreground
+/// otherwise (the other icons' treatment).
 pub(crate) fn color_icon(p: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
-    // Handle (top).
-    p.line_segment(
-        [c + egui::vec2(0.0, -7.0), c + egui::vec2(0.0, -2.0)],
-        egui::Stroke::new(2.0_f32, color),
-    );
-    // Ferrule (middle).
-    p.rect_filled(
-        egui::Rect::from_min_max(c + egui::vec2(-2.0, -2.0), c + egui::vec2(2.0, 0.5)),
-        egui::Rounding::same(0.5_f32),
-        color,
-    );
-    // Bristle tip (bottom), rounded.
-    p.rect_filled(
-        egui::Rect::from_min_max(c + egui::vec2(-2.6, 0.5), c + egui::vec2(2.6, 7.0)),
-        egui::Rounding::same(2.0_f32),
-        color,
-    );
+    // Round palette body.
+    p.circle_stroke(c, 6.0_f32, egui::Stroke::new(1.5_f32, color));
+    // Four paint dabs: two at the top, two at the sides — the
+    // arrangement of the classic palette glyph, simplified for the
+    // button scale.
+    for dab in [
+        egui::vec2(-1.7, -2.9),
+        egui::vec2(1.7, -2.9),
+        egui::vec2(-3.3, 0.6),
+        egui::vec2(3.3, 0.6),
+    ] {
+        p.circle_filled(c + dab, 1.4_f32, color);
+    }
 }
 
 /// Line: two dots (the connected endpoints) joined by a segment.

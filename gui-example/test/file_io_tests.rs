@@ -72,6 +72,8 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
     // size and every rectangle's geometry — the same numbers as the
     // <rect> elements:
     let json: serde_json::Value = serde_json::from_str(metadata_text(&saved).unwrap()).unwrap();
+    // the format version gate is stamped in (the current version):
+    assert_eq!(json["version"], serde_json::json!("0.2.0"));
     assert_eq!(json["viewBox"], serde_json::json!([0.0, 0.0, 160.0, 160.0]));
     assert_eq!(
         json["canvas"],
@@ -198,6 +200,29 @@ fn load_rejects_files_without_usable_metadata() {
 }
 
 #[test]
+fn load_rejects_an_unparseable_fill_color() {
+    // Strict schema: an unparseable `fill` rejects the file (the old
+    // `DEFAULT_COLOR` fallback is gone — the app always writes a valid
+    // `#rrggbb`):
+    let svg = r##"<svg><metadata>{
+        "format": "squares-svg",
+        "version": "0.2.0",
+        "generator": "gui-example",
+        "viewBox": [0, 0, 160, 160],
+        "canvas": {"width": 160, "height": 160},
+        "rectangles": [
+            {"id": 1, "shape": "rect", "x": 70, "y": 70, "width": 20, "height": 20, "rx": 3, "fill": "not-a-color", "stroke": "#b32e0d", "stroke-width": 0.8}
+        ],
+        "lines": []
+    }</metadata></svg>"##;
+    let err = parse_saved_svg(svg).unwrap_err();
+    assert!(
+        err.contains("invalid fill color"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
 fn load_empty_metadata_yields_no_squares() {
     let saved = build_save_svg(
         &[],
@@ -216,18 +241,57 @@ fn load_empty_metadata_yields_no_squares() {
 
 #[test]
 fn load_clamps_an_out_of_range_saved_view() {
-    let svg = r#"<svg><metadata>{"viewBox":[500,500,100,100],"rectangles":[]}</metadata></svg>"#;
+    let svg = r#"<svg><metadata>{"format":"squares-svg","version":"0.2.0","generator":"gui-example","viewBox":[500,500,100,100],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#;
     let (_, _lines, view) = parse_saved_svg(svg).unwrap();
     // kept inside the placeable region [-240, 400]²:
     assert_eq!(
         view,
         egui::Rect::from_min_size(egui::pos2(300.0, 300.0), egui::vec2(100.0, 100.0))
     );
-    let svg = r#"<svg><metadata>{"viewBox":[0,0,2000,2000],"rectangles":[]}</metadata></svg>"#;
+    let svg = r#"<svg><metadata>{"format":"squares-svg","version":"0.2.0","generator":"gui-example","viewBox":[0,0,2000,2000],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#;
     let (_, _lines, view) = parse_saved_svg(svg).unwrap();
     // the zoom limits apply to a saved view too:
     assert_eq!(view.width(), MAX_VIEW);
     assert_eq!(view.height(), MAX_VIEW);
+}
+
+#[test]
+fn file_format_version_is_the_initial_one() {
+    // Pins the current format version: bump `FILE_FORMAT_VERSION` with
+    // every saved-format change (and update this test).
+    assert_eq!(file_format_version_string(), "0.2.0");
+}
+
+#[test]
+fn load_rejects_files_from_a_different_format_version() {
+    // A valid file with its version field mutated: a different version
+    // (major, minor or patch) is rejected with a version-mismatch
+    // error…
+    let valid = build_save_svg(
+        &[],
+        &[],
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
+        egui::vec2(640.0, 640.0),
+    );
+    for version in ["0.0.9", "0.1.0", "0.2.1", "1.0.0"] {
+        let svg = valid.replace(
+            "\"version\":\"0.2.0\"",
+            &format!("\"version\":\"{version}\""),
+        );
+        let err = parse_saved_svg(&svg).unwrap_err();
+        assert!(err.contains("version mismatch"), "unexpected error: {err}");
+    }
+    // …and a version that is not `major.minor.patch` (the old bare
+    // integer `1`, four components, non-numeric, or missing entirely)
+    // is invalid:
+    let svg = valid.replace("\"version\":\"0.2.0\"", "\"version\": 1");
+    assert!(parse_saved_svg(&svg).is_err());
+    let svg = valid.replace("\"version\":\"0.2.0\"", "\"version\": \"1.2.3.4\"");
+    assert!(parse_saved_svg(&svg).is_err());
+    let svg = valid.replace("\"version\":\"0.2.0\"", "\"version\": \"abc\"");
+    assert!(parse_saved_svg(&svg).is_err());
+    let svg = valid.replace("\"version\":\"0.2.0\",", "");
+    assert!(parse_saved_svg(&svg).is_err());
 }
 
 #[test]
@@ -293,39 +357,50 @@ fn load_roundtrip_restores_lines_between_squares() {
         id: 1,
         from: 1,
         to: 2,
+        color: egui::Color32::from_rgb(80, 200, 220),
     }];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     let saved = build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
-    // the metadata carries the line's endpoint ids:
+    // the metadata carries the line's endpoint ids and its color:
     let json: serde_json::Value = serde_json::from_str(metadata_text(&saved).unwrap()).unwrap();
-    assert_eq!(json["lines"], serde_json::json!([{ "from": 1, "to": 2 }]));
-    // …and the round trip restores it:
+    assert_eq!(
+        json["lines"],
+        serde_json::json!([{ "from": 1, "to": 2, "color": "#50c8dc" }])
+    );
+    // …and the round trip restores both:
     let (loaded, llines, lview) = parse_saved_svg(&saved).unwrap();
     assert_eq!(lview, view);
     assert_eq!(loaded.len(), 2);
     assert_eq!(llines.len(), 1);
     assert_eq!(llines[0].from, 1);
     assert_eq!(llines[0].to, 2);
+    // …including the line's own color:
+    assert_eq!(llines[0].color, egui::Color32::from_rgb(80, 200, 220));
 }
 
 #[test]
 fn parse_saved_svg_remaps_keeps_duplicate_lines_and_drops_invalid_ones() {
-    // Hand-written metadata: three rectangles with saved ids 7, 9, 11.
-    // The lines cover the valid pair, a second line for the same pair
-    // (reversed), a self-loop, a missing endpoint and a missing `from`:
+    // Hand-written metadata (strict schema): three rectangles with
+    // saved ids 7, 9, 11. The lines cover the valid pair, a second line
+    // for the same pair (reversed), a self-loop and a missing endpoint
+    // (a line with a missing `from`/`to` id is now *rejected* — see
+    // `load_rejects_a_line_with_a_missing_endpoint_id`):
     let svg = r##"<svg><metadata>{
+        "format": "squares-svg",
+        "version": "0.2.0",
+        "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
+        "canvas": {"width": 160, "height": 160},
         "rectangles": [
-            {"id": 7,  "x": 70,  "y": 70,  "width": 20, "height": 20, "fill": "#ff7a59"},
-            {"id": 9,  "x": 110, "y": 110, "width": 20, "height": 20, "fill": "#5ee191"},
-            {"id": 11, "x": 10,  "y": 10,  "width": 20, "height": 20, "fill": "#7db9ff"}
+            {"id": 7,  "shape": "rect", "x": 70,  "y": 70,  "width": 20, "height": 20, "rx": 3, "fill": "#ff7a59", "stroke": "#b32e0d", "stroke-width": 0.8},
+            {"id": 9,  "shape": "rect", "x": 110, "y": 110, "width": 20, "height": 20, "rx": 3, "fill": "#5ee191", "stroke": "#2b9060", "stroke-width": 0.8},
+            {"id": 11, "shape": "rect", "x": 10,  "y": 10,  "width": 20, "height": 20, "rx": 3, "fill": "#7db9ff", "stroke": "#4980b3", "stroke-width": 0.8}
         ],
         "lines": [
-            {"from": 7, "to": 9},
-            {"from": 9, "to": 7},
-            {"from": 7, "to": 7},
-            {"from": 7, "to": 3},
-            {"to": 9}
+            {"from": 7, "to": 9, "color": "#d6d6d6"},
+            {"from": 9, "to": 7, "color": "#d6d6d6"},
+            {"from": 7, "to": 7, "color": "#d6d6d6"},
+            {"from": 7, "to": 3, "color": "#d6d6d6"}
         ]
     }</metadata></svg>"##;
     let (squares, lines, _view) = parse_saved_svg(svg).unwrap();
@@ -343,7 +418,8 @@ fn parse_saved_svg_remaps_keeps_duplicate_lines_and_drops_invalid_ones() {
         Line {
             id: 1,
             from: 1,
-            to: 2
+            to: 2,
+            color: egui::Color32::from_rgb(214, 214, 214)
         }
     );
     assert_eq!(
@@ -351,9 +427,81 @@ fn parse_saved_svg_remaps_keeps_duplicate_lines_and_drops_invalid_ones() {
         Line {
             id: 2,
             from: 2,
-            to: 1
+            to: 1,
+            color: egui::Color32::from_rgb(214, 214, 214)
         }
     );
+}
+
+#[test]
+fn load_rejects_a_line_with_a_missing_endpoint_id() {
+    // Strict schema: a line entry without its `from` id is malformed
+    // metadata — the whole file is rejected (the older loader silently
+    // dropped such a line; the older-version tolerance is gone):
+    let svg = r##"<svg><metadata>{
+        "format": "squares-svg",
+        "version": "0.2.0",
+        "generator": "gui-example",
+        "viewBox": [0, 0, 160, 160],
+        "canvas": {"width": 160, "height": 160},
+        "rectangles": [
+            {"id": 7, "shape": "rect", "x": 70, "y": 70, "width": 20, "height": 20, "rx": 3, "fill": "#ff7a59", "stroke": "#b32e0d", "stroke-width": 0.8},
+            {"id": 9, "shape": "rect", "x": 110, "y": 110, "width": 20, "height": 20, "rx": 3, "fill": "#5ee191", "stroke": "#2b9060", "stroke-width": 0.8}
+        ],
+        "lines": [
+            {"from": 7, "to": 9, "color": "#d6d6d6"},
+            {"to": 9}
+        ]
+    }</metadata></svg>"##;
+    assert!(parse_saved_svg(svg).is_err());
+}
+
+#[test]
+fn load_rejects_an_unparseable_line_color() {
+    // Strict schema: an unparseable line `color` rejects the file (the
+    // app always writes a valid `#rrggbb`) — the line counterpart of
+    // `load_rejects_an_unparseable_fill_color`:
+    let svg = r##"<svg><metadata>{
+        "format": "squares-svg",
+        "version": "0.2.0",
+        "generator": "gui-example",
+        "viewBox": [0, 0, 160, 160],
+        "canvas": {"width": 160, "height": 160},
+        "rectangles": [
+            {"id": 7, "shape": "rect", "x": 70, "y": 70, "width": 20, "height": 20, "rx": 3, "fill": "#ff7a59", "stroke": "#b32e0d", "stroke-width": 0.8},
+            {"id": 9, "shape": "rect", "x": 110, "y": 110, "width": 20, "height": 20, "rx": 3, "fill": "#5ee191", "stroke": "#2b9060", "stroke-width": 0.8}
+        ],
+        "lines": [
+            {"from": 7, "to": 9, "color": "not-a-color"}
+        ]
+    }</metadata></svg>"##;
+    let err = parse_saved_svg(svg).unwrap_err();
+    assert!(
+        err.contains("invalid line color"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn load_rejects_a_line_with_a_missing_color() {
+    // Strict schema: `color` is a required field — a line entry without
+    // it is malformed metadata and rejects the whole file (a
+    // deserialization failure, like a missing `from`/`to`):
+    let svg = r##"<svg><metadata>{
+        "format": "squares-svg",
+        "version": "0.2.0",
+        "generator": "gui-example",
+        "viewBox": [0, 0, 160, 160],
+        "canvas": {"width": 160, "height": 160},
+        "rectangles": [
+            {"id": 7, "shape": "rect", "x": 70, "y": 70, "width": 20, "height": 20, "rx": 3, "fill": "#ff7a59", "stroke": "#b32e0d", "stroke-width": 0.8},
+            {"id": 9, "shape": "rect", "x": 110, "y": 110, "width": 20, "height": 20, "rx": 3, "fill": "#5ee191", "stroke": "#2b9060", "stroke-width": 0.8}
+        ],
+        "lines": [
+            {"from": 7, "to": 9}
+        ]
+    }</metadata></svg>"##;
+    assert!(parse_saved_svg(svg).is_err());
 }
 
 #[test]
@@ -364,14 +512,18 @@ fn load_skips_malformed_entries_and_keeps_ids_contiguous() {
     // ids from the list *index*, so this file yielded ids [1, 3] — a
     // gap that collided with `apply_load`'s `next_id = n + 1`.)
     let svg = r##"<svg><metadata>{
+        "format": "squares-svg",
+        "version": "0.2.0",
+        "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
+        "canvas": {"width": 160, "height": 160},
         "rectangles": [
-            {"id": 5, "x": 70,  "y": 70,  "width": 20, "height": 20, "fill": "#ff7a59"},
-            {"id": 6, "x": 30,  "y": 30,  "width": 0,  "height": 20, "fill": "#5ee191"},
-            {"id": 8, "x": 110, "y": 110, "width": 20, "height": 20, "fill": "#7db9ff"}
+            {"id": 5, "shape": "rect", "x": 70,  "y": 70,  "width": 20, "height": 20, "rx": 3, "fill": "#ff7a59", "stroke": "#b32e0d", "stroke-width": 0.8},
+            {"id": 6, "shape": "rect", "x": 30,  "y": 30,  "width": 0,  "height": 20, "rx": 3, "fill": "#5ee191", "stroke": "#2b9060", "stroke-width": 0.8},
+            {"id": 8, "shape": "rect", "x": 110, "y": 110, "width": 20, "height": 20, "rx": 3, "fill": "#7db9ff", "stroke": "#4980b3", "stroke-width": 0.8}
         ],
         "lines": [
-            {"from": 5, "to": 8}
+            {"from": 5, "to": 8, "color": "#d6d6d6"}
         ]
     }</metadata></svg>"##;
     let (squares, lines, _view) = parse_saved_svg(svg).unwrap();

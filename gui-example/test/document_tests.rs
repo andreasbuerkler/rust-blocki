@@ -16,9 +16,12 @@
 //! `Document::new` with a constant.
 //!
 //! And the line bookkeeping: `add_line` connects a pair (several lines
-//! between the same pair are allowed, self-loops rejected),
-//! `remove_line` removes exactly one line by id, `remove_lines_for_rect`
-//! drops exactly the lines attached to the deleted rectangle.
+//! between the same pair are allowed, self-loops rejected) and gives
+//! the new line the color it is given (the **Color** tool's currently
+//! selected color), `remove_line` removes exactly one line by id,
+//! `remove_lines_for_rect` drops exactly the lines attached to the
+//! deleted rectangle, and `set_line_color` recolors exactly one line
+//! by id — the line counterpart of `set_square_color`.
 
 use super::*;
 use crate::model::COLOR_CHOICES;
@@ -41,18 +44,18 @@ fn add_square_at_places_the_pre_rolled_side_and_rolls_the_next() {
     // the placed square is exactly the size the preview showed and
     // carries the color it was given:
     let side1 = doc.add.next_square_side;
-    doc.add_square_at(egui::pos2(50.0, 50.0), COLOR_CHOICES[3]); // Tangerine Dream
+    doc.add_square_at(egui::pos2(50.0, 50.0), COLOR_CHOICES[6]); // Tangerine Dream
     assert_eq!(doc.squares.len(), 1);
     assert_eq!(doc.squares[0].size, egui::vec2(side1, side1));
-    assert_eq!(doc.squares[0].color, COLOR_CHOICES[3]);
+    assert_eq!(doc.squares[0].color, COLOR_CHOICES[6]);
     // and a fresh in-range side is already rolled for the next
     // placement (and thus for the next preview):
     assert!(SQ_SIDE_MIN <= doc.add.next_square_side && doc.add.next_square_side <= SQ_SIDE_MAX);
     let side2 = doc.add.next_square_side;
-    doc.add_square_at(egui::pos2(60.0, 60.0), COLOR_CHOICES[6]); // Thistle
+    doc.add_square_at(egui::pos2(60.0, 60.0), COLOR_CHOICES[2]); // Thistle
     assert_eq!(doc.squares.len(), 2);
     assert_eq!(doc.squares[1].size, egui::vec2(side2, side2));
-    assert_eq!(doc.squares[1].color, COLOR_CHOICES[6]);
+    assert_eq!(doc.squares[1].color, COLOR_CHOICES[2]);
     assert!(SQ_SIDE_MIN <= doc.add.next_square_side && doc.add.next_square_side <= SQ_SIDE_MAX);
 }
 
@@ -75,29 +78,32 @@ fn doc_with_three_rects() -> Document {
 #[test]
 fn add_line_connects_a_pair_and_allows_multiple_lines_per_pair() {
     let mut doc = doc_with_three_rects();
-    // a new pair connects and gets the next line id:
-    assert!(doc.add_line(1, 2));
+    // a new pair connects and gets the next line id (and the color it
+    // was given):
+    assert!(doc.add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)));
     assert_eq!(doc.lines.len(), 1);
     assert_eq!(
         doc.lines[0],
         Line {
             id: 1,
             from: 1,
-            to: 2
+            to: 2,
+            color: egui::Color32::from_rgb(214, 214, 214)
         }
     );
     // a second line for the same pair (in either direction) is added,
     // not deduped — each gets its own slot on the shared edges at
     // render time…
-    assert!(doc.add_line(2, 1));
-    assert!(doc.add_line(1, 2));
+    assert!(doc.add_line(2, 1, egui::Color32::from_rgb(214, 214, 214)));
+    assert!(doc.add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)));
     assert_eq!(doc.lines.len(), 3);
     assert_eq!(
         doc.lines[1],
         Line {
             id: 2,
             from: 2,
-            to: 1
+            to: 1,
+            color: egui::Color32::from_rgb(214, 214, 214)
         }
     );
     assert_eq!(
@@ -105,21 +111,23 @@ fn add_line_connects_a_pair_and_allows_multiple_lines_per_pair() {
         Line {
             id: 3,
             from: 1,
-            to: 2
+            to: 2,
+            color: egui::Color32::from_rgb(214, 214, 214)
         }
     );
     // …a self-loop is a no-op…
-    assert!(!doc.add_line(1, 1));
+    assert!(!doc.add_line(1, 1, egui::Color32::from_rgb(214, 214, 214)));
     assert_eq!(doc.lines.len(), 3);
     // …and another pair gets the next id:
-    assert!(doc.add_line(2, 3));
+    assert!(doc.add_line(2, 3, egui::Color32::from_rgb(214, 214, 214)));
     assert_eq!(doc.lines.len(), 4);
     assert_eq!(
         doc.lines[3],
         Line {
             id: 4,
             from: 2,
-            to: 3
+            to: 3,
+            color: egui::Color32::from_rgb(214, 214, 214)
         }
     );
 }
@@ -127,9 +135,9 @@ fn add_line_connects_a_pair_and_allows_multiple_lines_per_pair() {
 #[test]
 fn remove_line_and_remove_lines_for_rect() {
     let mut doc = doc_with_three_rects();
-    assert!(doc.add_line(1, 2)); // id 1
-    assert!(doc.add_line(1, 3)); // id 2
-    assert!(doc.add_line(2, 3)); // id 3
+    assert!(doc.add_line(1, 2, egui::Color32::from_rgb(214, 214, 214))); // id 1
+    assert!(doc.add_line(1, 3, egui::Color32::from_rgb(214, 214, 214))); // id 2
+    assert!(doc.add_line(2, 3, egui::Color32::from_rgb(214, 214, 214))); // id 3
     assert_eq!(doc.lines.len(), 3);
     // removing a line by id…
     assert!(doc.remove_line(1));
@@ -145,7 +153,8 @@ fn remove_line_and_remove_lines_for_rect() {
         vec![Line {
             id: 2,
             from: 1,
-            to: 3
+            to: 3,
+            color: egui::Color32::from_rgb(214, 214, 214)
         }]
     );
     // a rectangle without (remaining) lines leaves the others alone:
@@ -174,4 +183,27 @@ fn set_square_color_recolors_the_target_only_and_reports_unknown_ids() {
     // COLOR_CHOICES entry is equally paintable).
     assert!(doc.set_square_color(2, before));
     assert_eq!(doc.squares[1].color, before);
+}
+
+#[test]
+fn set_line_color_recolors_the_target_only_and_reports_unknown_ids() {
+    let mut doc = doc_with_three_rects();
+    let base = egui::Color32::from_rgb(214, 214, 214);
+    assert!(doc.add_line(1, 2, base)); // id 1
+    assert!(doc.add_line(1, 3, base)); // id 2
+    let new = egui::Color32::from_rgb(80, 200, 220);
+    assert_ne!(base, new);
+    // The targeted line changes color; the others do not…
+    assert!(doc.set_line_color(1, new));
+    assert_eq!(doc.lines[0].color, new);
+    assert_eq!(doc.lines[1].color, base);
+    // …endpoints and id are untouched…
+    assert_eq!(doc.lines[0].id, 1);
+    assert_eq!((doc.lines[0].from, doc.lines[0].to), (1, 2));
+    // …an unknown id is a reported no-op…
+    assert!(!doc.set_line_color(99, new));
+    // …and recoloring back to the original color works too (every
+    // COLOR_CHOICES entry is equally paintable).
+    assert!(doc.set_line_color(1, base));
+    assert_eq!(doc.lines[0].color, base);
 }

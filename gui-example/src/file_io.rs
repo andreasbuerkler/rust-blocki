@@ -14,6 +14,13 @@
 //! The saved-file format items moved here from the `svg` module, which
 //! keeps the render-side build (`build_screen_svg`) and the shared
 //! `build_svg` builder this module's `build_save_svg` wraps.
+//!
+//! The saved format is versioned: the writer stamps
+//! `FILE_FORMAT_VERSION` (`major.minor.patch`) into the metadata JSON
+//! (`version` field) and the loader accepts only files whose stored
+//! version matches it exactly (`check_version`) — bump the constant
+//! with every change to the saved format, which immediately makes
+//! files from other versions unloadable.
 
 use std::collections::HashMap;
 
@@ -21,9 +28,58 @@ use eframe::egui;
 
 use crate::feedback::Feedback;
 use crate::image_view::ImageView;
-use crate::model::{DEFAULT_COLOR, IMG_SIZE, Line, MAX_VIEW, MIN_VIEW, Rectangle};
+use crate::model::{IMG_SIZE, Line, MAX_VIEW, MIN_VIEW, Rectangle};
 use crate::svg::{BuildOptions, RX, STROKE_WIDTH, build_svg, hex_color, outline_color};
 use crate::view::clamp_view;
+
+/// The saved-file format version (major, minor, patch): the `version`
+/// field of the metadata JSON (see [`svg_metadata`]) and the number
+/// shown next to the file name in row 1.
+///
+/// **Bump this with every change to the saved-file format** (the
+/// `svg_metadata` schema, including the `MetaDoc`/`MetaRect`/`MetaLine`
+/// field set): a file loads only when its stored version matches this
+/// one exactly (see [`check_version`]), so a bump immediately makes
+/// files from other versions unloadable.
+pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 0);
+
+/// `FILE_FORMAT_VERSION` as the `major.minor.patch` string — the form
+/// the metadata stores and the row-1 label shows.
+pub(crate) fn file_format_version_string() -> String {
+    format!(
+        "{}.{}.{}",
+        FILE_FORMAT_VERSION.0, FILE_FORMAT_VERSION.1, FILE_FORMAT_VERSION.2
+    )
+}
+
+/// Check a stored `version` (the metadata's `version` field) against
+/// the current [`FILE_FORMAT_VERSION`]: it must be exactly three
+/// non-negative integer components (major, minor, patch), all matching
+/// — a different version, a non-numeric or missing component, or an
+/// extra one rejects the file. (The loader no longer tolerates files
+/// from older versions.)
+fn check_version(stored: &str) -> Result<(), String> {
+    let mut parts = stored.split('.');
+    let mut got = [0_u32; 3];
+    for slot in got.iter_mut() {
+        *slot = parts
+            .next()
+            .and_then(|part| part.parse::<u32>().ok())
+            .ok_or_else(|| format!("invalid version \"{stored}\" (expected major.minor.patch)"))?;
+    }
+    if parts.next().is_some() {
+        return Err(format!(
+            "invalid version \"{stored}\" (expected major.minor.patch)"
+        ));
+    }
+    if (got[0], got[1], got[2]) != FILE_FORMAT_VERSION {
+        return Err(format!(
+            "version mismatch: file version {stored}, app version {} — the file was created with a different version of the app",
+            file_format_version_string()
+        ));
+    }
+    Ok(())
+}
 
 /// The file I/O: the native Save/Load dialogs (rfd), the `std::fs`
 /// read/write, the Save/Load feedback labels (shown on their buttons
@@ -71,9 +127,11 @@ impl FileIo {
     /// on-screen grid (the grid is a screen aid only), with the `viewBox`
     /// and raster size swapped to the current view, so it shows exactly
     /// what is on screen (zoom/pan included). It also carries a
-    /// `<metadata>` element with a JSON document — position, size and
-    /// style of every rectangle, the two endpoint ids of every line, plus
-    /// the viewBox — enough to reconstruct the image.
+    /// `<metadata>` element with a JSON document — the format version
+    /// (the load-time gate, see [`FILE_FORMAT_VERSION`]), position, size
+    /// and style of every rectangle, the two endpoint ids and the
+    /// color of every line, plus the viewBox — enough to reconstruct
+    /// the image.
     /// The outcome is reported briefly on the Save button
     /// (`save_feedback`).
     pub fn save(&mut self, ctx: &egui::Context, view: &ImageView) {
@@ -125,10 +183,12 @@ impl FileIo {
     /// its position, size and color, every line comes back with its two
     /// endpoint ids remapped to the new rectangle ids (a line whose
     /// endpoint is missing, or a self-loop, is dropped; several lines
-    /// between the same pair are kept), the saved `viewBox` is restored
-    /// (clamped into the zoom/placement limits), and the texture is
-    /// rebuilt on the next frame (`content_dirty`). Files without a
-    /// parseable metadata element are rejected.
+    /// between the same pair are kept) and its color, the saved
+    /// `viewBox` is restored (clamped into the zoom/placement limits),
+    /// and the texture is rebuilt on the next frame (`content_dirty`).
+    /// Files without a parseable metadata element, files from a
+    /// different format version (see [`FILE_FORMAT_VERSION`]) or files
+    /// whose rectangle fills or line colors do not parse are rejected.
     /// The outcome is reported briefly on the Load button
     /// (`load_feedback`).
     pub fn load(&mut self, ctx: &egui::Context, view: &mut ImageView) {
@@ -212,9 +272,10 @@ pub(crate) fn build_save_svg(
 }
 
 /// Compact JSON document describing the saved image well enough to
-/// reconstruct it (see [`build_save_svg`]): every rectangle's id, shape,
+/// reconstruct it (see [`build_save_svg`]): the format `version` (the
+/// load-time gate — see [`check_version`]), every rectangle's id, shape,
 /// position, size, corner radius and colors, every line's two endpoint
-/// ids, plus the `viewBox` and the canvas size.
+/// ids and its color, plus the `viewBox` and the canvas size.
 ///
 /// The document is serialized from [`MetaDoc`], [`MetaRect`] and
 /// [`MetaLine`] — the same structs the loader deserializes (see
@@ -231,36 +292,38 @@ pub(crate) fn build_save_svg(
 pub(crate) fn svg_metadata(squares: &[Rectangle], lines: &[Line], view: egui::Rect) -> String {
     let doc = MetaDoc {
         format: "squares-svg".into(),
-        version: 1,
+        // The format-version gate: a file loads only when this matches
+        // the app's `FILE_FORMAT_VERSION` exactly (see `check_version`).
+        version: file_format_version_string(),
         generator: "gui-example".into(),
-        view_box: Some([
+        view_box: [
             round2(view.min.x as f64),
             round2(view.min.y as f64),
             round2(view.width() as f64),
             round2(view.height() as f64),
-        ]),
-        canvas: Some(MetaCanvas {
+        ],
+        canvas: MetaCanvas {
             width: round2(IMG_SIZE as f64),
             height: round2(IMG_SIZE as f64),
-        }),
+        },
         rectangles: squares
             .iter()
             .map(|sq| {
                 let r = sq.rect();
                 MetaRect {
-                    id: Some(sq.id),
-                    shape: Some("rect".into()),
+                    id: sq.id,
+                    shape: "rect".into(),
                     x: round2(r.min.x as f64),
                     y: round2(r.min.y as f64),
                     width: round2(r.width() as f64),
                     height: round2(r.height() as f64),
-                    rx: Some(round2(RX as f64)),
-                    fill: Some(hex_color(sq.color)),
+                    rx: round2(RX as f64),
+                    fill: hex_color(sq.color),
                     // The same derived outline the on-screen build draws
                     // (see `outline_color`), so the saved file stays
                     // self-describing:
-                    stroke: Some(hex_color(outline_color(sq.color))),
-                    stroke_width: Some(round2(STROKE_WIDTH as f64)),
+                    stroke: hex_color(outline_color(sq.color)),
+                    stroke_width: round2(STROKE_WIDTH as f64),
                 }
             })
             .collect(),
@@ -269,6 +332,7 @@ pub(crate) fn svg_metadata(squares: &[Rectangle], lines: &[Line], view: egui::Re
             .map(|line| MetaLine {
                 from: line.from,
                 to: line.to,
+                color: hex_color(line.color),
             })
             .collect(),
     };
@@ -311,31 +375,34 @@ pub(crate) fn color_from_hex(s: &str) -> Option<egui::Color32> {
 /// ([`parse_saved_svg`]) serialize/deserialize these structs, so the
 /// saved format cannot drift between the two.
 ///
-/// The loader only *reads* `viewBox`, each rectangle's `x`/`y`/
-/// `width`/`height`/`fill`, and each line's `from`/`to`; the rest
-/// (`format`, `version`, `generator`, `canvas`, `id`, `shape`, `rx`,
-/// `stroke`, `stroke-width`) is written for completeness so the saved
-/// file stays a self-describing standalone SVG, but is deserialized and
-/// never used by the app. All of it is tolerated when missing
-/// (`#[serde(default)]`), so hand-written or older files still load.
+/// **Strict schema**: every field is required — a missing field is a
+/// serde error and rejects the file (the loader no longer tolerates
+/// hand-written or older files; the version gate is `version`, checked
+/// by [`check_version`]). The loader only *reads* `version`, `viewBox`,
+/// each rectangle's `id`/`x`/`y`/`width`/`height`/`fill`, and each
+/// line's `from`/`to`/`color`; the rest (`format`, `generator`,
+/// `canvas`, `shape`, `rx`, `stroke`, `stroke-width`) is written for
+/// completeness so the saved file stays a self-describing standalone
+/// SVG, but is deserialized and never used by the app.
 #[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct MetaDoc {
-    #[serde(default)]
+    /// The format identifier (`"squares-svg"`; informational).
     format: String,
-    #[serde(default)]
-    version: u32,
-    #[serde(default)]
+    /// The format version, `major.minor.patch` (see
+    /// [`FILE_FORMAT_VERSION`]) — a file with a different version is
+    /// rejected at load.
+    version: String,
+    /// The generator name (informational).
     generator: String,
-    #[serde(rename = "viewBox", default)]
-    view_box: Option<[f64; 4]>,
-    #[serde(default)]
-    canvas: Option<MetaCanvas>,
-    #[serde(default)]
+    /// The saved view (the on-screen `viewBox`).
+    #[serde(rename = "viewBox")]
+    view_box: [f64; 4],
+    /// The canvas size (informational — the loader ignores it).
+    canvas: MetaCanvas,
+    /// The rectangles, in document order.
     rectangles: Vec<MetaRect>,
     /// The lines between rectangles (each entry's `from`/`to` are the
-    /// endpoint rectangle ids); absent in files saved before the Line
-    /// tool — the loader tolerates it.
-    #[serde(default)]
+    /// endpoint rectangle ids and `color` the line's color).
     lines: Vec<MetaLine>,
 }
 
@@ -348,41 +415,50 @@ pub(crate) struct MetaCanvas {
 }
 
 /// One line entry of the saved-file metadata: the two endpoint rectangle
-/// ids (`from`/`to`). Both are tolerated when missing
-/// (`#[serde(default)]` → `0`, which no rectangle id can be) so
-/// hand-written files still load — the parser drops an entry whose
-/// endpoint is `0`.
+/// ids (`from`/`to`) and the line's color (`color`, `#rgb` or `#rrggbb`
+/// — must parse on load), all required — the parser still drops a line
+/// whose endpoint is not one of the file's rectangles, or a self-loop.
 #[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct MetaLine {
-    #[serde(default)]
+    /// The rectangle id the line starts at.
     from: u32,
-    #[serde(default)]
+    /// The rectangle id the line ends at.
     to: u32,
+    /// The line's color (`#rgb` or `#rrggbb`; must parse on load).
+    color: String,
 }
 
-/// One rectangle entry of the saved-file metadata. `x`, `y`, `width`,
-/// `height` are required (an entry without geometry is malformed and is
-/// rejected by serde); `fill` is optional (a missing or unparseable
-/// color falls back to a default); the rest are written for
-/// completeness and may be missing in hand-written files.
+/// One rectangle entry of the saved-file metadata — every field
+/// required (strict schema, see [`MetaDoc`]). `id` is the id the line
+/// endpoints reference; `x`/`y`/`width`/`height` the geometry (an entry
+/// with non-positive width or height is skipped on load — see
+/// [`parse_rectangles`]); `fill` the rectangle color (must parse — see
+/// [`color_from_hex`]); `shape`, `rx`, `stroke` and `stroke-width` are
+/// written for completeness and informational only.
 #[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct MetaRect {
-    #[serde(default)]
-    id: Option<u32>,
-    #[serde(default)]
-    shape: Option<String>,
+    /// The rectangle's id in the saved file (the parser reassigns
+    /// contiguous ids `1..n` and remaps the lines through it).
+    id: u32,
+    /// The shape name (`"rect"`; informational).
+    shape: String,
+    /// The top-left x.
     x: f64,
+    /// The top-left y.
     y: f64,
+    /// The width (an entry with non-positive width is skipped on load).
     width: f64,
+    /// The height (an entry with non-positive height is skipped on load).
     height: f64,
-    #[serde(default)]
-    rx: Option<f64>,
-    #[serde(default)]
-    fill: Option<String>,
-    #[serde(default)]
-    stroke: Option<String>,
-    #[serde(rename = "stroke-width", default)]
-    stroke_width: Option<f64>,
+    /// The corner radius (informational).
+    rx: f64,
+    /// The fill color (`#rgb` or `#rrggbb`; must parse on load).
+    fill: String,
+    /// The outline color (the derived fill outline; informational).
+    stroke: String,
+    /// The outline width (informational).
+    #[serde(rename = "stroke-width")]
+    stroke_width: f64,
 }
 
 /// The content of the `<metadata>` element of `svg`, or `None` when the
@@ -405,9 +481,16 @@ pub(crate) fn metadata_text(svg: &str) -> Option<&str> {
 /// the saved view (the `viewBox`, size clamped to `MIN_VIEW`–`MAX_VIEW`,
 /// then [`clamp_view`]-ed into the placeable region).
 ///
+/// **Version gate**: the metadata's `version` must equal the app's
+/// [`FILE_FORMAT_VERSION`] exactly (`major.minor.patch`, all three
+/// components) — files from other versions are rejected. The schema is
+/// strict (every field required) and an unparseable rectangle `fill`
+/// or line `color` rejects the file.
+///
 /// Fails with a human-readable message when the file has no `<metadata>`
-/// element or its JSON is not the expected document — the Load button
-/// reports that on itself (`Failed` + hover message).
+/// element, its JSON is not the expected document, the version does not
+/// match, or a rectangle's `fill` or a line's `color` does not parse —
+/// the Load button reports that on itself (`Failed` + hover message).
 ///
 /// The three phases are their own functions: `parse_rectangles` (the
 /// squares + the saved-id → new-id remap), `remap_lines` (the lines'
@@ -420,8 +503,9 @@ pub(crate) fn parse_saved_svg(
     })?;
     let doc: MetaDoc =
         serde_json::from_str(json).map_err(|err| format!("invalid metadata JSON: {err}"))?;
-    let (squares, remap) = parse_rectangles(&doc.rectangles);
-    let lines = remap_lines(&doc.lines, &remap);
+    check_version(&doc.version)?;
+    let (squares, remap) = parse_rectangles(&doc.rectangles)?;
+    let lines = remap_lines(&doc.lines, &remap)?;
     let view = clamp_saved_view(doc.view_box);
     Ok((squares, lines, view))
 }
@@ -434,7 +518,12 @@ pub(crate) fn parse_saved_svg(
 /// remap the lines' endpoint ids (written against the saved ids) are
 /// remapped through (the first entry with a saved id wins when ids are
 /// duplicated).
-fn parse_rectangles(rectangles: &[MetaRect]) -> (Vec<Rectangle>, HashMap<u32, u32>) {
+///
+/// Fails when a kept rectangle's `fill` is not a parseable hex color
+/// (strict schema — see [`color_from_hex`]).
+fn parse_rectangles(
+    rectangles: &[MetaRect],
+) -> Result<(Vec<Rectangle>, HashMap<u32, u32>), String> {
     let mut squares = Vec::new();
     // Saved-id → new-id (see the doc comment): the first entry with a
     // saved id wins when ids are duplicated.
@@ -446,14 +535,12 @@ fn parse_rectangles(rectangles: &[MetaRect]) -> (Vec<Rectangle>, HashMap<u32, u3
             continue; // skip malformed entries
         }
         let new_id = squares.len() as u32 + 1;
-        if let Some(saved_id) = rect.id {
-            remap.entry(saved_id).or_insert(new_id);
-        }
-        let color = rect
-            .fill
-            .as_deref()
-            .and_then(color_from_hex)
-            .unwrap_or(DEFAULT_COLOR); // the default color (the fallback fill)
+        remap.entry(rect.id).or_insert(new_id);
+        // Strict schema: an unparseable fill rejects the file (the app
+        // always writes a valid `#rrggbb` — the old `DEFAULT_COLOR`
+        // fallback is gone).
+        let color = color_from_hex(&rect.fill)
+            .ok_or_else(|| format!("invalid fill color \"{0}\" in the metadata", rect.fill))?;
         squares.push(Rectangle {
             id: new_id,
             center: egui::pos2(rect.x as f32 + w / 2.0_f32, rect.y as f32 + h / 2.0_f32),
@@ -461,7 +548,7 @@ fn parse_rectangles(rectangles: &[MetaRect]) -> (Vec<Rectangle>, HashMap<u32, u3
             color,
         });
     }
-    (squares, remap)
+    Ok((squares, remap))
 }
 
 /// The lines between the parsed rectangles: the saved endpoint ids
@@ -469,7 +556,10 @@ fn parse_rectangles(rectangles: &[MetaRect]) -> (Vec<Rectangle>, HashMap<u32, u3
 /// line), self-loops dropped, and ids assigned `1..n` (several lines
 /// between the same pair are kept — each gets its own slot on the
 /// shared edges at render time).
-fn remap_lines(meta: &[MetaLine], remap: &HashMap<u32, u32>) -> Vec<Line> {
+///
+/// Fails when a line's `color` is not a parseable hex color (strict
+/// schema — see [`color_from_hex`]).
+fn remap_lines(meta: &[MetaLine], remap: &HashMap<u32, u32>) -> Result<Vec<Line>, String> {
     let mut lines: Vec<Line> = Vec::new();
     for line in meta {
         let from = remap.get(&line.from).copied();
@@ -478,31 +568,29 @@ fn remap_lines(meta: &[MetaLine], remap: &HashMap<u32, u32>) -> Vec<Line> {
             (Some(from), Some(to)) if from != to => (from, to),
             _ => continue, // endpoint missing, or a self-loop → drop
         };
+        // Strict schema: an unparseable line color rejects the file
+        // (the app always writes a valid `#rrggbb`).
+        let color = color_from_hex(&line.color)
+            .ok_or_else(|| format!("invalid line color \"{0}\" in the metadata", line.color))?;
         lines.push(Line {
             id: lines.len() as u32 + 1,
             from,
             to,
+            color,
         });
     }
-    lines
+    Ok(lines)
 }
 
-/// The saved view: the `viewBox` (a missing one is the fresh
-/// `IMG_SIZE` × `IMG_SIZE` view at the origin), its size clamped to
-/// `MIN_VIEW`–`MAX_VIEW`, then [`clamp_view`]-ed into the placeable
-/// region.
-fn clamp_saved_view(view_box: Option<[f64; 4]>) -> egui::Rect {
-    let mut view = view_box
-        .map(|[x, y, w, h]| {
-            egui::Rect::from_min_size(
-                egui::pos2(x as f32, y as f32),
-                egui::vec2(w as f32, h as f32),
-            )
-        })
-        .unwrap_or(egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            egui::vec2(IMG_SIZE, IMG_SIZE),
-        ));
+/// The saved view: the `viewBox` (required in the metadata — strict
+/// schema), its size clamped to `MIN_VIEW`–`MAX_VIEW`, then
+/// [`clamp_view`]-ed into the placeable region.
+fn clamp_saved_view(view_box: [f64; 4]) -> egui::Rect {
+    let [x, y, w, h] = view_box;
+    let mut view = egui::Rect::from_min_size(
+        egui::pos2(x as f32, y as f32),
+        egui::vec2(w as f32, h as f32),
+    );
     let size = egui::vec2(
         view.width().clamp(MIN_VIEW, MAX_VIEW),
         view.height().clamp(MIN_VIEW, MAX_VIEW),

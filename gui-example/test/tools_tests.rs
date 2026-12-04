@@ -47,7 +47,9 @@ fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
         size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
-    image.doc.add_line(1, 2); // line id 1, endpoints (70, 60) and (90, 60)
+    image
+        .doc
+        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, endpoints (70, 60) and (90, 60)
     let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     // on the segment (its midpoint) and within tolerance…
     assert_eq!(image.hit_line(egui::pos2(80.0, 60.0), img_rect), Some(1));
@@ -82,7 +84,7 @@ fn the_non_select_cleanup_keeps_the_line_tool_aids() {
     // The state after the Line tool's first click (the pending
     // endpoint) and a hover over the other rectangle (the preview):
     image.interaction.line_pending = Some(1);
-    image.interaction.line_preview = Some((1, 2));
+    image.interaction.line_preview = Some((1, 2, egui::Color32::from_rgb(214, 214, 214)));
     // …plus a stale Select-tool grab and hover hint from before the
     // tool switch:
     image.interaction.drag_state = Some(DragState::Move { id: 1 });
@@ -99,7 +101,10 @@ fn the_non_select_cleanup_keeps_the_line_tool_aids() {
     // …and the Line tool's aids survive — the pending endpoint is still
     // there for the second click to commit against:
     assert_eq!(image.interaction.line_pending, Some(1));
-    assert_eq!(image.interaction.line_preview, Some((1, 2)));
+    assert_eq!(
+        image.interaction.line_preview,
+        Some((1, 2, egui::Color32::from_rgb(214, 214, 214)))
+    );
 }
 
 /// Regression: the `update_square_drag` early return (this cleanup)
@@ -143,4 +148,211 @@ fn the_delete_line_hint_clears_when_the_tool_switches_away() {
     image.render.content_dirty = false;
     image.clear_line_hint();
     assert!(!image.render.content_dirty);
+}
+
+// — Color tool: line recoloring (the new behavior) —
+//
+// These tests drive the real `update_color` (it reads the pointer
+// through `PointerFrame` from a live `Ui`). The vehicle is the same one
+// egui's own `__run_test_ui` uses — a `Context::default()` + a
+// `CentralPanel` just to obtain a real `Ui` (the tool adds no widget and
+// reads only the pointer snapshot, so nothing is rendered). The pointer
+// position / primary-button state are injected as egui events; the test
+// then asserts on the `image` state (the `update_color` contract).
+
+/// Run one frame of the **Color** tool on a headless egui context.
+/// `pos` is the pointer position for the frame, `primary_pressed` the
+/// primary-button state, `color_tool` the tool's input (the selected
+/// color and — while open — the dropdown's rect). Returns nothing: the
+/// caller asserts on the `image` state.
+fn color_frame(
+    image: &mut ImageView,
+    img_rect: egui::Rect,
+    pos: Option<egui::Pos2>,
+    primary_pressed: bool,
+    color_tool: ColorTool,
+) {
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    if let Some(pos) = pos {
+        input.events.push(egui::Event::PointerMoved(pos));
+    }
+    if primary_pressed {
+        input.events.push(egui::Event::PointerButton {
+            pos: pos.unwrap_or(egui::pos2(-1000.0, -1000.0)),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            image.update_color(ui, img_rect, Tool::Color, color_tool);
+        });
+    });
+}
+
+/// A two-rectangle fixture with one line between them (line id 1, on
+/// the on-screen segment (70, 60)–(90, 60) under the default view).
+fn two_rects_and_a_line(image: &mut ImageView) {
+    image.doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(60.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.squares.push(Rectangle {
+        id: 2,
+        center: egui::pos2(100.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image
+        .doc
+        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1
+}
+
+/// The Color tool's line recoloring: a left click on a placed line in
+/// empty image space (the `hit_line` target) recolors the line to the
+/// selected color — the line's only recolor path — and leaves the
+/// rectangles alone (a rectangle is hit-tested first, so a line click is
+/// always in empty image space).
+#[test]
+fn the_color_tool_recolors_the_line_under_the_cursor() {
+    let mut image = image();
+    two_rects_and_a_line(&mut image);
+    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    color_frame(
+        &mut image,
+        img_rect,
+        Some(egui::pos2(80.0, 60.0)), // on the on-screen segment (70, 60)–(90, 60)
+        true,
+        ColorTool {
+            color: egui::Color32::from_rgb(80, 200, 220),
+            menu: None,
+        },
+    );
+    assert_eq!(
+        image.doc.lines[0].color,
+        egui::Color32::from_rgb(80, 200, 220),
+        "the clicked line takes the selected color"
+    );
+    // …and a line click never touches a rectangle:
+    assert_eq!(
+        image.doc.squares[0].color,
+        egui::Color32::from_rgb(255, 122, 89)
+    );
+    assert_eq!(
+        image.doc.squares[1].color,
+        egui::Color32::from_rgb(255, 122, 89)
+    );
+}
+
+/// The Color tool's line hover hint: while the pointer is over a placed
+/// line (and no rectangle), the `line_hint` highlights it (so the user
+/// sees which line a click would recolor) — set on hover, cleared when
+/// the pointer moves off the line.
+#[test]
+fn the_color_tool_highlights_the_line_under_the_cursor_and_clears_it_off_line() {
+    let mut image = image();
+    two_rects_and_a_line(&mut image);
+    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let color_tool = ColorTool {
+        color: egui::Color32::from_rgb(80, 200, 220),
+        menu: None,
+    };
+    // hover the line (no press) → the hint is set…
+    color_frame(
+        &mut image,
+        img_rect,
+        Some(egui::pos2(80.0, 60.0)),
+        false,
+        color_tool,
+    );
+    assert_eq!(image.interaction.line_hint, Some(1));
+    // …and moving the pointer off the line clears it:
+    color_frame(
+        &mut image,
+        img_rect,
+        Some(egui::pos2(10.0, 10.0)),
+        false,
+        color_tool,
+    );
+    assert_eq!(image.interaction.line_hint, None);
+}
+
+/// The Color tool's hit-test order: a rectangle is always hit-tested
+/// first, so a click on a point that is both inside a rectangle and on a
+/// line recolors the rectangle (not the line) and sets the rectangle's
+/// hover hint (no line hint).
+#[test]
+fn the_color_tool_prefers_the_rectangle_over_the_line() {
+    let mut image = image();
+    two_rects_and_a_line(&mut image);
+    // A third rectangle straddles the line (it covers the segment at y 60):
+    image.doc.squares.push(Rectangle {
+        id: 3,
+        center: egui::pos2(80.0, 55.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    color_frame(
+        &mut image,
+        img_rect,
+        Some(egui::pos2(80.0, 60.0)), // inside rectangle 3 and on line 1
+        true,
+        ColorTool {
+            color: egui::Color32::from_rgb(80, 200, 220),
+            menu: None,
+        },
+    );
+    // the rectangle is recolored (it is hit-tested first)…
+    assert_eq!(
+        image.doc.squares[2].color,
+        egui::Color32::from_rgb(80, 200, 220)
+    );
+    // …the line keeps its color…
+    assert_eq!(
+        image.doc.lines[0].color,
+        egui::Color32::from_rgb(214, 214, 214)
+    );
+    // …and the rectangle's hover hint is set (no line hint):
+    assert_eq!(image.interaction.hint.map(|h| h.id), Some(3));
+    assert_eq!(image.interaction.line_hint, None);
+}
+
+/// The Color tool excludes the open dropdown from both hit tests: a
+/// pointer (or press) over the open dropdown is not on the canvas, so it
+/// recolors nothing and sets no hint.
+#[test]
+fn the_color_tool_ignores_a_press_over_the_open_dropdown() {
+    let mut image = image();
+    two_rects_and_a_line(&mut image);
+    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // The open dropdown covers the point that would otherwise hit line 1:
+    color_frame(
+        &mut image,
+        img_rect,
+        Some(egui::pos2(80.0, 60.0)),
+        true,
+        ColorTool {
+            color: egui::Color32::from_rgb(80, 200, 220),
+            menu: Some(egui::Rect::from_min_max(
+                egui::pos2(70.0, 50.0),
+                egui::pos2(100.0, 75.0),
+            )),
+        },
+    );
+    // nothing is recolored and no hint is set:
+    assert_eq!(
+        image.doc.lines[0].color,
+        egui::Color32::from_rgb(214, 214, 214)
+    );
+    assert_eq!(
+        image.doc.squares[0].color,
+        egui::Color32::from_rgb(255, 122, 89)
+    );
+    assert_eq!(image.interaction.hint, None);
+    assert_eq!(image.interaction.line_hint, None);
 }

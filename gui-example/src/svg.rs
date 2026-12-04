@@ -40,23 +40,18 @@ pub(crate) const STROKE_EDGE_HOVER_WIDTH: f32 = 1.6_f32;
 /// takes no preview).
 pub(crate) const PREVIEW_OPACITY: f32 = 0.5_f32;
 
-/// Stroke of a placed line (and of the Line tool's live preview): a
-/// neutral dark tone (Carbon Black) that reads as artwork rather than
-/// an interaction affordance.
-pub(crate) const LINE_STROKE: (u8, u8, u8) = (31, 31, 31); // #1f1f1f
+/// Stroke width of a placed line (SVG units): the same width as a
+/// square's outline (`STROKE_WIDTH`).
+pub(crate) const LINE_WIDTH: f32 = 0.8_f32;
 
-/// Stroke width of a placed line (SVG units): clearly wider than a
-/// square's default outline (`STROKE_WIDTH`), so a line stays readable
-/// next to its endpoint squares.
-pub(crate) const LINE_WIDTH: f32 = 1.6_f32;
-
-/// Stroke width of a placed line hovered with the **Delete** tool
-/// (the `line_hint` screen aid — on-screen builds only): 2× the
-/// default `LINE_WIDTH` — the same "clearly wider" factor a square's
-/// edge hover gets (`STROKE_WIDTH` → `STROKE_EDGE_HOVER_WIDTH`) — with
-/// the same `STROKE_EDGE_HOVER` color, so the line under the cursor
-/// reads as "a left press removes it".
-pub(crate) const LINE_HOVER_WIDTH: f32 = 3.2_f32;
+/// Stroke width of a placed line hovered with the **Delete** or
+/// **Color** tool (the `line_hint` screen aid — on-screen builds
+/// only): 2× the default `LINE_WIDTH` — exactly the width a square's
+/// edge hover gets (`STROKE_EDGE_HOVER_WIDTH`) — with the same
+/// `STROKE_EDGE_HOVER` color, so the line under the cursor reads as
+/// "a left press removes it" (Delete) or "a left press recolors it"
+/// (Color).
+pub(crate) const LINE_HOVER_WIDTH: f32 = 1.6_f32;
 
 /// `#rrggbb` from a `Color32` (`r()`/`g()`/`b()` are methods in egui 0.29).
 pub(crate) fn hex_color(c: egui::Color32) -> String {
@@ -72,9 +67,9 @@ pub(crate) fn hex_rgb(rgb: (u8, u8, u8)) -> String {
 /// `OUTLINE_DELTA` (30% of the full 0–255 range) down. A channel that
 /// cannot be darkened (the shift would fall below 0) is moved **30%
 /// lighter** instead, so the outline always differs from the fill in a
-/// visible way: every `COLOR_CHOICES` color darkens on all three
-/// channels, so the lighten branch only fires for fills carried over
-/// from older saved files (e.g. the removed Onyx `#0b0a0a` → `#585757`).
+/// visible way — the lighten branch fires for Carbon Black `#1f1f1f`
+/// (→ `#6c6c6c`) and for fills carried over from older saved files
+/// (e.g. the removed Onyx `#0b0a0a` → `#585757`).
 pub(crate) fn outline_color(fill: egui::Color32) -> egui::Color32 {
     let shift = |c: u8| {
         let v = c as f32;
@@ -121,11 +116,11 @@ pub(crate) struct ScreenAids {
     /// The hovered square + the edges the pointer is near
     /// (all `false` = its center).
     pub(crate) hint: Option<RectangleHint>,
-    /// The Delete tool's hovered line (the id of the placed line the
-    /// cursor is over, in empty image space) — restyled in place with a
-    /// thicker, darker stroke (`STROKE_EDGE_HOVER` @
-    /// `LINE_HOVER_WIDTH` — the same restyle a square's edge hover
-    /// gets).
+    /// The hovered line (the id of the placed line the cursor is over,
+    /// in empty image space — set by the Delete or Color tool) —
+    /// restyled in place with a thicker, darker stroke
+    /// (`STROKE_EDGE_HOVER` @ `LINE_HOVER_WIDTH` — the same restyle a
+    /// square's edge hover gets).
     pub(crate) line_hint: Option<u32>,
     /// The Add tool's placement ghost (a 50%-opacity dashed rect).
     pub(crate) preview: Option<Rectangle>,
@@ -134,8 +129,10 @@ pub(crate) struct ScreenAids {
     pub(crate) pending: Option<u32>,
     /// The Line tool's live preview: the two square ids whose facing
     /// edge midpoints the dashed segment connects (resolved against the
-    /// squares at render time).
-    pub(crate) preview_line: Option<(u32, u32)>,
+    /// squares at render time) and the color the committed line will
+    /// get (the **Color** tool's selected color — drawn at 50% opacity
+    /// so the preview shows the line's actual color).
+    pub(crate) preview_line: Option<(u32, u32, egui::Color32)>,
 }
 
 /// Build the on-screen SVG: the grid background (a screen aid), the
@@ -144,7 +141,7 @@ pub(crate) struct ScreenAids {
 /// [`build_svg`]). `aids` carries the optional press cues (see
 /// [`ScreenAids`]): `hint` restyles the hovered square in place;
 /// `line_hint` restyles the hovered placed line in place (the Delete
-/// tool's "a left press removes it" cue); a `pending` square is
+/// or Color tool's "a left press acts on it" cue); a `pending` square is
 /// highlighted like a center hover; `preview` (the
 /// Add tool's placement ghost) is drawn as a 50%-opacity dashed
 /// `<rect>` after the squares (on top); `preview_line` (the Line
@@ -178,7 +175,7 @@ pub(crate) struct BuildOptions<'a> {
     lines: &'a [Line],
     /// The hover highlight: hovered square + edges (a screen aid — on-screen builds only).
     hint: Option<RectangleHint>,
-    /// The Delete tool's hovered line (a screen aid — on-screen builds only).
+    /// The hovered line (a screen aid — on-screen builds only).
     line_hint: Option<u32>,
     /// The Add tool's placement ghost (a screen aid — on-screen builds only).
     preview: Option<Rectangle>,
@@ -187,8 +184,9 @@ pub(crate) struct BuildOptions<'a> {
     pending: Option<u32>,
     /// The Line tool's live preview: the two square ids whose facing
     /// edge midpoints the dashed segment connects (a screen aid —
-    /// on-screen builds only).
-    preview_line: Option<(u32, u32)>,
+    /// on-screen builds only), and the color the committed line will
+    /// get.
+    preview_line: Option<(u32, u32, egui::Color32)>,
 }
 
 impl<'a> BuildOptions<'a> {
@@ -344,15 +342,16 @@ pub(crate) fn build_svg(
         let Some((from_p, to_p)) = endpoints.endpoints_of(line) else {
             continue;
         };
-        // The Delete tool's hovered line (the `line_hint` screen aid —
-        // never passed by the save path) is restyled in place — thicker
-        // and darker (the same restyle a square's edge hover gets), so a
-        // left press reads as "remove this line"; the other lines keep
-        // the default stroke.
+        // The Delete/Color tool's hovered line (the `line_hint` screen
+        // aid — never passed by the save path) is restyled in place —
+        // thicker and darker (the same restyle a square's edge hover
+        // gets), so a left press reads as "remove this line" (Delete)
+        // or "recolor this line" (Color); the other lines keep their
+        // own color.
         let (stroke, width) = if line_hint == Some(line.id) {
             (hex_rgb(STROKE_EDGE_HOVER), LINE_HOVER_WIDTH)
         } else {
-            (hex_rgb(LINE_STROKE), LINE_WIDTH)
+            (hex_color(line.color), LINE_WIDTH)
         };
         svg.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="{:.1}"/>"##,
@@ -436,7 +435,7 @@ pub(crate) fn build_svg(
     // candidate line counts itself in the edge spacing — it shows the
     // slot the line will have once placed; a missing endpoint skips
     // the preview.
-    if let Some((from_id, to_id)) = preview_line {
+    if let Some((from_id, to_id, color)) = preview_line {
         // `u32::MAX` as the id: line ids count up from 1
         // (`AddState::next_line_id`), so the candidate cannot collide
         // with a placed line's id in the sort order.
@@ -445,6 +444,7 @@ pub(crate) fn build_svg(
             id: u32::MAX,
             from: from_id,
             to: to_id,
+            color,
         });
         let candidate = lines.last().expect("the candidate line was just pushed");
         if let Some((from_p, to_p)) =
@@ -456,7 +456,7 @@ pub(crate) fn build_svg(
             from_p.y,
             to_p.x,
             to_p.y,
-            hex_rgb(LINE_STROKE),
+            hex_color(color),
             PREVIEW_OPACITY,
             LINE_WIDTH
             ));

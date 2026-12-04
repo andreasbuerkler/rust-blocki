@@ -9,7 +9,7 @@ classDiagram
         +update_add(ui: Ui, img_rect: Rect, tool: Tool, grab: &mut GrabRelease, color: Color32) void
         +clear_line_hint() void
         +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
-        +update_line(ui: Ui, img_rect: Rect, tool: Tool) void
+        +update_line(ui: Ui, img_rect: Rect, tool: Tool, color: Color32) void
         +update_color(ui: Ui, img_rect: Rect, tool: Tool, color_tool: image_view_ColorTool) void
         +hit_line(pos: Pos2, img_rect: Rect) Option~u32~
         +update_tool_cursor(ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect], bands_active: bool, tool: Tool) void
@@ -38,7 +38,7 @@ classDiagram
         -line_hint: Option~u32~
         -preview: Option~Rectangle~
         -line_pending: Option~u32~
-        -line_preview: Option~(u32, u32)~
+        -line_preview: Option~(u32, u32, egui::Color32)~
     }
     class image_view_ImageView {
         -doc: Document
@@ -60,7 +60,7 @@ classDiagram
         -line_hint: Option~u32~
         -preview: Option~Rectangle~
         -pending: Option~u32~
-        -preview_line: Option~(u32, u32)~
+        -preview_line: Option~(u32, u32, egui::Color32)~
     }
     class BuildOptions~'a~ {
         -with_grid: bool
@@ -70,7 +70,7 @@ classDiagram
         -line_hint: Option~u32~
         -preview: Option~Rectangle~
         -pending: Option~u32~
-        -preview_line: Option~(u32, u32)~
+        -preview_line: Option~(u32, u32, egui::Color32)~
         +screen(aids: ScreenAids, lines: &'a [Line]) Self
         +save(lines: &'a [Line]) Self
     }
@@ -101,6 +101,7 @@ classDiagram
         -id: u32
         -from: u32
         -to: u32
+        -color: Color32
     }
     class Edges {
         -left: bool
@@ -173,10 +174,10 @@ classDiagram
     }
     class MetaDoc {
         -format: String
-        -version: u32
+        -version: String
         -generator: String
-        -view_box: Option~[f64; 4]~
-        -canvas: Option~MetaCanvas~
+        -view_box: [f64; 4]
+        -canvas: MetaCanvas
         -rectangles: Vec~MetaRect~
         -lines: Vec~MetaLine~
     }
@@ -187,18 +188,19 @@ classDiagram
     class MetaLine {
         -from: u32
         -to: u32
+        -color: String
     }
     class MetaRect {
-        -id: Option~u32~
-        -shape: Option~String~
+        -id: u32
+        -shape: String
         -x: f64
         -y: f64
         -width: f64
         -height: f64
-        -rx: Option~f64~
-        -fill: Option~String~
-        -stroke: Option~String~
-        -stroke_width: Option~f64~
+        -rx: f64
+        -fill: String
+        -stroke: String
+        -stroke_width: f64
     }
     class Window {
         -grab_release: GrabRelease
@@ -243,8 +245,9 @@ classDiagram
         -add: AddState
         +new(seed: u64) Self
         +add_square_at(center: Pos2, color: Color32) void
-        +add_line(from: u32, to: u32) bool
+        +add_line(from: u32, to: u32, color: Color32) bool
         +set_square_color(id: u32, color: Color32) bool
+        +set_line_color(id: u32, color: Color32) bool
         +remove_line(id: u32) bool
         +remove_lines_for_rect(id: u32) void
     }

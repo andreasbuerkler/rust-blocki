@@ -205,9 +205,10 @@ fn rank_in(occupants: &[(f32, u32)], key: f32, id: u32) -> usize {
 /// lines share it — see [`LineEndpointLayout`]). The endpoints are
 /// resolved at render time from the current rectangle positions — moving
 /// or deleting an endpoint rectangle moves or removes the line. The line
-/// is drawn inside the SVG (below the rectangles), is never an egui
-/// widget, and is saved with the document (the `<metadata>` JSON carries
-/// the two endpoint ids, see `file_io::svg_metadata`).
+/// is drawn inside the SVG (below the rectangles) in its own color
+/// ([`color`]), is never an egui widget, and is saved with the document
+/// (the `<metadata>` JSON carries the two endpoint ids and the color,
+/// see `file_io::svg_metadata`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Line {
     /// Stable id.
@@ -216,6 +217,11 @@ pub(crate) struct Line {
     pub(crate) from: u32,
     /// The id of the second endpoint rectangle.
     pub(crate) to: u32,
+    /// The line's color (one of [`COLOR_CHOICES`]): a new line takes the
+    /// **Color** tool's currently selected color (the same one new
+    /// squares get), and the **Color** tool recolors it — see
+    /// `ImageView::update_color`.
+    pub(crate) color: egui::Color32,
 }
 
 /// Which edges of a square the pointer is near (screen space): any
@@ -318,11 +324,13 @@ pub(crate) enum Tool {
     /// share it — see `LineEndpointLayout`), a click on the first rectangle
     /// or on empty image space cancels.
     Line,
-    /// Recolor rectangles: a left click on a rectangle sets it to the
-    /// currently selected color (one of [`COLOR_CHOICES`], picked on
-    /// the Color button's dropdown — see `Buttons::color_menu`); the
-    /// rectangle under the cursor is highlighted the same way the Delete
-    /// tool highlights its target (see `ImageView::update_color`).
+    /// Recolor rectangles and lines: a left click on a rectangle or on
+    /// a placed line in empty image space sets it to the currently
+    /// selected color (one of [`COLOR_CHOICES`], picked on the Color
+    /// button's dropdown — see `Buttons::color_menu`); the target (the
+    /// frontmost rectangle under the cursor, or the line under it while
+    /// no rectangle is) is highlighted the same way the Delete tool
+    /// highlights its target (see `ImageView::update_color`).
     Color,
 }
 
@@ -383,26 +391,28 @@ pub(crate) const SQ_SIDE_MIN: f32 = 16.0_f32;
 
 pub(crate) const SQ_SIDE_MAX: f32 = 42.0_f32;
 
-/// The 8 colors a rectangle can have — the **Color** tool's dropdown
+/// The 9 colors a rectangle can have — the **Color** tool's dropdown
 /// choices (see `Buttons::color_menu`) and the color the **Add** tool
 /// gives each new square: every color a rectangle can have is
-/// therefore selectable (Cool Steel, Old Rose, Vanilla Custard, Tangerine
-/// Dream, Sky Surge, Muted Teal, Thistle and Platinum).
-pub(crate) const COLOR_CHOICES: [egui::Color32; 8] = [
-    egui::Color32::from_rgb(0x9C, 0xAF, 0xB7), // Cool Steel
-    egui::Color32::from_rgb(0xD1, 0x7B, 0x88), // Old Rose
-    egui::Color32::from_rgb(0xFF, 0xEF, 0xAD), // Vanilla Custard
-    egui::Color32::from_rgb(0xE5, 0x8F, 0x65), // Tangerine Dream
-    egui::Color32::from_rgb(0x58, 0xB7, 0xDA), // Sky Surge
-    egui::Color32::from_rgb(0x98, 0xCB, 0xB4), // Muted Teal
-    egui::Color32::from_rgb(0xCF, 0xBA, 0xE1), // Thistle
+/// therefore selectable, ordered from lightest to darkest (Platinum,
+/// Vanilla Custard, Thistle, Muted Teal, Cool Steel, Sky Surge,
+/// Tangerine Dream, Old Rose and Carbon Black).
+pub(crate) const COLOR_CHOICES: [egui::Color32; 9] = [
     egui::Color32::from_rgb(0xEB, 0xEB, 0xEB), // Platinum
+    egui::Color32::from_rgb(0xFF, 0xEF, 0xAD), // Vanilla Custard
+    egui::Color32::from_rgb(0xCF, 0xBA, 0xE1), // Thistle
+    egui::Color32::from_rgb(0x98, 0xCB, 0xB4), // Muted Teal
+    egui::Color32::from_rgb(0x9C, 0xAF, 0xB7), // Cool Steel
+    egui::Color32::from_rgb(0x58, 0xB7, 0xDA), // Sky Surge
+    egui::Color32::from_rgb(0xE5, 0x8F, 0x65), // Tangerine Dream
+    egui::Color32::from_rgb(0xD1, 0x7B, 0x88), // Old Rose
+    egui::Color32::from_rgb(0x1F, 0x1F, 0x1F), // Carbon Black
 ];
 
-/// The default selected color — Platinum, the last `COLOR_CHOICES`
-/// entry: the **Color** tool's selection at startup (`Buttons::new`)
-/// and the fallback fill when a saved SVG's rectangle color is missing
-/// or unparseable (see `parse_saved_svg`).
+/// The default selected color — Platinum, the first `COLOR_CHOICES`
+/// entry: the **Color** tool's selection at startup (`Buttons::new`) —
+/// and therefore the color new Add squares and new Line-tool lines get
+/// until the user picks another.
 pub(crate) const DEFAULT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xEB, 0xEB, 0xEB);
 
 /// The square's on-screen rect at the current zoom: its SVG rect mapped

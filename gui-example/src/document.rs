@@ -152,14 +152,16 @@ impl Document {
     }
 
     /// Connect the two rectangles `from` and `to` (their **ids**) with
-    /// a new line: its endpoints lie on the two rectangles' facing
+    /// a new line colored `color` (the **Line** tool passes the **Color**
+    /// tool's currently selected color — the same one new squares get):
+    /// its endpoints lie on the two rectangles' facing
     /// edges (spaced evenly along the edge when several lines share it),
     /// resolved at render time — moving a rectangle later moves its
     /// lines. Several lines between the same pair are allowed; each
     /// gets its own slot on the shared edges (see `LineEndpointLayout`).
     /// Returns `false`, leaving the document unchanged, only when
     /// `from == to` (a self-loop is meaningless).
-    pub(crate) fn add_line(&mut self, from: u32, to: u32) -> bool {
+    pub(crate) fn add_line(&mut self, from: u32, to: u32, color: egui::Color32) -> bool {
         if from == to {
             return false;
         }
@@ -167,6 +169,7 @@ impl Document {
             id: self.add.next_line_id,
             from,
             to,
+            color,
         });
         self.add.next_line_id += 1;
         true
@@ -181,6 +184,18 @@ impl Document {
             return false;
         };
         sq.color = color;
+        true
+    }
+
+    /// Recolor the line with id `id` to `color` (the **Color** tool's
+    /// click on a placed line, see `ImageView::update_color`): `true`
+    /// when a line with that id existed, `false` (leaving the document
+    /// unchanged) otherwise.
+    pub(crate) fn set_line_color(&mut self, id: u32, color: egui::Color32) -> bool {
+        let Some(line) = self.lines.iter_mut().find(|l| l.id == id) else {
+            return false;
+        };
+        line.color = color;
         true
     }
 

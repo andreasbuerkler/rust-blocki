@@ -16,7 +16,7 @@
 //! fns in `icons.rs`) — never a text label: Save a down arrow into a
 //! tray, Load an up arrow out of a tray, Add a rectangle outline, Select
 //! a cursor arrow, Delete a trash can, Line two dots joined by a segment,
-//! Color a filled swatch in the currently selected color (row 1:
+//! Color an artist palette in the currently selected color (row 1:
 //! Minimize a short horizontal line, Fullscreen a screen outline, Close
 //! an ×).
 
@@ -43,12 +43,14 @@ pub(crate) const ROW_1_BUTTONS: usize = 3;
 /// Line / Color / Select / Delete.
 pub(crate) const ROW_2_BUTTONS: usize = 7;
 
-/// The Color button's 8-swatch dropdown geometry (`color_menu`): 22 px
-/// swatches, 6 px gaps, 6 per row (the 8 `COLOR_CHOICES` in 2 rows),
-/// 8 px padding around the swatches.
+/// The Color button's 9-swatch dropdown geometry (`color_menu`): 22 px
+/// swatches, 6 px gaps, all 9 `COLOR_CHOICES` in one row, 8 px padding
+/// around the swatches.
 pub(crate) const SWATCH_SIZE: f32 = 22.0_f32;
 pub(crate) const SWATCH_GAP: f32 = 6.0_f32;
-pub(crate) const SWATCHES_PER_ROW: usize = 6;
+/// All swatches on a single row — keeps the dropdown one row even if
+/// the palette grows.
+pub(crate) const SWATCHES_PER_ROW: usize = COLOR_CHOICES.len();
 pub(crate) const MENU_PAD: f32 = 8.0_f32;
 
 /// The two-row button layout for a window of a given width:
@@ -281,28 +283,44 @@ fn truncate_to_width<'a>(ui: &egui::Ui, text: &'a str, max_width: f32) -> Cow<'a
 }
 
 /// Draw the current file name (the row-1 center label): the loaded or
-/// last-saved file's name, so the user sees which file the image belongs
-/// to — the app shell passes `"not saved"` in a fresh session (from
-/// `FileIo::current_file`, `None` until the first successful save or
-/// load).
+/// last-saved file's name — the app shell passes `"not saved"` in a
+/// fresh session (from `FileIo::current_file`, `None` until the first
+/// successful save or load) — followed by the saved-file format version
+/// (from `file_io::file_format_version_string`), so the user sees which
+/// file the image belongs to and in which format version it was saved.
 ///
 /// Plain painter text (the `status_label` idiom — no layout space),
 /// centered in row 1 (`width / 2`, the row's vertical center), 12 px in
-/// the label gray. A name wider than `file_label_max_width(width)` is
-/// truncated with an ellipsis (`truncate_to_width`); when `full_path` is
-/// set it is registered as a [`Tooltips`] entry over the drawn text, so
-/// the full path stays reachable — a geometric tooltip, no egui claim
-/// (the row-1 center stays claim-free).
+/// the label gray. The label is `"{name} — {version}"`: the version is
+/// always fully visible, so the name gets the remainder of the
+/// `file_label_max_width(width)` budget and is truncated with an
+/// ellipsis (`truncate_to_width`); when `full_path` is set it is
+/// registered as a [`Tooltips`] entry over the drawn text, so the full
+/// path stays reachable — a geometric tooltip, no egui claim (the row-1
+/// center stays claim-free).
 pub(crate) fn file_name_label(
     ui: &egui::Ui,
     width: f32,
     name: &str,
+    version: &str,
     full_path: Option<&str>,
     tips: &mut Tooltips,
 ) {
     let font = egui::FontId::proportional(12.0_f32);
     let color = egui::Color32::from_gray(230);
-    let text = truncate_to_width(ui, name, file_label_max_width(width));
+    // The version is always fully visible — the name gets the remainder
+    // of the row-1 budget (separator and version measured in the label
+    // font):
+    let width_of = |s: &str| {
+        ui.fonts(|f| {
+            f.layout_no_wrap(s.to_string(), font.clone(), color)
+                .size()
+                .x
+        })
+    };
+    let name_budget =
+        (file_label_max_width(width) - width_of(" — ") - width_of(version)).max(0.0_f32);
+    let text = format!("{} — {}", truncate_to_width(ui, name, name_budget), version);
     // The drawn text's width (for the hover region below) — measured
     // before `painter().text` moves `text` and `font`.
     let galley_width = ui.fonts(|f| {
@@ -445,7 +463,9 @@ pub struct Buttons {
     /// (`ImageView::update_delete`); `Line` makes a left click on a
     /// rectangle connect it with the pending rectangle (their facing
     /// edges) (`ImageView::update_line`); `Color` makes a left click on
-    /// a rectangle recolor it to the currently selected color (one of
+    /// a rectangle — or on a placed line in empty image space (the
+    /// recolor target is highlighted on hover, like the Delete tool's)
+    /// — recolor it to the currently selected color (one of
     /// `COLOR_CHOICES`, picked on the Color button's dropdown — see
     /// `color_menu` and `ImageView::update_color`). The active button
     /// renders a distinct "selected" state (the `active` flag of
@@ -550,19 +570,29 @@ impl Buttons {
 
         // "Color" tool button (row 2, between Line and Select): selects
         // the Color tool and toggles the 12-color dropdown (see
-        // `color_menu`) — the paintbrush icon is drawn in the selected
+        // `color_menu`) — the palette icon is drawn in the selected
         // color while the Color tool is active (the button previews
         // what a click will paint) and in the button foreground
         // otherwise; while it is the active tool, a left click on a
         // rectangle recolors it to that color (see
         // `ImageView::update_color`).
-        let brush = self.color;
+        let selected = self.color;
         let color_button = round_button(
             ui,
             "color_button",
             rows.color,
             self.tool == Tool::Color,
-            |p, c, fg| color_icon(p, c, if self.tool == Tool::Color { brush } else { fg }),
+            |p, c, fg| {
+                color_icon(
+                    p,
+                    c,
+                    if self.tool == Tool::Color {
+                        selected
+                    } else {
+                        fg
+                    },
+                )
+            },
         );
         if color_button.clicked() {
             self.tool = Tool::Color;
@@ -604,7 +634,7 @@ impl Buttons {
         tips.add(rows.delete, "Remove a rectangle or a line");
     }
 
-    /// The Color button's 12-swatch dropdown, drawn below the Color
+    /// The Color button's 9-swatch dropdown, drawn below the Color
     /// button (see `color_menu_rect`): each swatch is a `ui.interact`
     /// claim over a fixed rect — the `round_button` idiom, registered
     /// after the canvas claim, so a swatch over the image wins the click
@@ -669,8 +699,8 @@ impl Buttons {
         }
     }
 
-    /// The Color button's 8-swatch dropdown rect: the
-    /// `COLOR_CHOICES` in `SWATCHES_PER_ROW`-per-row rows (6 + 2
+    /// The Color button's 9-swatch dropdown rect: the
+    /// `COLOR_CHOICES` in `SWATCHES_PER_ROW`-per-row rows (one row
     /// today) with `SWATCH_GAP` gaps and
     /// `MENU_PAD` padding, 6 px below the Color button, centered on it,
     /// clamped `MENU_PAD` inside the panel width — pure geometry, so
@@ -680,7 +710,7 @@ impl Buttons {
     /// but `update_color` is claim-free).
     pub fn color_menu_rect(&self, color_rect: egui::Rect, width: f32) -> egui::Rect {
         const MENU_OFFSET: f32 = 6.0_f32;
-        // The swatch rows the `COLOR_CHOICES` fill (6 + 2 today) — the
+        // The swatch rows the `COLOR_CHOICES` fill (one row today) — the
         // height follows the count, so a palette change cannot leave a
         // stranded last row clipped:
         let rows = COLOR_CHOICES.len().div_ceil(SWATCHES_PER_ROW);

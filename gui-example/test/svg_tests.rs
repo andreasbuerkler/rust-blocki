@@ -226,6 +226,7 @@ fn placed_lines_connect_the_facing_edges_below_the_squares() {
         id: 1,
         from: 1,
         to: 2,
+        color: egui::Color32::from_rgb(214, 214, 214),
     }];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     let svg = build_screen_svg(
@@ -239,7 +240,7 @@ fn placed_lines_connect_the_facing_edges_below_the_squares() {
     // goes horizontal: sq1's right-edge midpoint to sq2's left-edge
     // midpoint, in the line color at its width:
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     // below the squares: the line comes before the first <rect>:
     assert!(
@@ -275,11 +276,13 @@ fn lines_sharing_a_square_edge_render_spaced_along_it() {
             id: 1,
             from: 1,
             to: 2,
+            color: egui::Color32::from_rgb(214, 214, 214),
         },
         Line {
             id: 2,
             from: 1,
             to: 3,
+            color: egui::Color32::from_rgb(214, 214, 214),
         },
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
@@ -294,10 +297,10 @@ fn lines_sharing_a_square_edge_render_spaced_along_it() {
     // midpoint (80.00); the other endpoints are alone on their edges,
     // so they stay at the midpoint (70.00 / 90.00):
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="76.67" x2="110.00" y2="70.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="76.67" x2="110.00" y2="70.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="83.33" x2="110.00" y2="90.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="83.33" x2="110.00" y2="90.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
 }
 
@@ -325,11 +328,13 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
             id: 1,
             from: 1,
             to: 2,
+            color: egui::Color32::from_rgb(214, 214, 214),
         },
         Line {
             id: 2,
             from: 1,
             to: 3,
+            color: egui::Color32::from_rgb(214, 214, 214),
         },
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
@@ -345,10 +350,10 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         ScreenAids::default(),
     );
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
+        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     // a hint on line 1 → only that line is restyled in place (thicker
     // and darker — the same restyle a square's edge hover gets), the
@@ -364,10 +369,10 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         },
     );
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#0f172a" stroke-width="3.2"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#0f172a" stroke-width="1.6"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
+        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     // a hint on a non-existent line id restyles nothing:
     let svg = build_screen_svg(
@@ -384,9 +389,65 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     // the saved file never carries the line hint (a screen aid):
     let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
     assert!(saved.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#1f1f1f" stroke-width="1.6"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(!saved.contains("stroke=\"#0f172a\""));
+}
+
+#[test]
+fn a_placed_line_renders_in_its_own_color_and_the_hint_overrides_it() {
+    // sq1 at (80, 80), sq2 at (120, 120) — the same pair as
+    // `placed_lines_connect_the_facing_edges_below_the_squares`, but the
+    // line carries a non-default color (80, 200, 220 → #50c8dc):
+    let squares = [
+        sample_rectangle(1),
+        Rectangle {
+            id: 2,
+            center: egui::pos2(120.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+    ];
+    let lines = [Line {
+        id: 1,
+        from: 1,
+        to: 2,
+        color: egui::Color32::from_rgb(80, 200, 220),
+    }];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // the line renders in its own color at the default width:
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
+    assert!(svg.contains(
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#50c8dc" stroke-width="0.8"/>"##
+    ));
+    // the Delete/Color tool's hover restyle still overrides the line's
+    // own color (the same restyle a square's edge hover gets):
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            line_hint: Some(1),
+            ..Default::default()
+        },
+    );
+    assert!(svg.contains(
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#0f172a" stroke-width="1.6"/>"##
+    ));
+    assert!(!svg.contains("50c8dc"));
+    // the saved file carries the line's own color (it is part of the
+    // image, not a screen aid):
+    let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
+    assert!(saved.contains(
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#50c8dc" stroke-width="0.8"/>"##
+    ));
 }
 
 #[test]
@@ -397,6 +458,7 @@ fn a_line_with_a_missing_endpoint_is_skipped() {
         id: 1,
         from: 1,
         to: 2,
+        color: egui::Color32::from_rgb(214, 214, 214),
     }];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     let svg = build_screen_svg(
@@ -407,7 +469,7 @@ fn a_line_with_a_missing_endpoint_is_skipped() {
         ScreenAids::default(),
     );
     assert!(svg.find("<line").is_none());
-    assert!(!svg.contains("1f1f1f"));
+    assert!(!svg.contains("d6d6d6"));
 }
 
 #[test]
@@ -430,14 +492,14 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
         egui::vec2(640.0, 640.0),
         ScreenAids {
             pending: Some(1),
-            preview_line: Some((1, 2)),
+            preview_line: Some((1, 2, egui::Color32::from_rgb(214, 214, 214))),
             ..Default::default()
         },
     );
     // the dashed 50%-opacity preview segment, facing edge to facing
     // edge (the same tie-goes-horizontal rule as the placed lines):
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#1f1f1f" stroke-opacity="0.50" stroke-width="1.6" stroke-dasharray="4 3"/>"##
+        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
     ));
     // on top of everything: the (only) preview line comes after the
     // last <rect>:
@@ -472,8 +534,13 @@ fn outline_color_is_30_percent_darker_or_lighter() {
         egui::Color32::from_rgb(179, 46, 13) // the `sample_rectangle` fixture
     );
     // 30% darker not possible (a channel under the 76.5 step would
-    // fall below 0) → 30% lighter instead — no current palette color
-    // reaches this, only fills carried over from older saved files:
+    // fall below 0) → 30% lighter instead — Carbon Black's case
+    // (31 + 76.5 → 108), and any fill carried over from older saved
+    // files:
+    assert_eq!(
+        outline_color(egui::Color32::from_rgb(0x1F, 0x1F, 0x1F)),
+        egui::Color32::from_rgb(108, 108, 108) // Carbon Black
+    );
     assert_eq!(
         outline_color(egui::Color32::BLACK),
         egui::Color32::from_rgb(77, 77, 77)

@@ -15,8 +15,9 @@ the user can add squares with the **Add** tool (select it, then left-click
 on the image at the desired position), move or resize them with the
 **Select** tool (the default), delete them with the **Delete** tool,
 connect two of them with the **Line** tool (left-click two rectangles),
-recolor them with the **Color** tool (left-click a rectangle), and save
-or load the whole image (Save / Load buttons). Each square is a
+recolor them — or the lines between them — with the **Color** tool
+(left-click a rectangle or a line), and save or load the whole image
+(Save / Load buttons). Each square is a
 plain `<rect>` inside the SVG string — the app draws **no** GUI elements
 or painter shapes for them; the only pixels come from the SVG being
 rasterized (resvg) into the shared texture.
@@ -79,7 +80,7 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     new square **centered at the cursor position** (the cursor point
     converted to SVG units at the current view), with a random side
     (16–42 SVG units) and the **Color** tool's selected color (the same
-    8-color dropdown the Color button offers). The square
+    9-color dropdown the Color button offers). The square
     appears as a new `<rect>` inside the re-rasterized image (one resvg
     pass), never as an egui widget or painter shape. While Add is active,
     the cursor over the image is a crosshair.
@@ -115,30 +116,40 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     on empty space cancels. Several lines between the same pair are
     allowed — each gets its own slot on the shared edges (the spacing
     rule above). The tool only *adds* lines — removing a placed line is the Delete
-    tool's job. Placed lines are drawn as `<line>` elements below the
-    squares and
-    are saved with the file. While Line is active, the cursor over the
+    tool's job. A new line gets the **Color** tool's currently selected
+color, and the dashed preview shows it (at 50% opacity) before the
+commit. Placed lines are drawn as `<line>` elements below the squares
+in their own color and are saved with the file (the line's color is
+part of the saved metadata). While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
-  - **Color** (between Line and Select; icon: a paintbrush — drawn in
-    the currently selected color while the tool is active, so the
-    button itself previews what a click will paint): a click selects
-    the tool and opens the 8-color
-    dropdown below the button (6 + 2 swatches in 2 rows, 22 px each,
+  - **Color** (between Line and Select; icon: an artist palette — a
+    round body with four paint dabs (two at the top, two at the sides)
+    — drawn in the currently selected color while the tool is active,
+    so the button itself previews what a click will paint): a click
+    selects
+    the tool and opens the 9-color
+    dropdown below the button (all 9 swatches in one row, 22 px each,
     the selected swatch ringed white, a hovered one lightly overlaid).
     Picking a swatch sets the selected color (the button icon updates
     with it), closes the menu and keeps the Color tool active; a press
     outside the menu or on another button closes it. While Color is
     active, a left click on a rectangle recolors it to the selected
-    color — the frontmost rectangle under the cursor is highlighted
-    with the same center-fill hint the Select and Delete tools use, so
-    the target is visible before the click — and a click in empty image
-    space does nothing. The 8 choices (`COLOR_CHOICES`) are the named
-    palette — Cool Steel, Old Rose, Vanilla Custard, Tangerine Dream, Sky
-    Surge, Muted Teal, Thistle and Platinum — every color a
-    rectangle can have is selectable, the default selection is
+    color, and a left click on a placed line (in empty image space,
+    within 3 px of the cursor) recolors that line — the target is
+    visible before the click: the frontmost rectangle under the cursor
+    is highlighted with the same center-fill hint the Select and Delete
+    tools use, and, while no rectangle is under the pointer, the line
+    under the cursor is highlighted the same way a square's edge hover
+    is (the same darker, thicker stroke). A press over the open
+    dropdown — or in empty image space that hits neither — does
+    nothing. The 9 choices (`COLOR_CHOICES`) are the named
+    palette, ordered lightest to darkest — Platinum, Vanilla Custard,
+    Thistle, Muted Teal, Cool Steel, Sky Surge, Tangerine Dream, Old
+    Rose and Carbon Black — every color a rectangle can have is
+    selectable, the default selection is
     Platinum
     (`DEFAULT_COLOR`), and the selected color is also what new Add
-    squares get. While Color is active, the cursor over the image is a
+    squares and new Line-tool lines get. While Color is active, the cursor over the image is a
     crosshair (as with Add, Delete and Line).
 - **Move & resize squares (Select tool):** left-drag a square's
   **center** to move it; left-drag its **outline** (a 6 px band around the
@@ -188,8 +199,11 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   clipped from the saved file) — as an `.svg` file (transparent
   background). The saved file also carries a `<metadata>` element with a
   JSON document — every rectangle's position, size, shape and style,
-  every line's two endpoint rectangles (by id), plus the `viewBox` and
-  canvas size — enough to reconstruct the image from the file alone. While the
+  every line's two endpoint rectangles (by id) and its color, plus the
+  saved-file format `version` (`major.minor.patch` —
+  `FILE_FORMAT_VERSION`, currently `0.2.0`), the `viewBox` and canvas
+  size — enough to
+  reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
   (hover shows the error message for a failed attempt), then disappears.
   The saved file's name is then shown centered in row 1 — the file-name
@@ -201,14 +215,23 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   **replaces the current image** with it: the current squares and lines
   are discarded, every rectangle comes back with its position, size and
   color, the saved lines are restored (re-pointed at the re-numbered
-  rectangles by id; a line with a missing endpoint or a self-loop is
-  dropped, several lines between the same pair are all kept), and the
+  rectangles by id; a line whose endpoint is not one of the file's
+  rectangles, or a self-loop, is dropped, several lines between the
+  same pair are all kept), and the
   saved view (`viewBox`, clamped into the
   placeable region) is restored — if that view does not match the image area's
   aspect (e.g. a file loaded into a non-square image), it is
   aspect-corrected on the next frame with center and zoom level
   preserved.
-  Files without usable app metadata are rejected.
+  The loader only accepts files saved by this app at the current format
+  version: the metadata's `version` must match `FILE_FORMAT_VERSION`
+  exactly (major, minor and patch all equal), and the metadata schema is
+  strict — every field is required, a rectangle's `fill` and a line's
+  `color` must be parseable `#rrggbb` colors (any violation rejects the
+  file, the error shown in the `Failed` status); a line whose endpoint
+  id does not reference one of the file's rectangles, or a self-loop,
+  is dropped. Files without usable app metadata are rejected as well —
+  the app no longer loads files from older versions.
   While the attempt is still fresh, a `Loaded`/`Failed` status appears next
   to the button (hover shows the error message for a failed attempt), then
   disappears.
@@ -223,7 +246,7 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
   region where squares can be placed. **Double-click** (Select tool — in the Add tool a double-click
   places two squares instead; in the Delete tool the first click already
   removed the square under the cursor; in the Color tool each click
-  recolors the rectangle under the cursor) resets the view
+  recolors the rectangle or line under the cursor) resets the view
   to the whole 160×160 canvas, centered, at the image area's aspect
   (exactly `0 0 160 160` for a square image).
 
@@ -240,7 +263,7 @@ fix, only two widgets register claims each frame:
    no-op),
 2. Save, Load, Add, Line, Color, Select, Delete, Minimize, Fullscreen,
    Close buttons (`Sense::click_and_drag()`, `clicked()`), plus — while
-   the Color button's dropdown is open — its 8 swatches (each a
+   the Color button's dropdown is open — its 9 swatches (each a
    `Sense::click()` claim, registered after the canvas claim, so a
    swatch over the image wins the click).
 
@@ -331,9 +354,11 @@ line's only removal path; Line's first click sets the pending endpoint,
 a second click on a different rectangle commits the line, and a click on
 the pending rectangle or on empty space cancels — the tool never removes
 anything; Color recolors the frontmost square under the cursor — the one
-its hover hint highlights — to the selected color (marking the content
-dirty), and a press in empty image space — or over the open dropdown —
-does nothing). Both drags read `pressed`/`released` + `interact_pos()` +
+its hover hint highlights — or, while no square is under the pointer, a
+placed line within 3 px of the cursor in empty image space (the same
+`hit_line` test as Delete) — both to the selected color (marking the
+content dirty); a press in empty image space that hits neither — or over
+the open dropdown — does nothing). Both drags read `pressed`/`released` + `interact_pos()` +
 `delta()` from `InputState::pointer`, so:
 
 - a left press over a square grabs it (frontmost wins — later squares paint
@@ -381,7 +406,7 @@ a button.
   survives a native window move/resize; Save with a down arrow into a tray,
   Load with an up arrow out of a tray, Add with a rectangle outline,
   Select with a
-  cursor-arrow outline, Delete with a trash can, Color with a paintbrush
+  cursor-arrow outline, Delete with a trash can, Color with an artist palette
   (the Add and Color icons are drawn in the selected color while their
   tool is active, the button foreground otherwise) — all drawn as shapes,
   never glyphs — and Line with one
@@ -414,20 +439,25 @@ a button.
   drag or a resize, because `window_action_at` returns no window action over
   a button and the button's own `click_and_drag` claim handles the click.
 - **File-name label (row 1 center):** the loaded or last-saved file's
-  name, centered in row 1 between the left edge and the window controls
-  (`file_name_label`): plain painter text — the same idiom as the
-  Save/Load status labels (12 px, gray 230, no layout space), drawn at
-  the row's vertical center (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The
-  app shell computes the text from `FileIo::current_file`: `None` (no
-  successful save or load yet) renders as `"not saved"`; otherwise the
-  file name only (last path component, lossy — `file_name_of`), the full
-  path staying reachable as a hover tooltip over the label (via the
-  `Tooltips` collector — no egui claim at all: nothing is registered over
-  the row-1 center). A name wider than
-  `file_label_max_width(width)` — `width − 2 × (10 + 3×28 + 2×7)` px, the
-  window-controls span reserved on both sides, clamped to 60 px — is
-  truncated with an ellipsis (`truncate_to_width`), so it can never
-  collide with the controls at narrow widths.
+  name and the saved-file format version, centered in row 1 between the
+  left edge and the window controls (`file_name_label`):
+  `"{name} — {version}"` (e.g. `"squares — 0.2.0"`) — plain painter text
+  — the same idiom as the Save/Load status labels (12 px, gray 230, no
+  layout space), drawn at the row's vertical center
+  (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
+  from `FileIo::current_file`: `None` (no successful save or load yet)
+  renders the name as `"not saved"` (the version always shows, so a
+  fresh session reads `"not saved — 0.2.0"`); otherwise the file name
+  (last path component, lossy — `file_name_of`) plus
+  `file_format_version_string()`. The full path stays reachable as a
+  hover tooltip over the label (via the `Tooltips` collector — no egui
+  claim at all: nothing is registered over the row-1 center). The
+  version is always fully visible: the name gets the remaining budget —
+  `file_label_max_width(width)` (window-controls span reserved on both
+  sides, clamped to 60 px) minus the separator and the version, each
+  measured in the label font — and is truncated with an ellipsis
+  (`truncate_to_width`), so it can never collide with the controls at
+  narrow widths.
 - **Squares (SVG-only):** `struct Rectangle { id, center, size, color }` in
   SVG units (the canvas is `0..160`; the visible view can extend beyond
   it — zoom/pan — and squares may live anywhere in the visible image);
@@ -439,16 +469,16 @@ a button.
   document order). The outline is the square's own fill darkened by
   30% — per channel, 30% of the full 0–255 range (e.g. `#ff7a59` →
   `#b32e0d`; `outline_color` in `svg.rs`) — and where a channel is too
-  dark to be darkened it is lightened by 30% instead (no current
-  palette color reaches this — only fills from older saved files, e.g.
-  Onyx `#0b0a0a` → `#585757`); the Add ghost, the center-hover rect
+  dark to be darkened it is lightened by 30% instead — the lighten
+  case is Carbon Black `#1f1f1f` → `#6c6c6c`. The
+  Add ghost, the center-hover rect
   and the saved-file metadata all carry the same fill-derived outline. Placed lines are emitted as `<line>` elements between
   the grid and the squares — below them — from the midpoint of each
   endpoint rectangle's facing edge to the other's (the pair of edges
   facing each other; several lines sharing one edge are spaced evenly
   along it — `edge length / (n + 1)` apart, ordered by the other
-  endpoint's position along the edge — `LINE_STROKE` @ `LINE_WIDTH`; a
-  line with a missing endpoint is skipped). With the Line tool active, the pending
+  endpoint's position along the edge — the line's own color @
+  `LINE_WIDTH`; a line with a missing endpoint is skipped). With the Line tool active, the pending
   rectangle gets the center-hover fill and a dashed preview line from it
   to the rectangle under the cursor is drawn on top — both screen aids,
   never saved. With the Add tool active, a placement preview is
@@ -553,8 +583,8 @@ a button.
   zoom-out → zoom-in blur), when the document changes (`content_dirty` —
   set by the Add tool, by moving/resizing a square (Select tool), by
   adding a line (Line tool), by removing a square or line (Delete tool),
-  by recoloring a square (Color tool), or by a hover-hint (including the
-  Delete tool's line hover hint),
+  by recoloring a square or line (Color tool), or by a hover-hint
+  (including the Delete/Color tool's line hover hint),
   Add-preview or Line pending/preview change), when
   the
   raster size changes (window resize), after an error, or on the first
@@ -648,16 +678,18 @@ a button.
   transition), not per frame. The save path (`build_save_svg`) takes no
   hint — the cues are never saved. The **Delete** and **Color** tools compute the same hint (their
   `update_delete` / `update_color` set it from the frontmost square under the pointer), so
-  the user sees which square a click would remove or recolor; while no square is
-  under the pointer, `update_delete` also sets the `InteractionState`'s
-  `line_hint: Option<u32>` (a screen aid owned by that method — set on
-  its active path, cleared in its own early return and in `apply_load`;
-  `clear_non_select_state` must not clear it, because it also runs every
-  frame while Delete is active) from the placed line under the cursor
+  the user sees which square a click would remove or recolor; while no
+  square is under the pointer, `update_delete` and `update_color` also set
+  the `InteractionState`'s `line_hint: Option<u32>` (a screen aid co-owned
+  by both methods — each sets it on its active path and clears it in its
+  own early return and in `apply_load`; `clear_non_select_state` must not
+  clear it, because both also run every frame while their tool is active)
+  from the placed line under the cursor
   (the shared `hit_line` test): `build_screen_svg` restyles that one
-  hovered `<line>` in place — stroke `#0f172a` @ `LINE_HOVER_WIDTH` (3.2;
-  the edge-hover idiom: double the placed `LINE_WIDTH` 1.6) — while the
-  other lines keep `LINE_STROKE` (#1f1f1f) @ 1.6. The square hint wins
+  hovered `<line>` in place — stroke `#0f172a` @ `LINE_HOVER_WIDTH`
+  (1.6 — the edge-hover idiom: double the placed `LINE_WIDTH` 0.8,
+  exactly the width a square's edge hover gets) — while the other lines
+  keep their own color @ 0.8. The square hint wins
   (squares are hit-tested first), and the re-raster happens only when
   the hint changes (the hover-hint idiom). The **Line** tool's
   pending endpoint is highlighted the same way (the SVG build's `pending`
@@ -712,14 +744,17 @@ a button.
 - **Save:** `FileIo::save` (the `file_io` module) builds the SVG via
   `build_save_svg` —
   squares and lines, transparent background (the grid, the hover hint
-  (including the Color tool's square hint) and the Line tool's pending
-  endpoint / preview are screen aids and are never saved), **with the
+  (including the Color tool's square hint and the Delete/Color tool's
+  line hint) and the Line tool's pending endpoint / preview are screen
+  aids and are never saved), **with the
   reconstruction
   metadata** (a `<metadata>` element right after the `<svg>` tag
   holding the JSON document from
   `svg_metadata` — `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/
-  `stroke`/`stroke-width` per rectangle, `from`/`to` rectangle ids per
-  line, plus `viewBox` and canvas size;
+  `stroke`/`stroke-width` per rectangle, `from`/`to` rectangle ids and
+  `color` per line, plus the format `version` (`FILE_FORMAT_VERSION` as
+  `major.minor.patch` — bump it with every saved-format change),
+  `viewBox` and canvas size;
   all numbers are rounded to at most 2 decimals — the same precision as
   the `{:.2}` `<rect>` attributes, since the `f32 → f64` conversion would
   otherwise leak a 15-digit tail into the JSON),
@@ -741,29 +776,38 @@ a button.
   (`None` = cancelled → no-op), reads the file, and parses it with
   `parse_saved_svg`: `metadata_text` extracts the `<metadata>` element
   content (the JSON written by `svg_metadata`), which serde deserializes
-  into `MetaDoc`/`MetaRect`/`MetaLine` — the same structs the writer serializes
-  (one schema source); fields the loader does not use (`format`,
-  `version`, `generator`, `canvas`, and per rectangle `id`, `shape`,
-  `rx`, `stroke`, `stroke-width`) are read and discarded (and may be
-  missing in hand-written files); `fill` is parsed by `color_from_hex`
-  (short and long hex forms, fallback Platinum `#ebebeb` —
-  `DEFAULT_COLOR`), rectangles with
-  width/height ≤ 0 are skipped, and the saved `lines` (each `from`/`to`
-  a saved rectangle id, `0` = missing) are remapped onto the new ids — a
-  line with a missing endpoint or a self-loop is dropped (several lines
-  between the same pair are all kept).
+  into `MetaDoc`/`MetaRect`/`MetaLine` — the same structs the writer
+  serializes (one schema source — and a strict one: every field is
+  required, a missing or unknown field rejects the file). The
+  `version` is gated first by `check_version`: it must be exactly
+  `major.minor.patch` and equal to `FILE_FORMAT_VERSION` in all three
+  components — files from other app versions no longer load. The other
+  unused fields (`format`, `generator`, `canvas`, and per rectangle
+  `shape`, `rx`, `stroke`, `stroke-width`) are read and discarded;
+  `fill` is parsed by `color_from_hex` (short and long hex forms) — an
+  unparseable value rejects the file (the old Platinum fallback is
+  gone); rectangles with width/height ≤ 0 are still skipped
+  defensively; and the saved `lines` (each `from`/`to`
+  a saved rectangle id — a missing endpoint field now rejects the file)
+  are remapped onto the new ids — a line whose endpoint is not among the
+  kept rectangles, or a self-loop, is dropped (several lines between the
+  same pair are all kept) — each line's `color` is parsed by the same
+  `color_from_hex` (a missing field is rejected by the strict schema, an
+  unparseable one by `remap_lines`).
   The result **replaces** the current
   image: `squares` rebuilt with ids `1..n` in document order (`next_id =
-  n + 1`), `view` restored from the saved `viewBox` (fallback
-  `0 0 160 160`), size clamped to `MIN_VIEW`–`MAX_VIEW` and then
+  n + 1`), `view` restored from the saved `viewBox` (required by the
+  strict schema), size clamped to `MIN_VIEW`–`MAX_VIEW` and then
   `clamp_view`-ed into the placeable region (and re-fitted to the image
   area's aspect on the next frame — see *Aspect invariant*); any
   in-flight move/resize/hint/pan (including the Color tool's square
-  hint) and the Line tool's pending endpoint / preview are dropped and
+  hint and the Delete/Color tool's line hint) and the Line tool's
+  pending endpoint / preview are dropped and
   `content_dirty = true` —
   the result is applied to the `ImageView` via `apply_load` (one
-  re-raster). Files without a `<metadata>` element, with an empty one, or
-  with invalid JSON are rejected with a human-readable error. Malformed
+  re-raster). Files without a `<metadata>` element, with an empty one,
+  with invalid JSON, or with a missing or mismatched `version` are
+  rejected with a human-readable error. Malformed
   files are rejected, never fatal: `metadata_text` only searches for the
   closing tag after the opening one (a stray `</metadata>` earlier in the
   file cannot produce a reversed slice), and `color_from_hex` validates

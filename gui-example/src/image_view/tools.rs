@@ -46,13 +46,14 @@ impl ImageView {
     /// when the tool switches away — the single source of truth, like
     /// the Add tool's ghost in `update_add`.
     ///
-    /// Likewise it does **not** touch the **Delete** tool's line hover
-    /// hint (`line_hint`): the Delete tool is a non-Select tool, so
-    /// this cleanup runs every frame while it is active — clearing the
-    /// hint here would wipe it on the very frame `update_delete` sets
-    /// it (and mark the content dirty every frame while a line is
-    /// hovered). `update_delete`'s own early return clears it when the
-    /// tool switches away — the single source of truth.
+    /// Likewise it does **not** touch the **Delete**- and **Color**-tool
+    /// line hover hint (`line_hint`): both are non-Select tools, so
+    /// this cleanup runs every frame while either is active — clearing
+    /// the hint here would wipe it on the very frame `update_delete`
+    /// or `update_color` sets it (and mark the content dirty every
+    /// frame while a line is hovered). Each tool's own early return
+    /// clears it when the tool switches away — the single source of
+    /// truth.
     ///
     /// Pure over the interaction state (no `egui::Ui`), so the contract
     /// is unit-tested directly.
@@ -337,14 +338,14 @@ impl ImageView {
         }
     }
 
-    /// Clear the Delete tool's line hover hint (`line_hint`) — the
-    /// screen aid `update_delete` sets while the Delete tool is active.
-    /// Called from `update_delete`'s early return (the single source of
-    /// truth for its lifetime — the same invariant as the Add tool's
-    /// ghost in `update_add` and the Line tool's aids in `update_line`;
-    /// `clear_non_select_state` must *not* clear it, because that
-    /// cleanup also runs every frame while the Delete tool is active)
-    /// and from `apply_load` (the ids changed).
+    /// Clear the line hover hint (`line_hint`) — the screen aid the
+    /// Delete and Color tools set while active. Called from both
+    /// `update_delete`'s and `update_color`'s early returns (each the
+    /// single source of truth for its lifetime — the same invariant as
+    /// the Add tool's ghost in `update_add` and the Line tool's aids in
+    /// `update_line`; `clear_non_select_state` must *not* clear it,
+    /// because that cleanup also runs every frame while the Delete or
+    /// Color tool is active) and from `apply_load` (the ids changed).
     ///
     /// Pure over the interaction state (no `egui::Ui`), so the contract
     /// is unit-tested directly.
@@ -373,13 +374,12 @@ impl ImageView {
     /// (the `hint` field), so the user sees which square a left click
     /// would remove; the hint is cleared after a successful delete.
     /// While no square is under the pointer, the line hint
-    /// (`line_hint`, a screen aid owned by this method — set on this
-    /// path, cleared in this method's early return and in `apply_load`;
-    /// `clear_non_select_state` must not touch it, because it also runs
-    /// every frame while the Delete tool is active) highlights the
-    /// placed line under the cursor the same way a square's edge hover
-    /// is highlighted, so the user sees which line a left click would
-    /// remove; it is cleared after a successful line delete.
+    /// (`line_hint`, the screen aid co-owned with `update_color` — set
+    /// on this path, cleared in this method's early return and in
+    /// `apply_load`) highlights the placed line under the cursor the
+    /// same way a square's edge hover is highlighted, so the user sees
+    /// which line a left click would remove; it is cleared after a
+    /// successful line delete.
     pub fn update_delete(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect, tool: Tool) {
         if tool != Tool::Delete {
             // A stale line hover hint (switched away from the Delete
@@ -458,13 +458,16 @@ impl ImageView {
     ///   Select-tool center hover gets);
     /// - while the pending endpoint is set, hovering a *different*
     ///   rectangle shows a **dashed preview** of the line the next click
-    ///   would commit — center to center (`line_preview`, drawn inside
-    ///   the SVG, on top);
+    ///   would commit, in the currently selected color (`line_preview`,
+    ///   drawn inside the SVG, on top);
     /// - a second click on that other rectangle **commits** the line
     ///   (endpoints are the two rectangles' **ids** — the on-screen
-    ///   position is resolved from their centers at render time, so
-    ///   moving a rectangle later moves its lines); a click on the
-    ///   pending rectangle again, or on empty image space, **cancels**;
+    ///   position is resolved from their facing edges at render time,
+    ///   so moving a rectangle later moves its lines) in the currently
+    ///   selected color (the Color tool's choice — threaded in as
+    ///   `color`, the same color new rectangles get from the Add tool);
+    ///   a click on the pending rectangle again, or on empty image
+    ///   space, **cancels**;
     /// - the tool only **adds** lines: a click in empty image space (even
     ///   over a placed line) just **cancels** a pending endpoint — removing
     ///   a line is the Delete tool's job (see `update_delete`).
@@ -484,7 +487,13 @@ impl ImageView {
     /// the Line tool is active) and are never saved (the `file_io`
     /// module's `build_save_svg` takes no pending endpoint or preview
     /// line).
-    pub fn update_line(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect, tool: Tool) {
+    pub fn update_line(
+        &mut self,
+        ui: &mut egui::Ui,
+        img_rect: egui::Rect,
+        tool: Tool,
+        color: egui::Color32,
+    ) {
         if tool != Tool::Line {
             // A stale pending endpoint / preview (switched away from the
             // Line tool) is a screen aid like the Add tool's ghost:
@@ -519,8 +528,9 @@ impl ImageView {
                 }
                 (Some(pending), Some(hovered)) => {
                     // Second endpoint: commit the line (several lines
-                    // between the same pair are allowed — `add_line`).
-                    self.doc.add_line(pending, hovered);
+                    // between the same pair are allowed — `add_line`)
+                    // in the currently selected color.
+                    self.doc.add_line(pending, hovered, color);
                     self.interaction.line_pending = None;
                     self.interaction.line_preview = None;
                     self.render.content_dirty = true;
@@ -546,12 +556,12 @@ impl ImageView {
         // Dashed preview (screen aid): from the pending rectangle to the
         // rectangle under the cursor — only while that is a *different*
         // rectangle (hovering the pending one keeps its highlight, no
-        // line). The re-raster happens only when the preview changes
-        // (the hover-hint idiom).
+        // line) — in the currently selected color. The re-raster
+        // happens only when the preview changes (the hover-hint idiom).
         let preview = self.interaction.line_pending.and_then(|pending| {
             hovered_id
                 .filter(|hovered| *hovered != pending)
-                .map(|hovered| (pending, hovered))
+                .map(|hovered| (pending, hovered, color))
         });
         if preview != self.interaction.line_preview {
             self.interaction.line_preview = preview;
@@ -560,11 +570,14 @@ impl ImageView {
     }
 
     /// Interact with the image with the **left** mouse button while the
-    /// **Color** tool is active: a click on a rectangle recolors it to
-    /// the currently selected color (the Color button's dropdown choice
-    /// — threaded in as `color_tool.color`, owned by the `Buttons`
-    /// class); a click
-    /// in empty image space (or over the open dropdown) does nothing.
+    /// **Color** tool is active: a click on a rectangle recolors it,
+    /// or a click on a placed line in empty image space (within
+    /// `LINE_HIT_PX` of its on-screen segment, see `hit_line`)
+    /// recolors the line — both to the currently selected color (the
+    /// Color button's dropdown choice — threaded in as
+    /// `color_tool.color`, owned by the `Buttons` class); a click in
+    /// space that hits neither (or over the open dropdown) does
+    /// nothing.
     ///
     /// Driven from the raw primary-pointer state, exactly like the
     /// Delete tool in `update_delete` — one-shot on the press frame, no
@@ -575,13 +588,17 @@ impl ImageView {
     /// method re-sets it on its active path), so the user sees which
     /// rectangle a left click would recolor; the hint is kept after a
     /// successful recolor (the pointer is still over the rectangle,
-    /// which now shows its new color).
+    /// which now shows its new color). While no rectangle is under the
+    /// pointer, the line hint (`line_hint`, the screen aid co-owned
+    /// with `update_delete`) highlights the placed line under the
+    /// cursor the same way a square's edge hover is highlighted, so
+    /// the user sees which line a left click would recolor.
     ///
     /// `color_tool` carries the selected color and the open
     /// dropdown's rect (`None` while it is closed): a pointer over the
-    /// open dropdown is excluded from the hit test — the swatch claims
-    /// are registered after the canvas claim, so a swatch over the
-    /// image wins the click, but this method is claim-free, so the
+    /// open dropdown is excluded from both hit tests — the swatch
+    /// claims are registered after the canvas claim, so a swatch over
+    /// the image wins the click, but this method is claim-free, so the
     /// exclusion is geometric.
     pub fn update_color(
         &mut self,
@@ -594,9 +611,17 @@ impl ImageView {
             // The shared `hint` is owned by the Select tool: the
             // non-Select early return of `update_square_drag` (which
             // runs first, see `show_texture`) clears it every frame —
-            // the same invariant the Delete tool's `line_hint` relies
-            // on. This method must not clear it itself: it also runs
-            // every frame while the Select tool is active.
+            // the same invariant the Delete- and Color-tool
+            // `line_hint` relies on. This method must not clear it
+            // itself: it also runs every frame while the Select tool
+            // is active.
+            // A stale line hover hint (switched away from the Color
+            // tool) is a screen aid like the Add tool's ghost: clear it
+            // here — this method's own early return is the single
+            // source of truth (like `update_delete`'s;
+            // `clear_non_select_state` must not clear it, because it
+            // also runs every frame while the Color tool is active).
+            self.clear_line_hint();
             return;
         }
         let frame = PointerFrame::snapshot(ui);
@@ -612,29 +637,57 @@ impl ImageView {
             self.interaction.hint = hit;
             self.render.content_dirty = true;
         }
+        // The line hover hint (screen aid, see `line_hint`): when no
+        // rectangle is under the pointer (the rectangle hint wins —
+        // rectangles are hit-tested first) and the pointer is not over
+        // the open dropdown, the placed line within `LINE_HIT_PX` of
+        // the cursor (see `hit_line`) is highlighted the same way a
+        // square's edge hover is, so the user sees which line a left
+        // click would recolor. Gated on the image rect, like the
+        // rectangle hint; the re-raster happens only when the hint
+        // actually changes (the hover-hint idiom).
+        let line_hint = match hit {
+            Some(_) => None,
+            None => frame
+                .pos
+                .filter(|pos| !color_tool.menu.is_some_and(|r| r.contains(*pos)))
+                .filter(|pos| img_rect.contains(*pos))
+                .and_then(|pos| self.hit_line(pos, img_rect)),
+        };
+        if line_hint != self.interaction.line_hint {
+            self.interaction.line_hint = line_hint;
+            self.render.content_dirty = true;
+        }
         if frame.primary_pressed
             && let Some(pos) = frame.pos
             && img_rect.contains(pos)
-            && let Some(RectangleHint { id, .. }) = hit
+            && !color_tool.menu.is_some_and(|r| r.contains(pos))
         {
-            // The frontmost rectangle under the cursor (the one the
-            // hover hint highlights) is recolored — a pure state
-            // change (the saved file already persists the fill). A
-            // press in empty image space (or over the dropdown) does
-            // nothing.
-            self.doc.set_square_color(id, color_tool.color);
-            self.render.content_dirty = true;
+            if let Some(RectangleHint { id, .. }) = hit {
+                // The frontmost rectangle under the cursor (the one
+                // the hover hint highlights) is recolored — a pure
+                // state change (the saved file persists the fill).
+                self.doc.set_square_color(id, color_tool.color);
+                self.render.content_dirty = true;
+            } else if let Some(line_id) = self.hit_line(pos, img_rect) {
+                // Empty image space: a placed line within `LINE_HIT_PX`
+                // of the cursor is recolored — the same state change
+                // (the saved file persists the line's color). A press
+                // in space that hits neither does nothing.
+                self.doc.set_line_color(line_id, color_tool.color);
+                self.render.content_dirty = true;
+            }
         }
     }
 
     /// The first placed line whose on-screen segment (the two endpoint
     /// rectangles' facing edges — spaced evenly along the edge when
     /// several lines share it — mapped to screen points at the current
-    /// view) lies within `LINE_HIT_PX` of `pos` — or `None`. The Delete
-    /// tool's line-removal hit test: squares are hit-tested first (the
-    /// `frontmost_hit` in `update_delete`), so this only sees clicks in
-    /// empty image space — over a line, or off it (a miss removes
-    /// nothing).
+    /// view) lies within `LINE_HIT_PX` of `pos` — or `None`. The Delete-
+    /// and Color-tool line hit test: squares are hit-tested first (the
+    /// `frontmost_hit` in `update_delete` / `update_color`), so this
+    /// only sees clicks in empty image space — over a line, or off it
+    /// (a miss acts on nothing).
     fn hit_line(&self, pos: egui::Pos2, img_rect: egui::Rect) -> Option<u32> {
         // One layout for the whole pass (each endpoint query below is
         // O(log S + log L) instead of re-scanning all lines per endpoint):
@@ -653,7 +706,7 @@ impl ImageView {
     /// the user a left click acts on the image — Add places a new square
     /// at the cursor position, Delete removes the square or the line
     /// under the cursor, Line connects two rectangles, Color recolors
-    /// the rectangle under the cursor.
+    /// the rectangle or the line under the cursor.
     /// With `bands_active = false` (full screen — the caller sends no
     /// BeginResize there) the crosshair covers the whole image: the
     /// 16 px corner bands no longer shadow its corner slivers.

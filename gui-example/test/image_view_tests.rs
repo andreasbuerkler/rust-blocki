@@ -30,19 +30,25 @@ fn image() -> ImageView {
 
 #[test]
 fn apply_load_after_a_partial_load_keeps_ids_unique() {
-    // A saved file with a malformed rectangle entry in the middle (the
-    // parser skips it): after `apply_load`, the next Add must not
-    // collide with an existing id. (The old index-based reassignment
-    // gave the kept squares ids [1, 3] while `apply_load` set
-    // `next_id = 3`, so the new square would have shared id 3 with the
-    // second one — Delete would have removed both.)
+    // A saved file (strict schema) with a malformed rectangle entry in
+    // the middle (non-positive width — the parser still skips it
+    // defensively): after `apply_load`, the next Add must not collide
+    // with an existing id. (The old index-based reassignment gave the
+    // kept squares ids [1, 3] while `apply_load` set `next_id = 3`, so
+    // the new square would have shared id 3 with the second one —
+    // Delete would have removed both.)
     let svg = r##"<svg><metadata>{
+        "format": "squares-svg",
+        "version": "0.2.0",
+        "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
+        "canvas": {"width": 160, "height": 160},
         "rectangles": [
-            {"id": 5, "x": 70,  "y": 70,  "width": 20, "height": 20, "fill": "#ff7a59"},
-            {"id": 6, "x": 30,  "y": 30,  "width": 0,  "height": 20, "fill": "#5ee191"},
-            {"id": 8, "x": 110, "y": 110, "width": 20, "height": 20, "fill": "#7db9ff"}
-        ]
+            {"id": 5, "shape": "rect", "x": 70,  "y": 70,  "width": 20, "height": 20, "rx": 0, "fill": "#ff7a59", "stroke": "#e06b4e", "stroke-width": 1},
+            {"id": 6, "shape": "rect", "x": 30,  "y": 30,  "width": 0,  "height": 20, "rx": 0, "fill": "#5ee191", "stroke": "#4bc57d", "stroke-width": 1},
+            {"id": 8, "shape": "rect", "x": 110, "y": 110, "width": 20, "height": 20, "rx": 0, "fill": "#7db9ff", "stroke": "#6ba9ea", "stroke-width": 1}
+        ],
+        "lines": []
     }</metadata></svg>"##;
     let (squares, lines, view) = crate::file_io::parse_saved_svg(svg).unwrap();
     let mut image = image();

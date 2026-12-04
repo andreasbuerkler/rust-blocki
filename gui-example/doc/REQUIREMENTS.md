@@ -27,10 +27,12 @@ works, the geometry, the mechanisms, and the test list) are in
 - The icons are drawn as shapes, never glyphs.
 - The active tool renders in a solid “selected” state.
 - **Row-1 center file-name label:** shows the loaded or last-saved file's
-  name; `"not saved"` before any successful save or load (the last
+  name and the saved-file format version — `"{name} — {version}"` (the
+  version is always fully visible; the name is truncated with an ellipsis
+  to fit the remaining width so it never collides with the window
+  controls). `"not saved"` before any successful save or load (the last
   successful save or load wins). The full path is the hover tooltip over
-  the label; a name too wide for the row is truncated with an ellipsis so
-  it never collides with the window controls.
+  the label.
 
 ## Image area
 
@@ -45,15 +47,15 @@ works, the geometry, the mechanisms, and the test list) are in
   for them (stated twice by the user).
 - **Rectangle outline:** 30% darker than the rectangle's own fill — per
   channel, 30% of the full 0–255 range; a channel too dark to be
-  darkened is lightened by 30% instead (no current palette color
-  reaches this — only fills from older saved files). It follows the
-  stored fill everywhere: placed squares, the Add ghost preview, the
-  center-hover rect and the saved-file metadata.
+  darkened is lightened by 30% instead (the lighten case is Carbon
+  Black `#1f1f1f` → `#6c6c6c`). It follows the stored fill everywhere:
+  placed squares, the Add ghost preview, the center-hover rect and the
+  saved-file metadata.
 
 ## Tool model
 
 - **Add:** cursor-centered placement + ghost preview; the new square
-  gets the **Color** tool's selected color (one of the 8
+  gets the **Color** tool's selected color (one of the 9
   `COLOR_CHOICES`; the default selection is Platinum,
   `DEFAULT_COLOR`).
 - **Select** (default): move/resize.
@@ -67,24 +69,30 @@ works, the geometry, the mechanisms, and the test list) are in
   each other — dominant center axis; a tie goes horizontal); when
   several lines share one rectangle's edge they are spaced evenly along
   it — `edge length / (n + 1)` apart, ordered by their other
-  endpoint's position along the edge — preview before commit; cancel by re-click or empty space; add-only — removing
+  endpoint's position along the edge — the new line gets the
+  **Color** tool's selected color (the preview shows it); cancel by re-click or empty space; add-only — removing
   a line is the Delete tool's job; deleting a rectangle removes its
   lines; several lines between the same pair are allowed (each gets its
   own slot on the shared edges).
-- **Color:** left click on a rectangle recolors it to the selected color
-  (chosen on the Color button's 8-swatch dropdown (6 + 2) — the swatches
-  register claims only while the dropdown is open); the hinted frontmost
-  rectangle is the target, like Delete; a click in empty image space
-  does nothing.
+- **Color:** left click on a rectangle — or on a placed line in empty
+  image space (within 3 px of the cursor) — recolors it to the selected
+  color (chosen on the Color button's 9-swatch dropdown, one row, ordered
+  lightest to darkest — the swatches register claims only while the
+  dropdown is open); the hinted frontmost rectangle is the target, like
+  Delete, and while no rectangle is under the pointer the placed line
+  under the cursor is highlighted the same way a square's edge hover is;
+  a press over the open dropdown — or in empty image space that hits
+  neither — does nothing.
 - Crosshair over the image for Add/Delete/Line/Color.
 - Double-click view-reset is **Select-only**.
 - `update_square_drag`’s early return must **not** clear the Line tool’s
   pending endpoint / preview (`update_line` owns those — the per-frame
   double-clear bug, regression-tested).
-- `update_delete`’s early return must clear the Delete tool’s line hover
-  hint (`line_hint`), and `clear_non_select_state` must **not** clear it
-  (it also runs every frame while Delete is active — the same per-frame
-  double-clear bug, regression-tested).
+- The line hover hint (`line_hint`) is co-owned by `update_delete` and
+  `update_color`: each one’s early return must clear it, and
+  `clear_non_select_state` must **not** clear it (it also runs every frame
+  while either tool is active — the same per-frame double-clear bug,
+  regression-tested).
 
 ## View limits
 
@@ -101,18 +109,26 @@ works, the geometry, the mechanisms, and the test list) are in
 
 ## Save/Load
 
-- **Save** writes squares + lines + `<metadata>` JSON (reconstruction
-  data), the current view as `viewBox`, transparent background.
+- **Save** writes squares + lines (each with its color) + `<metadata>`
+  JSON (reconstruction data), the current view as `viewBox`, transparent
+  background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
+- **Versioning:** the metadata stores the saved-file format version as
+  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.0`) — the
+  constant is bumped with every saved-format change.
 - **Load** **replaces** the image (ids `1..n`, lines remapped — several
   lines between the same pair kept — view clamped + aspect-refit) and
-  rejects files without usable metadata.
+  only accepts files whose stored version matches the current one
+  exactly — files from other versions, malformed versions, and files
+  without usable metadata are rejected. The saved schema is strict:
+  every metadata field is required, and a rectangle's `fill` and a
+  line's `color` must parse — violations reject the file.
 
 ## Claims
 
 - Per frame only the canvas (Select-tool hover/zoom/double-click,
   `Sense::click_and_drag()`) and the 10 buttons register egui claims
-  (plus the Color dropdown's 8 swatches while it is open).
+  (plus the Color dropdown's 9 swatches while it is open).
 - Hover, tooltips and zoom gate on geometric pointer tests
   (`contains_pointer()` / `interact_pos()`), never `hovered()` (they must
   survive a native window move/resize).

@@ -90,17 +90,17 @@ fn button_rows_stay_inside_and_ordered_at_any_width() {
 #[test]
 fn color_menu_rect_is_below_centered_and_clamped() {
     let buttons = Buttons::new();
-    // 6 swatches × 22 px + 5 gaps × 6 px + 2 × 8 padding = 178 px wide;
-    // 2 rows × 22 px + 1 gap × 6 px + 2 × 8 padding = 66 px high; 6 px
-    // below the button.
+    // 9 swatches × 22 px + 8 gaps × 6 px + 2 × 8 padding = 262 px
+    // wide; 1 row × 22 px + 2 × 8 padding = 38 px high; 6 px below the
+    // button.
     // Centered: a Color button at x 316.67–344.67 (the 508 px default
-    // layout) centers the 178 px menu on it.
+    // layout) centers the 262 px menu on it.
     let color = egui::Rect::from_min_max(egui::pos2(316.67, 48.0), egui::pos2(344.67, 76.0));
     let menu = buttons.color_menu_rect(color, 508.0_f32);
-    assert!((menu.min.x - (330.67 - 89.0)).abs() <= 0.01);
+    assert!((menu.min.x - (330.67 - 131.0)).abs() <= 0.01);
     assert_eq!(menu.min.y, 82.0);
-    assert_eq!(menu.width(), 178.0);
-    assert_eq!(menu.height(), 66.0);
+    assert_eq!(menu.width(), 262.0);
+    assert_eq!(menu.height(), 38.0);
     // A button far enough left would push the menu past the left
     // margin — it clamps to 8 px inside.
     let color = egui::Rect::from_min_max(egui::pos2(10.0, 48.0), egui::pos2(38.0, 76.0));

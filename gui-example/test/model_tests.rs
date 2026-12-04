@@ -38,6 +38,7 @@ fn single_line_endpoints(a: Rectangle, b: Rectangle) -> (egui::Pos2, egui::Pos2)
         id: 1,
         from: a.id,
         to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
     };
     let lines = [line];
     LineEndpointLayout::new(&squares, &lines)
@@ -113,11 +114,13 @@ fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
         id: 1,
         from: a.id,
         to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
     };
     let ac = Line {
         id: 2,
         from: a.id,
         to: c.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
     };
     let lines = [ab, ac];
     let endpoints = LineEndpointLayout::new(&squares, &lines);
@@ -141,16 +144,19 @@ fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
         id: 1,
         from: a.id,
         to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
     };
     let ac = Line {
         id: 2,
         from: a.id,
         to: c.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
     };
     let ad = Line {
         id: 3,
         from: a.id,
         to: d.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
     };
     let lines = [ab, ac, ad];
     let endpoints = LineEndpointLayout::new(&squares, &lines);
@@ -177,11 +183,13 @@ fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
         id: 1,
         from: a.id,
         to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
     };
     let ac = Line {
         id: 2,
         from: a.id,
         to: c.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
     };
     let lines = [ab, ac];
     let endpoints = LineEndpointLayout::new(&squares, &lines);
@@ -750,26 +758,27 @@ fn point_segment_distance_is_the_shortest_distance_to_the_segment() {
 }
 
 #[test]
-fn color_choices_are_the_eight_specified_colors() {
-    // The Color tool offers exactly the 8 specified colors, in the
+fn color_choices_are_the_nine_specified_colors() {
+    // The Color tool offers exactly the 9 specified colors, in the
     // specified order…
     assert_eq!(
         COLOR_CHOICES,
         [
-            egui::Color32::from_rgb(0x9C, 0xAF, 0xB7), // Cool Steel
-            egui::Color32::from_rgb(0xD1, 0x7B, 0x88), // Old Rose
-            egui::Color32::from_rgb(0xFF, 0xEF, 0xAD), // Vanilla Custard
-            egui::Color32::from_rgb(0xE5, 0x8F, 0x65), // Tangerine Dream
-            egui::Color32::from_rgb(0x58, 0xB7, 0xDA), // Sky Surge
-            egui::Color32::from_rgb(0x98, 0xCB, 0xB4), // Muted Teal
-            egui::Color32::from_rgb(0xCF, 0xBA, 0xE1), // Thistle
             egui::Color32::from_rgb(0xEB, 0xEB, 0xEB), // Platinum
+            egui::Color32::from_rgb(0xFF, 0xEF, 0xAD), // Vanilla Custard
+            egui::Color32::from_rgb(0xCF, 0xBA, 0xE1), // Thistle
+            egui::Color32::from_rgb(0x98, 0xCB, 0xB4), // Muted Teal
+            egui::Color32::from_rgb(0x9C, 0xAF, 0xB7), // Cool Steel
+            egui::Color32::from_rgb(0x58, 0xB7, 0xDA), // Sky Surge
+            egui::Color32::from_rgb(0xE5, 0x8F, 0x65), // Tangerine Dream
+            egui::Color32::from_rgb(0xD1, 0x7B, 0x88), // Old Rose
+            egui::Color32::from_rgb(0x1F, 0x1F, 0x1F), // Carbon Black
         ]
     );
     // …all distinct:
     for (i, a) in COLOR_CHOICES.iter().enumerate() {
         for b in COLOR_CHOICES.iter().skip(i + 1) {
-            assert_ne!(a, b, "COLOR_CHOICES must be 8 distinct colors");
+            assert_ne!(a, b, "COLOR_CHOICES must be 9 distinct colors");
         }
     }
 }
