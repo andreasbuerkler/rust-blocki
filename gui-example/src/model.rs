@@ -271,9 +271,15 @@ impl Edges {
 
 /// The hover highlight of one square: which square (`id`) and which of
 /// its edges the pointer is near (all `false` = its center) — or the drag
-/// is grabbing. A screen aid restyled *inside the SVG* (see
-/// `build_screen_svg`): never drawn with egui, never saved (the
-/// `file_io` module's `build_save_svg` takes no hint).
+/// is grabbing. A screen aid drawn *inside the SVG* (see
+/// `build_screen_svg`): the shared hover highlight — a 50%-opaque
+/// `#808080` rect, expanded 5 px in all directions (5-px rounded
+/// corners), on top of the square (center) or of each selected edge
+/// (edge/corner — one bar per
+/// edge). The Delete and Color tools always use `whole()` — their
+/// press acts on the square as a whole (removal/recolor), so they
+/// highlight the whole square, never an edge. Never drawn with egui,
+/// never saved (the `file_io` module's `build_save_svg` takes no hint).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct RectangleHint {
     /// The highlighted square's id.
@@ -281,6 +287,21 @@ pub(crate) struct RectangleHint {
     /// The highlighted part of the square: the edges the pointer is near
     /// (all `false` = the center).
     pub(crate) edges: Edges,
+}
+
+impl RectangleHint {
+    /// The same square with **no edges** (the whole-square highlight):
+    /// the hover case of the Delete and Color tools — a left press acts
+    /// on the square as a whole (it removes or recolors it), so the
+    /// highlight is the whole-rect one wherever on the square the
+    /// pointer sits (the same point would resize the square under the
+    /// Select tool, but not under these).
+    pub(crate) fn whole(self) -> Self {
+        Self {
+            id: self.id,
+            edges: Edges::NONE,
+        }
+    }
 }
 
 /// The active left-mouse tool over the image (selected with the Add / Select
@@ -293,8 +314,9 @@ pub(crate) struct RectangleHint {
 ///   cursor position (see `update_add`).
 /// - [`Tool::Delete`]: a left click on the image removes the highlighted
 ///   (frontmost) square under the cursor, or a placed line in empty image
-///   space — the delete target is highlighted on hover (the square's edge
-///   hover, or a darker, thicker stroke on the line) (see `update_delete`).
+///   space — the delete target is highlighted on hover with the shared
+///   hover highlight (a 50%-opaque `#808080` rect on top of the item,
+///   expanded 5 px, with 5-px rounded corners) (see `update_delete`).
 /// - [`Tool::Line`]: a left click on a rectangle starts a line from it;
 ///   a second click on another rectangle commits the line between the
 ///   two rectangles' facing edges, a click on the first rectangle (or on
@@ -314,8 +336,9 @@ pub(crate) enum Tool {
     Add,
     /// Remove squares and lines: a left click on the image deletes the
     /// square under the cursor, or a placed line in empty image space —
-    /// the delete target is highlighted on hover (the square's edge hover,
-    /// or a darker, thicker stroke on the line).
+    /// the delete target is highlighted on hover with the shared hover
+    /// highlight (a 50%-opaque `#808080` rect on top of the item,
+    /// expanded 5 px, with 5-px rounded corners).
     Delete,
     /// Draw lines between rectangles (add-only — removing a line is the
     /// Delete tool's job): a left click on one rectangle starts the line,

@@ -147,23 +147,29 @@ struct InteractionState {
     /// (the frontmost square under the pointer, no edges): they re-set
     /// it on their active path, because the Select tool's non-Select
     /// cleanup (`update_square_drag`'s early return) clears it every
-    /// frame. Passed to [`crate::svg::build_screen_svg`], which changes the hovered square's
-    /// fill (center) or the edge(s) the pointer is near (a corner →
-    /// both of its edges) *inside the SVG*: nothing
-    /// is drawn with egui, and the saved file (the `file_io` module's
-    /// `build_save_svg`) never carries a hint.
+    /// frame. Passed to [`crate::svg::build_screen_svg`], which draws the shared
+    /// hover highlight *inside the SVG* — a 50%-opaque `#808080` rect,
+    /// expanded by 5 screen pixels, with 5-px rounded corners (the
+    /// `HOVER_HIGHLIGHT*` consts), on
+    /// top of the hovered square (center) or of each selected edge
+    /// (edge/corner — one bar per edge): nothing is drawn with egui,
+    /// and the saved file (the `file_io` module's `build_save_svg`)
+    /// never carries a hint.
     hint: Option<RectangleHint>,
     /// Delete- and Color-tool (screen aid): the id of the placed line
     /// the cursor is over (in empty image space — no square under the
-    /// pointer), restyled by [`crate::svg::build_screen_svg`] with a
-    /// thicker, darker stroke (`STROKE_EDGE_HOVER` @ `LINE_HOVER_WIDTH`
-    /// — the same restyle a square's edge hover gets), so the user sees
-    /// which line a left press would remove (Delete) or recolor (Color).
+    /// pointer). Drawn by [`crate::svg::build_screen_svg`] with the
+    /// shared hover highlight (a 50%-opaque `#808080` rect over the
+    /// line's bounding box, expanded by 5 screen pixels, with 5-px
+    /// rounded corners — the
+    /// `HOVER_HIGHLIGHT*` consts), so the user sees which line a left
+    /// press would remove (Delete) or recolor (Color).
     /// Co-owned by `update_delete` and `update_color` (the same idiom as
     /// the shared `hint` above): each is set on its tool's active path
     /// (every frame, while the pointer is inside the image) and cleared
-    /// in its own early return when that tool switches away (the same
-    /// invariant as the Add tool's ghost and the Line tool's aids —
+    /// in its own early return when both owner tools are inactive (both
+    /// early returns run every frame — see `show_texture` — the same
+    /// invariant as the Add tool's ghost and the Line tool's aids;
     /// `clear_non_select_state` must not touch it, because that cleanup
     /// also runs every frame while the Delete or the Color tool is
     /// active), and in `apply_load` (the ids changed). Never saved (the
@@ -187,10 +193,9 @@ struct InteractionState {
     preview: Option<Rectangle>,
     /// Line tool (screen aid): the pending first endpoint — the id of
     /// the rectangle the first click selected (`None` while no line is
-    /// being started). Drawn with the center-hover fill by
-    /// [`crate::svg::build_screen_svg`] (the same highlight a Select-tool
-    /// center hover gets), so the user sees which rectangle the line
-    /// would start from.
+    /// being started). Filled with the pending-endpoint highlight
+    /// (`FILL_PENDING`) by [`crate::svg::build_screen_svg`], so the user
+    /// sees which rectangle the line would start from.
     line_pending: Option<u32>,
     /// Line tool (screen aid): the dashed preview — the `(pending,
     /// hovered, color)` of the line the next click would commit (the

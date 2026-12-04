@@ -19,8 +19,9 @@
 //! `FILE_FORMAT_VERSION` (`major.minor.patch`) into the metadata JSON
 //! (`version` field) and the loader accepts only files whose stored
 //! version matches it exactly (`check_version`) — bump the constant
-//! with every change to the saved format, which immediately makes
-//! files from other versions unloadable.
+//! with every change (the patch component when no major or minor bump
+//! is warranted), which immediately makes files from other versions
+//! unloadable.
 
 use std::collections::HashMap;
 
@@ -36,12 +37,14 @@ use crate::view::clamp_view;
 /// field of the metadata JSON (see [`svg_metadata`]) and the number
 /// shown next to the file name in row 1.
 ///
-/// **Bump this with every change to the saved-file format** (the
-/// `svg_metadata` schema, including the `MetaDoc`/`MetaRect`/`MetaLine`
-/// field set): a file loads only when its stored version matches this
-/// one exactly (see [`check_version`]), so a bump immediately makes
-/// files from other versions unloadable.
-pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 0);
+/// **Bump this with every change** — the patch component on every
+/// change that does not warrant a major or minor bump (a major or minor
+/// bump only when warranted, e.g. a change to the saved-file format —
+/// the `svg_metadata` schema, including the `MetaDoc`/`MetaRect`/
+/// `MetaLine` field set): a file loads only when its stored version
+/// matches this one exactly (see [`check_version`]), so a bump
+/// immediately makes files from other versions unloadable.
+pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 3);
 
 /// `FILE_FORMAT_VERSION` as the `major.minor.patch` string — the form
 /// the metadata stores and the row-1 label shows.

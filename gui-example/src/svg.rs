@@ -2,6 +2,7 @@ use eframe::egui;
 
 use crate::file_io::svg_metadata;
 use crate::model::{Edges, Line, LineEndpointLayout, Rectangle, RectangleHint};
+use crate::view::RASTER_OVERSAMPLE;
 
 // The render style of every square: the `<rect>` attributes both the
 // on-screen build (`build_screen_svg`) and the saved-file metadata
@@ -14,13 +15,10 @@ use crate::model::{Edges, Line, LineEndpointLayout, Rectangle, RectangleHint};
 /// `76.5_f32`, so the shift is exact for every integer channel.
 pub(crate) const OUTLINE_DELTA: f32 = 76.5_f32;
 
-/// Rectangle outline when the outline band is hovered / being resized:
-/// clearly darker (and thicker), so a left press there reads as "resize".
-pub(crate) const STROKE_EDGE_HOVER: (u8, u8, u8) = (15, 23, 42); // #0f172a
-
-/// Rectangle fill when the center is hovered / being moved: a strong
-/// highlight, so a left press there reads as "move".
-pub(crate) const FILL_CENTER_HOVER: (u8, u8, u8) = (37, 99, 235); // #2563eb
+/// Fill of the Line tool's pending endpoint — the first clicked square
+/// of the line being placed (the `pending` screen aid): a strong
+/// highlight, so the user sees which square the line would start from.
+pub(crate) const FILL_PENDING: (u8, u8, u8) = (37, 99, 235); // #2563eb
 
 /// Corner radius of every `<rect>` (SVG units) — shared by the rendered
 /// rect and the saved-file metadata (one source of truth).
@@ -28,11 +26,6 @@ pub(crate) const RX: f32 = 3.0_f32;
 
 /// Default outline width of a square (SVG units).
 pub(crate) const STROKE_WIDTH: f32 = 0.8_f32;
-
-/// Outline width when a square's outline band is hovered / being resized
-/// (SVG units): clearly wider than the default, so a left press there
-/// reads as "resize" (the restyle in `build_svg`).
-pub(crate) const STROKE_EDGE_HOVER_WIDTH: f32 = 1.6_f32;
 
 /// Opacity of the Add tool's placement preview (a screen aid restyled
 /// *inside the SVG* — see `build_screen_svg`): a 50% ghost — never
@@ -44,14 +37,31 @@ pub(crate) const PREVIEW_OPACITY: f32 = 0.5_f32;
 /// square's outline (`STROKE_WIDTH`).
 pub(crate) const LINE_WIDTH: f32 = 0.8_f32;
 
-/// Stroke width of a placed line hovered with the **Delete** or
-/// **Color** tool (the `line_hint` screen aid — on-screen builds
-/// only): 2× the default `LINE_WIDTH` — exactly the width a square's
-/// edge hover gets (`STROKE_EDGE_HOVER_WIDTH`) — with the same
-/// `STROKE_EDGE_HOVER` color, so the line under the cursor reads as
-/// "a left press removes it" (Delete) or "a left press recolors it"
-/// (Color).
-pub(crate) const LINE_HOVER_WIDTH: f32 = 1.6_f32;
+/// The one hover cue all hover cases share — the square hover (center
+/// → around the square, edge → one bar per selected edge) and the
+/// Delete/Color tools' line hover (around the segment's bounding box) —
+/// the `hint` / `line_hint` screen aids (on-screen builds only, see
+/// `build_svg`): a `#808080` rect drawn on top of the hovered part and
+/// expanded by `HOVER_HIGHLIGHT_MARGIN_PX` in all directions (corner
+/// radius `HOVER_HIGHLIGHT_RADIUS_PX`), so the user sees exactly what a
+/// left press will act on.
+pub(crate) const HOVER_HIGHLIGHT: (u8, u8, u8) = (128, 128, 128); // #808080
+
+/// Opacity of the hover highlight (see `HOVER_HIGHLIGHT`): 50% — the
+/// hovered item stays visible underneath.
+pub(crate) const HOVER_HIGHLIGHT_OPACITY: f32 = 0.5_f32;
+
+/// How far the hover highlight extends beyond the hovered item, in
+/// **screen pixels** (`build_svg` converts to SVG units with the
+/// current scale, so it is 5 px on screen at any zoom): the same
+/// screen-pixel unit the hit tests work in (`EDGE_BAND_PX`,
+/// `LINE_HIT_PX`).
+pub(crate) const HOVER_HIGHLIGHT_MARGIN_PX: f32 = 5.0_f32;
+
+/// Corner radius of the hover highlight rect, in **screen pixels**
+/// (the same unit and conversion as `HOVER_HIGHLIGHT_MARGIN_PX`) —
+/// the highlight's rounded corners.
+pub(crate) const HOVER_HIGHLIGHT_RADIUS_PX: f32 = 5.0_f32;
 
 /// `#rrggbb` from a `Color32` (`r()`/`g()`/`b()` are methods in egui 0.29).
 pub(crate) fn hex_color(c: egui::Color32) -> String {
@@ -114,18 +124,18 @@ pub(crate) fn grid_line_d(view: egui::Rect, step: f32) -> String {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ScreenAids {
     /// The hovered square + the edges the pointer is near
-    /// (all `false` = its center).
+    /// (all `false` = its center) — drawn with the shared hover
+    /// highlight (see `HOVER_HIGHLIGHT`): center → around the square,
+    /// edge(s) → one bar per selected edge.
     pub(crate) hint: Option<RectangleHint>,
     /// The hovered line (the id of the placed line the cursor is over,
-    /// in empty image space — set by the Delete or Color tool) —
-    /// restyled in place with a thicker, darker stroke
-    /// (`STROKE_EDGE_HOVER` @ `LINE_HOVER_WIDTH` — the same restyle a
-    /// square's edge hover gets).
+    /// in empty image space — set by the Delete or Color tool) — drawn
+    /// with the shared hover highlight (see `HOVER_HIGHLIGHT`).
     pub(crate) line_hint: Option<u32>,
     /// The Add tool's placement ghost (a 50%-opacity dashed rect).
     pub(crate) preview: Option<Rectangle>,
-    /// The Line tool's first-selected square (highlighted like a
-    /// center hover).
+    /// The Line tool's first-selected square (filled with the
+    /// pending-endpoint highlight, `FILL_PENDING`).
     pub(crate) pending: Option<u32>,
     /// The Line tool's live preview: the two square ids whose facing
     /// edge midpoints the dashed segment connects (resolved against the
@@ -139,10 +149,9 @@ pub(crate) struct ScreenAids {
 /// placed lines (below the squares), one `<rect>` per square, with the
 /// current `view` as `viewBox` and `pixel_size` as the raster size (see
 /// [`build_svg`]). `aids` carries the optional press cues (see
-/// [`ScreenAids`]): `hint` restyles the hovered square in place;
-/// `line_hint` restyles the hovered placed line in place (the Delete
-/// or Color tool's "a left press acts on it" cue); a `pending` square is
-/// highlighted like a center hover; `preview` (the
+/// [`ScreenAids`]): `hint` and `line_hint` are drawn with the shared
+/// hover highlight (see `HOVER_HIGHLIGHT`); a `pending` square is
+/// highlighted with the pending-endpoint fill; `preview` (the
 /// Add tool's placement ghost) is drawn as a 50%-opacity dashed
 /// `<rect>` after the squares (on top); `preview_line` (the Line
 /// tool's live facing-edge segment — the two square ids, resolved
@@ -179,8 +188,9 @@ pub(crate) struct BuildOptions<'a> {
     line_hint: Option<u32>,
     /// The Add tool's placement ghost (a screen aid — on-screen builds only).
     preview: Option<Rectangle>,
-    /// The Line tool's first-selected square (highlighted like a center
-    /// hover — a screen aid — on-screen builds only).
+    /// The Line tool's first-selected square (filled with the
+    /// pending-endpoint highlight, `FILL_PENDING` — a screen aid —
+    /// on-screen builds only).
     pending: Option<u32>,
     /// The Line tool's live preview: the two square ids whose facing
     /// edge midpoints the dashed segment connects (a screen aid —
@@ -234,49 +244,76 @@ impl<'a> BuildOptions<'a> {
 /// on-screen build never carries the metadata.
 ///
 /// Every square carries an outline 30% darker than its own fill
-/// (`outline_color`); `hint`
-/// (the hovered square + edges, a screen aid — never passed by the save
-/// path) is drawn *inside the SVG* as a press cue: center → hover fill
-/// (`FILL_CENTER_HOVER`); edge → one `<line>` per edge the pointer is
-/// near (a corner → both of its edges) in `STROKE_EDGE_HOVER` @
-/// `STROKE_EDGE_HOVER_WIDTH`, inset by the corner radius `RX` so it ends
-/// where the rounded arc begins — drawn after (on top of) the square's
-/// `<rect>`. `preview` (the Add tool's placement
+/// (`outline_color`). `hint` (the hovered square + edges, a screen aid —
+/// never passed by the save path) and `line_hint` (the hovered placed
+/// line, a screen aid — never passed by the save path) are drawn
+/// *inside the SVG* with the one shared hover highlight (see
+/// `HOVER_HIGHLIGHT`): a `#808080` rect at 50% opacity, on top of the
+/// hovered part and expanded by `HOVER_HIGHLIGHT_MARGIN_PX` (screen
+/// pixels — converted to SVG units with the current scale) in all
+/// directions (corner radius `HOVER_HIGHLIGHT_RADIUS_PX`): for a
+/// square, around the square (center hover) or one
+/// bar per selected edge (edge/corner hover — a press would resize
+/// them); for a line, around the segment's bounding box, drawn after
+/// (on top of) the squares, since the lines render below them. `pending` (the Line tool's first
+/// endpoint, a screen aid — never passed by the save path) is filled
+/// with the pending-endpoint highlight (`FILL_PENDING`). `preview` (the
+/// Add tool's placement
 /// ghost, a screen aid — never passed by the save path) is drawn *after*
 /// the squares (on top): a 50%-opacity (`PREVIEW_OPACITY`) dashed
 /// `<rect>` in the color the click will place, guiding where the square
 /// will land before the click.
 ///
-/// The per-edge hover highlight of one square (`r` = its rect, screen
-/// space): one `<line>` per edge the pointer is near (a corner → both of
-/// its edges), each inset by the corner radius `RX` at both ends so the
-/// line ends where the rounded arc begins — stroked `STROKE_EDGE_HOVER`
-/// at `STROKE_EDGE_HOVER_WIDTH` (the old whole-outline hover stroke).
-/// Empty string for the center (all edges `false`).
-fn edge_hint_lines(r: egui::Rect, edges: Edges) -> String {
-    let stroke = hex_rgb(STROKE_EDGE_HOVER);
-    let width = STROKE_EDGE_HOVER_WIDTH;
-    let i = RX;
-    let line = |x1: f32, y1: f32, x2: f32, y2: f32| {
-        format!(
-            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="{:.1}"/>"##,
-            x1, y1, x2, y2, stroke, width
-        )
-    };
-    let mut s = String::new();
-    if edges.left {
-        s.push_str(&line(r.min.x, r.min.y + i, r.min.x, r.max.y - i));
+/// The shared hover highlight (see the `HOVER_HIGHLIGHT*` consts):
+/// `r` expanded by `margin` in all directions — a `#808080` fill at
+/// 50% opacity, corner radius `radius`, no stroke.
+fn hover_highlight(r: egui::Rect, margin: f32, radius: f32) -> String {
+    format!(
+        r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.2}" fill="{}" fill-opacity="{:.2}"/>"##,
+        r.min.x - margin,
+        r.min.y - margin,
+        r.width() + 2.0 * margin,
+        r.height() + 2.0 * margin,
+        radius,
+        hex_rgb(HOVER_HIGHLIGHT),
+        HOVER_HIGHLIGHT_OPACITY
+    )
+}
+
+/// One bar per edge of `e` (a corner → two): each is the
+/// `hover_highlight` of the degenerate rect spanning that edge's two
+/// corners — expanded by `margin` in all directions, so the bar
+/// straddles the edge (`margin` inside and out) and extends `margin`
+/// beyond both endpoints.
+fn edge_bars(svg: &mut String, r: egui::Rect, e: Edges, margin: f32, radius: f32) {
+    if e.top {
+        svg.push_str(&hover_highlight(
+            egui::Rect::from_min_max(egui::pos2(r.min.x, r.min.y), egui::pos2(r.max.x, r.min.y)),
+            margin,
+            radius,
+        ));
     }
-    if edges.right {
-        s.push_str(&line(r.max.x, r.min.y + i, r.max.x, r.max.y - i));
+    if e.bottom {
+        svg.push_str(&hover_highlight(
+            egui::Rect::from_min_max(egui::pos2(r.min.x, r.max.y), egui::pos2(r.max.x, r.max.y)),
+            margin,
+            radius,
+        ));
     }
-    if edges.top {
-        s.push_str(&line(r.min.x + i, r.min.y, r.max.x - i, r.min.y));
+    if e.left {
+        svg.push_str(&hover_highlight(
+            egui::Rect::from_min_max(egui::pos2(r.min.x, r.min.y), egui::pos2(r.min.x, r.max.y)),
+            margin,
+            radius,
+        ));
     }
-    if edges.bottom {
-        s.push_str(&line(r.min.x + i, r.max.y, r.max.x - i, r.max.y));
+    if e.right {
+        svg.push_str(&hover_highlight(
+            egui::Rect::from_min_max(egui::pos2(r.max.x, r.min.y), egui::pos2(r.max.x, r.max.y)),
+            margin,
+            radius,
+        ));
     }
-    s
 }
 
 /// The squares are plain SVG elements — the app draws nothing itself; the
@@ -297,6 +334,16 @@ pub(crate) fn build_svg(
         pending,
         preview_line,
     } = opts;
+    // The hover highlight's margin and corner radius in SVG units:
+    // `HOVER_HIGHLIGHT_MARGIN_PX` / `HOVER_HIGHLIGHT_RADIUS_PX` are
+    // distances in screen pixels, and since the raster is
+    // `RASTER_OVERSAMPLE`× the display size, the display scale
+    // (screen px per SVG unit) is
+    // `pixel_size.x / RASTER_OVERSAMPLE / view.width()` — the pixel
+    // distance in SVG units is the pixel distance divided by that
+    // scale:
+    let hover_margin = HOVER_HIGHLIGHT_MARGIN_PX * RASTER_OVERSAMPLE * view.width() / pixel_size.x;
+    let hover_radius = HOVER_HIGHLIGHT_RADIUS_PX * RASTER_OVERSAMPLE * view.width() / pixel_size.x;
     let mut svg = String::with_capacity(1024 + 112 * squares.len());
     svg.push_str(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.0}" height="{:.0}" viewBox="{:.2} {:.2} {:.2} {:.2}">"#,
@@ -342,47 +389,35 @@ pub(crate) fn build_svg(
         let Some((from_p, to_p)) = endpoints.endpoints_of(line) else {
             continue;
         };
-        // The Delete/Color tool's hovered line (the `line_hint` screen
-        // aid — never passed by the save path) is restyled in place —
-        // thicker and darker (the same restyle a square's edge hover
-        // gets), so a left press reads as "remove this line" (Delete)
-        // or "recolor this line" (Color); the other lines keep their
-        // own color.
-        let (stroke, width) = if line_hint == Some(line.id) {
-            (hex_rgb(STROKE_EDGE_HOVER), LINE_HOVER_WIDTH)
-        } else {
-            (hex_color(line.color), LINE_WIDTH)
-        };
+        // Every line keeps its own color and width — the hovered line
+        // (the `line_hint` screen aid — never passed by the save path)
+        // gets the shared hover highlight after the squares, below.
         svg.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="{:.1}"/>"##,
             from_p.x,
             from_p.y,
             to_p.x,
             to_p.y,
-            stroke,
-            width
+            hex_color(line.color),
+            LINE_WIDTH
         ));
     }
     // One <rect> per square (later squares paint over earlier ones — SVG
-    // document order). The hovered square (the `hint`) is highlighted
-    // *inside the SVG* so the user sees what a left press will do: center
-    // → hover fill; edge → one <line> per edge the pointer is near (a
-    // corner → both of its edges), drawn on top of the outline. The
-    // Line tool's pending square (the `pending` option) is highlighted
-    // like a center hover — it is the first endpoint of the line the
-    // user is placing:
+    // document order). The hovered square (the `hint`) gets the shared
+    // hover highlight — a 50%-opaque `#808080` rect expanded by
+    // `hover_margin` (corner radius `hover_radius`), drawn right after
+    // the square's `<rect>`, i.e. on top: around the square when the
+    // pointer is on its center, one bar per selected edge when it is
+    // near an edge (a press would resize) — so the user sees what a
+    // left press will act on. The Line
+    // tool's pending square (the `pending` option — the first endpoint
+    // of the line the user is placing) is filled with `FILL_PENDING`
+    // instead: a state marker, not a hover case:
     for sq in squares {
         let r = sq.rect();
-        let hint = hint.filter(|h| h.id == sq.id);
-        let center_hint = matches!(
-            hint,
-            Some(RectangleHint {
-                edges: Edges::NONE,
-                ..
-            })
-        ) || pending == Some(sq.id);
-        let fill = if center_hint {
-            hex_rgb(FILL_CENTER_HOVER)
+        let hinted = hint.filter(|h| h.id == sq.id);
+        let fill = if pending == Some(sq.id) {
+            hex_rgb(FILL_PENDING)
         } else {
             hex_color(sq.color)
         };
@@ -400,9 +435,32 @@ pub(crate) fn build_svg(
             hex_color(outline_color(sq.color)),
             STROKE_WIDTH
         ));
-        if let Some(RectangleHint { edges, .. }) = hint {
-            svg.push_str(&edge_hint_lines(r, edges));
+        if let Some(hinted) = hinted {
+            if hinted.edges == Edges::NONE {
+                // Center hover: the highlight around the whole square.
+                svg.push_str(&hover_highlight(r, hover_margin, hover_radius));
+            } else {
+                // Edge/corner hover — a press would resize: only the
+                // selected edge(s) are highlighted, one bar each.
+                edge_bars(&mut svg, r, hinted.edges, hover_margin, hover_radius);
+            }
         }
+    }
+    // The hovered line (the `line_hint` screen aid — never passed by the
+    // save path): the shared hover highlight over the segment's bounding
+    // box, drawn after the squares — the lines render below them, so
+    // the highlight must come after them to be visible:
+    let hovered_line = line_hint
+        .and_then(|hinted_id| lines.iter().find(|l| l.id == hinted_id))
+        .and_then(|line| endpoints.endpoints_of(line));
+    if let Some((from_p, to_p)) = hovered_line {
+        let min = egui::pos2(from_p.x.min(to_p.x), from_p.y.min(to_p.y));
+        let max = egui::pos2(from_p.x.max(to_p.x), from_p.y.max(to_p.y));
+        svg.push_str(&hover_highlight(
+            egui::Rect::from_min_max(min, max),
+            hover_margin,
+            hover_radius,
+        ));
     }
     // Add-tool placement preview (a screen aid — never saved): drawn
     // after the squares, i.e. on top — a 50%-opacity dashed ghost in the

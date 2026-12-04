@@ -49,8 +49,9 @@ works, the geometry, the mechanisms, and the test list) are in
   channel, 30% of the full 0–255 range; a channel too dark to be
   darkened is lightened by 30% instead (the lighten case is Carbon
   Black `#1f1f1f` → `#6c6c6c`). It follows the stored fill everywhere:
-  placed squares, the Add ghost preview, the center-hover rect and the
-  saved-file metadata.
+  placed squares, the Add ghost preview and the saved-file metadata (a
+  hovered square keeps its own fill — the shared hover highlight is
+  drawn on top of it).
 
 ## Tool model
 
@@ -61,9 +62,11 @@ works, the geometry, the mechanisms, and the test list) are in
 - **Select** (default): move/resize.
 - **Delete:** click removes the hinted frontmost square, or a placed
   line in empty image space. The delete target is highlighted on hover
-  — the square with the usual edge hover, or (while no square is under
-  the pointer) the placed line with the same darker, thicker stroke —
-  screen aids, never saved.
+  with the one shared hover highlight (a 50%-opaque `#808080` rect on
+  top of the item, expanded 5 px, with 5-px rounded corners — around
+  the **whole** hovered square (never its edge(s) — a delete acts on
+  the square as a whole) or the hovered line's bounding box) — screen
+  aids, never saved.
 - **Line:** two clicks → line between the two rectangles, from the
   midpoint of each rectangle's facing edge (the pair of edges facing
   each other — dominant center axis; a tie goes horizontal); when
@@ -79,8 +82,10 @@ works, the geometry, the mechanisms, and the test list) are in
   color (chosen on the Color button's 9-swatch dropdown, one row, ordered
   lightest to darkest — the swatches register claims only while the
   dropdown is open); the hinted frontmost rectangle is the target, like
-  Delete, and while no rectangle is under the pointer the placed line
-  under the cursor is highlighted the same way a square's edge hover is;
+  Delete (the **whole** rectangle — never an edge: a recolor acts on
+  the rectangle as a whole), and while no rectangle is under the
+  pointer the placed line
+  under the cursor gets the same shared hover highlight;
   a press over the open dropdown — or in empty image space that hits
   neither — does nothing.
 - Crosshair over the image for Add/Delete/Line/Color.
@@ -89,10 +94,12 @@ works, the geometry, the mechanisms, and the test list) are in
   pending endpoint / preview (`update_line` owns those — the per-frame
   double-clear bug, regression-tested).
 - The line hover hint (`line_hint`) is co-owned by `update_delete` and
-  `update_color`: each one’s early return must clear it, and
-  `clear_non_select_state` must **not** clear it (it also runs every frame
-  while either tool is active — the same per-frame double-clear bug,
-  regression-tested).
+  `update_color`: each one’s early return must clear it **only while
+  the other owner is also inactive** (both early returns run every
+  frame — an unguarded clear would wipe the hint the other owner set on
+  the same frame), and `clear_non_select_state` must **not** clear it
+  (it also runs every frame while either tool is active — the same
+  per-frame double-clear bug, regression-tested).
 
 ## View limits
 
@@ -114,8 +121,10 @@ works, the geometry, the mechanisms, and the test list) are in
   background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
 - **Versioning:** the metadata stores the saved-file format version as
-  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.0`) — the
-  constant is bumped with every saved-format change.
+  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.3`) — the
+  constant is bumped with every change: the patch component on every
+  change that does not warrant a major or minor bump (a major or minor
+  bump only when warranted).
 - **Load** **replaces** the image (ids `1..n`, lines remapped — several
   lines between the same pair kept — view clamped + aspect-refit) and
   only accepts files whose stored version matches the current one

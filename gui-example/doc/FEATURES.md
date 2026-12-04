@@ -93,17 +93,20 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     hover hint (the same screen aid as the Select tool) shows which square
     a click would remove (a deleted square also loses any lines connected
     to it); while no square is under the pointer, a placed line in empty
-    image space (within 3 px of it) is highlighted the same way a square's
-    edge hover is (the same darker, thicker stroke — the same screen aid)
-    and a click on it removes it: the only way to delete a line; a click
+    image space (within 3 px of it) is highlighted the same shared way as
+    the square (the 50%-opaque `#808080` rect on top of the line's
+    bounding box, expanded 5 px, with 5-px rounded corners — the same
+    screen aid) and a click on it
+    removes it: the only way to delete a line; a click
     in space that hits neither does nothing, and the hint is cleared
     after a successful delete (square hint after a square delete, line
     hint after a line delete). While Delete is active, the cursor over the
     image is a crosshair (as with Add).
   - **Line** (right of Add, left of Color; icon: two dots joined by a
     segment): left-click a first rectangle
-    to set the *pending endpoint* — highlighted with the same fill as the
-    center hover — then, while hovering a *different* rectangle, a dashed
+    to set the *pending endpoint* — filled with the pending-endpoint
+    highlight (`FILL_PENDING`) — then, while hovering a *different*
+    rectangle, a dashed
     preview line from the pending rectangle's facing edge to that
     rectangle's facing edge (the midpoints of the pair of edges facing
     each other — with several lines sharing one edge, they are spaced
@@ -137,10 +140,10 @@ part of the saved metadata). While Line is active, the cursor over the
     color, and a left click on a placed line (in empty image space,
     within 3 px of the cursor) recolors that line — the target is
     visible before the click: the frontmost rectangle under the cursor
-    is highlighted with the same center-fill hint the Select and Delete
-    tools use, and, while no rectangle is under the pointer, the line
-    under the cursor is highlighted the same way a square's edge hover
-    is (the same darker, thicker stroke). A press over the open
+    gets the shared hover highlight (the same 50%-opaque `#808080` rect
+    the Select and Delete tools use), and, while no rectangle is under
+    the pointer, the line under the cursor gets it around its bounding
+    box. A press over the open
     dropdown — or in empty image space that hits neither — does
     nothing. The 9 choices (`COLOR_CHOICES`) are the named
     palette, ordered lightest to darkest — Platinum, Vanilla Custard,
@@ -166,20 +169,25 @@ part of the saved metadata). While Line is active, the cursor over the
   resize can grow until the opposite view edge (a square larger than the
   view stays flush with the view edge). Moving/resizing re-rasterizes the
   image on the following frame (the `<rect>` in the SVG changes).
-- **Hover cues (Select tool):** hovering a square's center highlights
-  its **fill** (blue), hovering an edge highlights **that edge only**
-  (a corner → both of its edges) with a darker, thicker line — both
-  applied *inside the SVG*: the center hover restyles the hovered
-  `<rect>`'s fill in place, the edge hover draws a `<line>` per
-  highlighted edge over the `<rect>` (the rect keeps its own color and
-  default outline), telling the user what a left press will do (move vs.
-  resize, and which axis a corner grab will resize); the **Delete** and
-  **Color** tools show the same hint — the square a click would remove or
-  recolor — and, while no
-  square is under the pointer, also highlights the placed line under the
-  cursor (the same darker, thicker stroke as an edge hover) — and the
-  **Line** tool highlights its pending endpoint the same way (plus a
-  dashed preview line to the rectangle under the cursor). The highlight
+- **Hover cues (one shared highlight for every hover case):** hovering a
+  square's center draws the shared hover highlight *inside the SVG*: a
+  `#808080` rect at 50% opacity on top of the hovered square's `<rect>`,
+  expanded by 5 px (screen pixels) in all directions (5-px rounded
+  corners); hovering an edge
+  (a corner → both of its edges) highlights **only the selected
+  edge(s)** — one bar per edge, the same style straddling the edge and
+  extending 5 px beyond both endpoints — the hovered square keeps its
+  own fill and fill-derived outline, so the user sees what a left press
+  will act on; the **Delete** and **Color** tools show the same
+  highlight — the square a click would remove or recolor — always in
+  the whole-square variant (never the edge bars: these tools have no
+  edge action), and while no square is under the pointer, the placed
+  line under the cursor gets it
+  around its bounding box (drawn after the squares, since the lines
+  render below them; the line keeps its own color and width); the
+  **Line** tool fills its pending endpoint with the pending-endpoint
+  highlight (`FILL_PENDING`) — a state marker, not a hover case — plus a
+  dashed preview line to the rectangle under the cursor. The highlight
   is a screen aid only: it is **not** saved with the file.
 - **Pan the image:** right-drag anywhere over the image moves the whole
   view (viewBox). **The pan is limited to the placeable region** — the
@@ -201,7 +209,7 @@ part of the saved metadata). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.2.0`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.2.3`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -441,13 +449,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.2.0"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.2.3"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.2.0"`); otherwise the file name
+  fresh session reads `"not saved — 0.2.3"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -471,15 +479,18 @@ a button.
   `#b32e0d`; `outline_color` in `svg.rs`) — and where a channel is too
   dark to be darkened it is lightened by 30% instead — the lighten
   case is Carbon Black `#1f1f1f` → `#6c6c6c`. The
-  Add ghost, the center-hover rect
-  and the saved-file metadata all carry the same fill-derived outline. Placed lines are emitted as `<line>` elements between
+  Add ghost
+  and the saved-file metadata all carry the same fill-derived outline
+  (a hovered square keeps its own fill — the shared hover highlight is
+  drawn on top of it). Placed lines are emitted as `<line>` elements between
   the grid and the squares — below them — from the midpoint of each
   endpoint rectangle's facing edge to the other's (the pair of edges
   facing each other; several lines sharing one edge are spaced evenly
   along it — `edge length / (n + 1)` apart, ordered by the other
   endpoint's position along the edge — the line's own color @
   `LINE_WIDTH`; a line with a missing endpoint is skipped). With the Line tool active, the pending
-  rectangle gets the center-hover fill and a dashed preview line from it
+  rectangle gets the pending-endpoint fill (`FILL_PENDING`) and a dashed
+  preview line from it
   to the rectangle under the cursor is drawn on top — both screen aids,
   never saved. With the Add tool active, a placement preview is
   emitted after the squares — on top: a 50%-opacity (`PREVIEW_OPACITY`)
@@ -666,34 +677,47 @@ a button.
   under the pointer — with its edges, or the grabbed square's id + edges
   while a drag is held (only over the image — the same hit-test limit as
   the press) — becomes the `InteractionState`'s `hint: Option<RectangleHint>` (the square's
-  id + the edge(s) the pointer is near, all `false` = its center).
-  `build_screen_svg` applies it *inside the SVG*: center → that one
-  `<rect>`'s fill → `#2563eb`; edge → one `<line>` per edge the pointer
-  is near (a corner → both of its edges), each inset by the corner radius
-  `RX` at both ends so it ends where the rounded arc begins, stroke
-  `#0f172a` @ 1.6, drawn after (on top of) the rect — the rect itself
-  keeps the square's own color and its fill-derived outline @ 0.8.
+  id + the edge(s) the pointer is near, all `false` = its center — the
+  edges still drive move-vs-resize on press, and the rendering now
+  distinguishes the cases too: center → around the square, edge(s) →
+  one bar per selected edge).
+  `build_screen_svg` applies it *inside the SVG* with the one shared
+  hover highlight (see the `HOVER_HIGHLIGHT` consts in `svg.rs`): a
+  `#808080` rect at 50% opacity, expanded by 5 screen pixels (converted
+  to SVG units with the current scale) in all directions (corner radius
+  5 screen px) — on top of the
+  hovered `<rect>` (center) or of each selected edge (a bar straddling
+  it, extended 5 px beyond both endpoints) — the square itself keeps
+  its own color and its fill-derived outline @ 0.8.
   Nothing is drawn with egui, and the
   re-raster happens **only** when the hint changes (a square or edge
   transition), not per frame. The save path (`build_save_svg`) takes no
-  hint — the cues are never saved. The **Delete** and **Color** tools compute the same hint (their
-  `update_delete` / `update_color` set it from the frontmost square under the pointer), so
-  the user sees which square a click would remove or recolor; while no
+  hint — the cues are never saved. The **Delete** and **Color** tools
+  compute the same hint (their `update_delete` / `update_color` set it
+  from the frontmost square under the pointer, normalized to the whole
+  square — `RectangleHint::whole`: these tools have no edge action, so
+  the highlight is the whole-rect one even when the pointer is over an
+  edge), so the user sees which square a click would remove or
+  recolor; while no
   square is under the pointer, `update_delete` and `update_color` also set
   the `InteractionState`'s `line_hint: Option<u32>` (a screen aid co-owned
   by both methods — each sets it on its active path and clears it in its
-  own early return and in `apply_load`; `clear_non_select_state` must not
-  clear it, because both also run every frame while their tool is active)
+  own early return (while the other owner is also inactive) and in
+  `apply_load`; `clear_non_select_state` must not clear it, because both
+  also run every frame while their tool is active)
   from the placed line under the cursor
-  (the shared `hit_line` test): `build_screen_svg` restyles that one
-  hovered `<line>` in place — stroke `#0f172a` @ `LINE_HOVER_WIDTH`
-  (1.6 — the edge-hover idiom: double the placed `LINE_WIDTH` 0.8,
-  exactly the width a square's edge hover gets) — while the other lines
-  keep their own color @ 0.8. The square hint wins
+  (the shared `hit_line` test): `build_screen_svg` draws the same shared
+  hover highlight (see the `HOVER_HIGHLIGHT` consts) around that line's
+  bounding box — a `#808080` rect at 50% opacity, expanded 5 screen px,
+  with 5-px rounded corners, after (on top of) the squares, since the
+  lines render below them —
+  while the hovered line keeps its own color @ 0.8 and so do the other
+  lines. The square hint wins
   (squares are hit-tested first), and the re-raster happens only when
   the hint changes (the hover-hint idiom). The **Line** tool's
-  pending endpoint is highlighted the same way (the SVG build's `pending`
-  flag applies the center-hover fill to it), and the dashed preview line
+  pending endpoint is filled with the pending-endpoint highlight (the
+  SVG build's `pending` flag applies `FILL_PENDING` to it — a state
+  marker, not a hover case), and the dashed preview line
   from the pending rectangle to the rectangle under the cursor is drawn on
   top — both cleared when the tool switches away (the `update_line`
   early-return invariant, the same one the Add tool's ghost follows) and
@@ -753,7 +777,8 @@ a button.
   `svg_metadata` — `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/
   `stroke`/`stroke-width` per rectangle, `from`/`to` rectangle ids and
   `color` per line, plus the format `version` (`FILE_FORMAT_VERSION` as
-  `major.minor.patch` — bump it with every saved-format change),
+  `major.minor.patch` — bump it with every change: the patch component
+  on every change that does not warrant a major or minor bump),
   `viewBox` and canvas size;
   all numbers are rounded to at most 2 decimals — the same precision as
   the `{:.2}` `<rect>` attributes, since the `f32 → f64` conversion would

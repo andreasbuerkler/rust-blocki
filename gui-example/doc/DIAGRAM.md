@@ -115,6 +115,7 @@ classDiagram
     class RectangleHint {
         -id: u32
         -edges: Edges
+        +whole(self) Self
     }
     class DragState {
         +hint(self) RectangleHint

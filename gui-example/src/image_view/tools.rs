@@ -339,13 +339,15 @@ impl ImageView {
     }
 
     /// Clear the line hover hint (`line_hint`) — the screen aid the
-    /// Delete and Color tools set while active. Called from both
-    /// `update_delete`'s and `update_color`'s early returns (each the
-    /// single source of truth for its lifetime — the same invariant as
-    /// the Add tool's ghost in `update_add` and the Line tool's aids in
-    /// `update_line`; `clear_non_select_state` must *not* clear it,
-    /// because that cleanup also runs every frame while the Delete or
-    /// Color tool is active) and from `apply_load` (the ids changed).
+    /// Delete and Color tools set while active. Called from
+    /// `update_delete`'s and `update_color`'s early returns (each only
+    /// while the other owner is also inactive — both early returns run
+    /// every frame, see `show_texture` — the same per-frame double-clear
+    /// invariant as the Add tool's ghost in `update_add` and the Line
+    /// tool's aids in `update_line`; `clear_non_select_state` must *not*
+    /// clear it, because that cleanup also runs every frame while the
+    /// Delete or Color tool is active) and from `apply_load` (the ids
+    /// changed).
     ///
     /// Pure over the interaction state (no `egui::Ui`), so the contract
     /// is unit-tested directly.
@@ -372,13 +374,18 @@ impl ImageView {
     /// egui claim — so it cannot leave a stale interaction behind. The
     /// hover hint is the same SVG screen aid as in the Select tool
     /// (the `hint` field), so the user sees which square a left click
-    /// would remove; the hint is cleared after a successful delete.
+    /// would remove; it always highlights the **whole square** (no edge
+    /// bars — a delete acts on the square as a whole, never an edge,
+    /// see `RectangleHint::whole`); the hint is cleared after a
+    /// successful delete.
     /// While no square is under the pointer, the line hint
     /// (`line_hint`, the screen aid co-owned with `update_color` — set
     /// on this path, cleared in this method's early return and in
-    /// `apply_load`) highlights the placed line under the cursor the
-    /// same way a square's edge hover is highlighted, so the user sees
-    /// which line a left click would remove; it is cleared after a
+    /// `apply_load`) draws the same shared hover highlight around the
+    /// placed line under the cursor (a 50%-opaque `#808080` rect on top
+    /// of its bounding box, expanded 5 px, with 5-px rounded corners),
+    /// so the user sees which line
+    /// a left click would remove; it is cleared after a
     /// successful line delete.
     pub fn update_delete(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect, tool: Tool) {
         if tool != Tool::Delete {
@@ -388,8 +395,15 @@ impl ImageView {
             // source of truth (like `update_add` for its preview and
             // `update_line` for its aids; `clear_non_select_state`
             // must not clear it, because it also runs every frame while
-            // the Delete tool is active).
-            self.clear_line_hint();
+            // the Delete tool is active). Only while the co-owner is
+            // also inactive: both owners' early returns run every frame
+            // (see `show_texture`), so an unguarded clear here would
+            // wipe the hint the other owner set on this very frame (the
+            // per-frame double-clear bug — the highlight then showed
+            // only with the Color tool, which runs last).
+            if tool != Tool::Color {
+                self.clear_line_hint();
+            }
             return;
         }
         let frame = PointerFrame::snapshot(ui);
@@ -400,7 +414,11 @@ impl ImageView {
         // only the id matters for a delete.
         let hit = frame
             .pos
-            .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect));
+            .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect))
+            // A delete acts on the square as a whole (no resize), so
+            // the highlight is the whole-rect one wherever on the
+            // square the pointer sits (no edge bars):
+            .map(|hint| hint.whole());
         if hit != self.interaction.hint {
             self.interaction.hint = hit;
             self.render.content_dirty = true;
@@ -408,8 +426,10 @@ impl ImageView {
         // The line hover hint (screen aid, see `line_hint`): when no
         // square is under the pointer (the square hint wins — squares
         // are hit-tested first), the placed line within `LINE_HIT_PX`
-        // of the cursor (see `hit_line`) is highlighted the same way a
-        // square's edge hover is, so the user sees which line a left
+        // of the cursor (see `hit_line`) gets the same shared hover
+        // highlight (a 50%-opaque `#808080` rect on top of its bounding
+        // box, expanded 5 px, with 5-px rounded corners), so the user
+        // sees which line a left
         // click would remove. Gated on the image rect, like the square
         // hint; the re-raster happens only when the hint actually
         // changes (the hover-hint idiom).
@@ -454,8 +474,8 @@ impl ImageView {
     /// **Line** tool is active:
     ///
     /// - a first click on a rectangle makes it the **pending** endpoint
-    ///   (it is drawn with the center-hover fill — the same highlight a
-    ///   Select-tool center hover gets);
+    ///   (it is drawn with the pending-endpoint fill `FILL_PENDING` — a
+    ///   state marker, not a hover case);
     /// - while the pending endpoint is set, hovering a *different*
     ///   rectangle shows a **dashed preview** of the line the next click
     ///   would commit, in the currently selected color (`line_preview`,
@@ -586,13 +606,18 @@ impl ImageView {
     /// highlights its target (the shared `hint` screen aid — the
     /// Select tool's non-Select cleanup clears it every frame, so this
     /// method re-sets it on its active path), so the user sees which
-    /// rectangle a left click would recolor; the hint is kept after a
+    /// rectangle a left click would recolor; it always highlights the
+    /// **whole rectangle** (no edge bars — a recolor acts on the
+    /// rectangle as a whole, never an edge, see
+    /// `RectangleHint::whole`); the hint is kept after a
     /// successful recolor (the pointer is still over the rectangle,
     /// which now shows its new color). While no rectangle is under the
     /// pointer, the line hint (`line_hint`, the screen aid co-owned
-    /// with `update_delete`) highlights the placed line under the
-    /// cursor the same way a square's edge hover is highlighted, so
-    /// the user sees which line a left click would recolor.
+    /// with `update_delete`) draws the same shared hover highlight
+    /// around the placed line under the cursor (a 50%-opaque `#808080`
+    /// rect on top of its bounding box, expanded 5 px, with 5-px
+    /// rounded corners), so the user
+    /// sees which line a left click would recolor.
     ///
     /// `color_tool` carries the selected color and the open
     /// dropdown's rect (`None` while it is closed): a pointer over the
@@ -621,7 +646,15 @@ impl ImageView {
             // source of truth (like `update_delete`'s;
             // `clear_non_select_state` must not clear it, because it
             // also runs every frame while the Color tool is active).
-            self.clear_line_hint();
+            // Only while the co-owner is also inactive: both owners'
+            // early returns run every frame (see `show_texture`), so an
+            // unguarded clear here would wipe the hint the other owner
+            // set on this very frame (the per-frame double-clear bug —
+            // the highlight then showed only with the Color tool,
+            // which runs last).
+            if tool != Tool::Delete {
+                self.clear_line_hint();
+            }
             return;
         }
         let frame = PointerFrame::snapshot(ui);
@@ -632,7 +665,11 @@ impl ImageView {
         let hit = frame
             .pos
             .filter(|pos| !color_tool.menu.is_some_and(|r| r.contains(*pos)))
-            .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect));
+            .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect))
+            // A recolor acts on the rectangle as a whole (no resize),
+            // so the highlight is the whole-rect one wherever on the
+            // rectangle the pointer sits (no edge bars):
+            .map(|hint| hint.whole());
         if hit != self.interaction.hint {
             self.interaction.hint = hit;
             self.render.content_dirty = true;
@@ -641,8 +678,10 @@ impl ImageView {
         // rectangle is under the pointer (the rectangle hint wins —
         // rectangles are hit-tested first) and the pointer is not over
         // the open dropdown, the placed line within `LINE_HIT_PX` of
-        // the cursor (see `hit_line`) is highlighted the same way a
-        // square's edge hover is, so the user sees which line a left
+        // the cursor (see `hit_line`) gets the same shared hover
+        // highlight (a 50%-opaque `#808080` rect on top of its bounding
+        // box, expanded 5 px, with 5-px rounded corners), so the user
+        // sees which line a left
         // click would recolor. Gated on the image rect, like the
         // rectangle hint; the re-raster happens only when the hint
         // actually changes (the hover-hint idiom).

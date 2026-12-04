@@ -150,6 +150,96 @@ fn the_delete_line_hint_clears_when_the_tool_switches_away() {
     assert!(!image.render.content_dirty);
 }
 
+/// Run one frame of the **Delete** tool on a headless egui context —
+/// the full per-frame tool sequence of `show_texture`
+/// (`update_square_drag`/`update_add`/`update_delete`/`update_line`/
+/// `update_color`), so the test sees the same method order as the real
+/// frame (unlike `color_frame`, which drives only `update_color`).
+/// `pos` is the pointer position for the frame, `primary_pressed` the
+/// primary-button state. Returns nothing: the caller asserts on the
+/// `image` state.
+fn delete_frame(
+    image: &mut ImageView,
+    img_rect: egui::Rect,
+    pos: Option<egui::Pos2>,
+    primary_pressed: bool,
+) {
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    if let Some(pos) = pos {
+        input.events.push(egui::Event::PointerMoved(pos));
+    }
+    if primary_pressed {
+        input.events.push(egui::Event::PointerButton {
+            pos: pos.unwrap_or(egui::pos2(-1000.0, -1000.0)),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let mut grab = GrabRelease::default();
+            image.update_square_drag(ui, img_rect, Tool::Delete);
+            image.update_add(ui, img_rect, Tool::Delete, &mut grab, egui::Color32::WHITE);
+            image.update_delete(ui, img_rect, Tool::Delete);
+            image.update_line(ui, img_rect, Tool::Delete, egui::Color32::WHITE);
+            image.update_color(
+                ui,
+                img_rect,
+                Tool::Delete,
+                ColorTool {
+                    color: egui::Color32::WHITE,
+                    menu: None,
+                },
+            );
+        });
+    });
+}
+
+/// Regression: with the **Delete** tool active, the line hover hint
+/// must survive the full per-frame tool sequence — `update_color` runs
+/// after `update_delete` (see `show_texture`), and its early return
+/// (the tool is not Color) used to clear the hint that `update_delete`
+/// had just set on the very same frame, so the highlight showed only
+/// with the Color tool and never with the Delete tool.
+#[test]
+fn the_delete_line_hint_survives_the_full_per_frame_tool_sequence() {
+    let mut image = image();
+    two_rects_and_a_line(&mut image);
+    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // hover the line (no press) → the hint is set and survives the rest
+    // of the frame…
+    delete_frame(&mut image, img_rect, Some(egui::pos2(80.0, 60.0)), false);
+    assert_eq!(image.interaction.line_hint, Some(1));
+    // …and moving the pointer off the line clears it:
+    delete_frame(&mut image, img_rect, Some(egui::pos2(10.0, 10.0)), false);
+    assert_eq!(image.interaction.line_hint, None);
+}
+
+/// The Delete tool's square hover hint is always the **whole** square —
+/// even when the pointer is on an edge (where the Select tool would
+/// highlight the edge bar): a delete acts on the square as a whole, so
+/// the edge bars would advertise a resize the tool cannot do (the hit
+/// is normalized with `RectangleHint::whole`).
+#[test]
+fn the_delete_tool_highlights_the_whole_square_even_on_an_edge() {
+    let mut image = image();
+    two_rects_and_a_line(&mut image);
+    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // hover the left edge band of square 1 (its screen rect is
+    // (50, 50, 20, 20); the edge band is 6 px wide):
+    delete_frame(&mut image, img_rect, Some(egui::pos2(52.0, 60.0)), false);
+    assert_eq!(
+        image.interaction.hint,
+        Some(RectangleHint {
+            id: 1,
+            edges: Edges::NONE
+        }),
+        "the Delete tool highlights the whole square, not the edge"
+    );
+}
+
 // — Color tool: line recoloring (the new behavior) —
 //
 // These tests drive the real `update_color` (it reads the pointer
@@ -279,6 +369,55 @@ fn the_color_tool_highlights_the_line_under_the_cursor_and_clears_it_off_line() 
         color_tool,
     );
     assert_eq!(image.interaction.line_hint, None);
+}
+
+/// The Color tool's rectangle hover hint is always the **whole**
+/// rectangle — even when the pointer is on an edge (where the Select
+/// tool would highlight the edge bar): a recolor acts on the rectangle
+/// as a whole, so the edge bars would advertise a resize the tool cannot
+/// do (the hit is normalized with `RectangleHint::whole`).
+#[test]
+fn the_color_tool_highlights_the_whole_rectangle_even_on_an_edge() {
+    let mut image = image();
+    two_rects_and_a_line(&mut image);
+    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let color_tool = ColorTool {
+        color: egui::Color32::from_rgb(80, 200, 220),
+        menu: None,
+    };
+    // hover the left edge band of rectangle 1 (its screen rect is
+    // (50, 50, 20, 20); the edge band is 6 px wide):
+    color_frame(
+        &mut image,
+        img_rect,
+        Some(egui::pos2(52.0, 60.0)),
+        false,
+        color_tool,
+    );
+    assert_eq!(
+        image.interaction.hint,
+        Some(RectangleHint {
+            id: 1,
+            edges: Edges::NONE
+        }),
+        "the Color tool highlights the whole rectangle, not the edge"
+    );
+    // …and moving to the center keeps the same whole-rect hint (no
+    // spurious change, so no spurious re-raster):
+    color_frame(
+        &mut image,
+        img_rect,
+        Some(egui::pos2(60.0, 60.0)),
+        false,
+        color_tool,
+    );
+    assert_eq!(
+        image.interaction.hint,
+        Some(RectangleHint {
+            id: 1,
+            edges: Edges::NONE
+        })
+    );
 }
 
 /// The Color tool's hit-test order: a rectangle is always hit-tested

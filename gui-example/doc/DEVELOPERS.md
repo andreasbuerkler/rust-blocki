@@ -99,8 +99,11 @@ that test file — it stops being compiled into the crate with no error (see
 **Coverage:** the SVG builder (grid-only render, grid-free save, one
 `<rect>` per square with its fill-derived outline, the `outline_color`
 derivation (30% darker per channel, lighter where darkening is impossible),
-custom viewBox/raster size, hover-hint styling (center
-fill, per-edge highlight lines), the Add-preview ghost — 50%-opacity, on top
+custom viewBox/raster size, the shared hover highlight (a 50%-opaque
+`#808080` rect expanded 5 px in all directions, with 5-px rounded
+corners — on top of the hovered square, or one bar per selected edge on
+an edge hover), the Add-preview
+ghost — 50%-opacity, on top
 of the squares, never saved — and the Line tool (the placed line rendered
 in its own color from facing edge to facing edge below the squares, lines
 sharing one edge spaced evenly along it, a line with a missing endpoint
@@ -109,8 +112,8 @@ color)); saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints and color, plus the
 format `version`) and its parsing (round-trip load — including each
-line's color —, the stored `version` pinned to `0.2.0`, the version
-gate (a file from a different version — `0.0.9`/`0.1.0`/`0.2.1`/`1.0.0`
+line's color —, the stored `version` pinned to `0.2.3`, the version
+gate (a file from a different version — `0.0.9`/`0.1.0`/`0.2.2`/`1.0.0`
 — or with a malformed one —
 non-numeric components, an extra component, a missing field, a numeric
 value — is rejected), orphan/self lines dropped on load (several lines
@@ -147,29 +150,35 @@ the two-row layout at 508 px and stays ordered and inside the window at any widt
 and the Delete tool's line-removal hit test
 (`hit_line` hits a placed line's on-screen segment within `LINE_HIT_PX`
 and misses beyond it), the Delete tool's line hover hint (the hovered
-placed line is restyled in place with the edge-hover idiom — the darker,
-thicker stroke — while the other lines keep theirs and the save path
-never carries the restyle), and the hint-clearing invariant (the
-`update_delete` and `update_color` early returns both clear the hint;
+placed line keeps its own color — the shared hover highlight is drawn
+around its bounding box after the squares — while the other lines keep
+theirs and the save path never carries the highlight), and the
+hint-clearing invariant (the
+`update_delete` and `update_color` early returns both clear the hint,
+each only while the other owner is also inactive;
 `clear_non_select_state` must not — no spurious per-frame re-raster); the Color tool (`set_square_color` and `set_line_color` recolor the target only and report unknown ids, `COLOR_CHOICES` are the 9 specified distinct colors and `DEFAULT_COLOR` (Platinum) is one of them, `color_menu_rect` is below, centered and clamped, and `update_color`'s click routing — press recolors the rectangle under the cursor, a placed line under the cursor in empty space, and nothing over the open dropdown; the line hint is set on hover and cleared off-line — is driven through a headless `egui::Context` via `color_frame` in `test/tools_tests.rs`, the documented exception to the repo's no-`Context` convention); the row-1 file-name label
 (`file_name_of` shows the last path component — componentless paths like
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
 starts `None`, so a fresh session shows `"not saved"` (the label always
-appends the format version — `"not saved — 0.2.0"`); `truncate_to_width`,
+appends the format version — `"not saved — 0.2.3"`); `truncate_to_width`,
 `file_name_label` and the `Tooltips` draw are egui-font-dependent and
 untested by the repo's no-`Context` convention).
 
 The no-`Context` convention above is deliberate: the repo's tests must
-not construct an `egui::Context`. There is exactly one documented
-exception — the Color tool's click-routing tests in
-`test/tools_tests.rs`, which drive `update_color` through a headless
+not construct an `egui::Context`. There are two documented exceptions,
+both in `test/tools_tests.rs`: the Color tool's click-routing tests,
+which drive `update_color` through a headless
 `egui::Context` (`Context::default()` + `let _ = ctx.run(RawInput::default(),
 |ctx| …)` + `CentralPanel::default().show(ctx, |ui| …)` — the same
-vehicle as egui's own `__run_test_ui`). It exists because the
-line-recolor routing (rectangle vs. line vs. dropdown) is otherwise
-uncovered. To revert to the strict convention, delete those four routing
-tests plus the `color_frame` and `two_rects_and_a_line` helpers —
+vehicle as egui's own `__run_test_ui`), and the Delete tool's
+per-frame hint regression test, which drives the **full** `show_texture`
+tool sequence (`update_square_drag`/`update_add`/`update_delete`/
+`update_line`/`update_color`) the same way (the `delete_frame` helper).
+They exist because the line-recolor routing (rectangle vs. line vs.
+dropdown) and the cross-tool hint-clearing order are otherwise
+uncovered. To revert to the strict convention, delete those tests plus
+the `color_frame`, `delete_frame` and `two_rects_and_a_line` helpers —
 everything else in the file still holds.
 
 ## Gotchas (egui 0.29)
@@ -228,7 +237,7 @@ notes](FEATURES.md#implementation-notes)):
   in `buttons.rs` (geometric `interact_pos()` gate, drawn in a final
   pass); for hover-dependent styling use `contains_pointer()` / the raw
   pointer state.
-- The headless-`Ui` vehicle (the `color_frame` tests) speaks the 0.29
+- The headless-`Ui` vehicle (the `color_frame`/`delete_frame` tests) speaks the 0.29
   event API: `Event::PointerMoved(Pos2)` (there is no `PointerMotion` in
   0.29) and `Event::PointerButton { pos, button, pressed, modifiers }`
   (`modifiers: Modifiers::default()` is required); `ctx.run` returns a
@@ -242,8 +251,12 @@ notes](FEATURES.md#implementation-notes)):
   changes go to this file (dependency-set changes are noted here).
 - Keep `cargo test` green — it covers the SVG builder and the save/load
   metadata round-trip.
-- When the saved-file format changes, bump `FILE_FORMAT_VERSION` in
-  [src/file_io.rs](../src/file_io.rs) (major, minor, patch) — the
+- Bump `FILE_FORMAT_VERSION` in
+  [src/file_io.rs](../src/file_io.rs) (major, minor, patch) with
+  **every change** — the patch component on every change that does not
+  warrant a major or minor bump (a major or minor bump only when
+  warranted, e.g. a saved-file format change) — and update the
+  version-pinned tests (`file_io_tests.rs`, `image_view_tests.rs`). The
   version gate in `check_version` makes files saved by any other version
   unloadable immediately, so the bump is part of the change, not an
   afterthought.
