@@ -135,16 +135,18 @@ works, the geometry, the mechanisms, and the test list) are in
   background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
 - **Versioning:** the metadata stores the saved-file format version as
-  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.10`) — the
+  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.11`). The
   constant is bumped with every change: the patch component on every
   change that does not warrant a major or minor bump (a major or minor
-  bump only when warranted).
+  bump only for changes that affect the saved file, e.g. its schema).
 - **Load** **replaces** the image (ids `1..n`, lines remapped — several
   lines between the same pair kept — view clamped + aspect-refit) and
-  only accepts files whose stored version matches the current one
-  exactly — files from other versions, malformed versions, and files
-  without usable metadata are rejected. The saved schema is strict:
-  every metadata field is required, and a rectangle's `fill` and a
+  only accepts files whose stored **major.minor** matches the current
+  one (the patch component is ignored on load — it is a pure change
+  counter, not a format boundary) — files from other major.minor
+  versions, malformed versions, and files without usable metadata are
+  rejected. The saved schema is strict: every metadata field is required,
+  and a rectangle's `fill` and a
   line's `color` must parse — violations reject the file.
 
 ## Claims

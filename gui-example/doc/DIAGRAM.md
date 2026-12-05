@@ -82,14 +82,7 @@ classDiagram
         +failure(time: f64, detail: impl Into~String~) Self
         +label(feedback: &Option~Feedback~, now: f64, success_label: &str, default_hover: &str) (Option~String~
     }
-    class Rectangle {
-        -id: u32
-        -center: Pos2
-        -size: Vec2
-        -color: Color32
-        +rect() Rect
-    }
-    class LineEndpointLayout~'a~ {
+    class LineRouter~'a~ {
         -by_id: Vec~&'a Rectangle~
         -edges: Vec~[Vec<(f32, u32)>; 4]~
         -swapped: Vec~[bool; 4]~
@@ -111,6 +104,13 @@ classDiagram
         -from: Pos2
         -to: Pos2
         -bends: [Option~egui::Pos2~
+    }
+    class Rectangle {
+        -id: u32
+        -center: Pos2
+        -size: Vec2
+        -color: Color32
+        +rect() Rect
     }
     class Line {
         -id: u32
@@ -278,7 +278,7 @@ classDiagram
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
-    LineEndpointLayout ..> LineShape
+    LineRouter ..> LineShape
     RectangleHint --> Edges
     DragState ..> RectangleHint
     App --> Window

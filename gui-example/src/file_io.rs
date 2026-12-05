@@ -41,10 +41,12 @@ use crate::view::clamp_view;
 /// change that does not warrant a major or minor bump (a major or minor
 /// bump only when warranted, e.g. a change to the saved-file format —
 /// the `svg_metadata` schema, including the `MetaDoc`/`MetaRect`/
-/// `MetaLine` field set): a file loads only when its stored version
-/// matches this one exactly (see [`check_version`]), so a bump
-/// immediately makes files from other versions unloadable.
-pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 10);
+/// `MetaLine` field set). The gate in [`check_version`] compares only
+/// the major and minor components, so the patch component is a pure
+/// change counter that does not affect which files load: a major or
+/// minor bump makes files from other major/minor versions unloadable,
+/// while a patch bump keeps every file of the same major.minor loadable.
+pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 11);
 
 /// `FILE_FORMAT_VERSION` as the `major.minor.patch` string — the form
 /// the metadata stores and the row-1 label shows.
@@ -57,10 +59,13 @@ pub(crate) fn file_format_version_string() -> String {
 
 /// Check a stored `version` (the metadata's `version` field) against
 /// the current [`FILE_FORMAT_VERSION`]: it must be exactly three
-/// non-negative integer components (major, minor, patch), all matching
-/// — a different version, a non-numeric or missing component, or an
-/// extra one rejects the file. (The loader no longer tolerates files
-/// from older versions.)
+/// non-negative integer components (major, minor, patch), and its
+/// **major and minor** components must match this one — the patch
+/// component is ignored on load (it is a pure change counter, see
+/// `FILE_FORMAT_VERSION`), so a file of any patch version with the
+/// same major.minor loads. A different major or minor, a non-numeric
+/// or missing component, or an extra one rejects the file. (The loader
+/// no longer tolerates files from other major.minor versions.)
 fn check_version(stored: &str) -> Result<(), String> {
     let mut parts = stored.split('.');
     let mut got = [0_u32; 3];
@@ -75,7 +80,7 @@ fn check_version(stored: &str) -> Result<(), String> {
             "invalid version \"{stored}\" (expected major.minor.patch)"
         ));
     }
-    if (got[0], got[1], got[2]) != FILE_FORMAT_VERSION {
+    if (got[0], got[1]) != (FILE_FORMAT_VERSION.0, FILE_FORMAT_VERSION.1) {
         return Err(format!(
             "version mismatch: file version {stored}, app version {} — the file was created with a different version of the app",
             file_format_version_string()

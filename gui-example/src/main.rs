@@ -6,7 +6,8 @@
 //! window controls), [`buttons`] (top-row buttons + active tool),
 //! [`document`] (the document being edited), [`image_view`] (the SVG
 //! image), [`file_io`] (file I/O), plus the shared [`icons`], [`input`],
-//! [`model`], [`view`], [`svg`], [`layout`] and [`feedback`] modules.
+//! [`model`], [`geom`], [`routing`], [`view`], [`svg`], [`layout`] and
+//! [`feedback`] modules.
 
 use eframe::egui;
 
@@ -15,11 +16,13 @@ mod buttons;
 mod document;
 mod feedback;
 mod file_io;
+mod geom;
 mod icons;
 mod image_view;
 mod input;
 mod layout;
 mod model;
+mod routing;
 mod svg;
 mod view;
 mod window;

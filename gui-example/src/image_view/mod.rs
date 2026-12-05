@@ -204,7 +204,7 @@ struct InteractionState {
     /// is not over a *different* rectangle). Drawn *inside the SVG* as
     /// a dashed `<path>` in that color along the line's shape — each
     /// endpoint on its rectangle's 90° edge (see
-    /// `crate::model::LineEndpointLayout`), straight or with one or two 90° bends — on
+    /// `crate::routing::LineRouter`), straight or with one or two 90° bends — on
     /// top of everything (see `build_screen_svg`); never saved (the
     /// `file_io` module's
     /// `build_save_svg` takes no pending endpoint or preview line).

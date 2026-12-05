@@ -14,11 +14,13 @@
 use eframe::egui;
 
 use super::{ColorTool, ImageView};
+use crate::geom::point_segment_distance;
 use crate::input::{GrabRelease, PointerFrame};
 use crate::model::{
-    DragState, LINE_HIT_PX, LineEndpointLayout, Rectangle, RectangleHint, Tool, anchor_and_dir,
-    frontmost_hit, point_segment_distance, resize_square, screen_to_svg, svg_to_screen,
+    DragState, LINE_HIT_PX, Rectangle, RectangleHint, Tool, anchor_and_dir, frontmost_hit,
+    resize_square, screen_to_svg, svg_to_screen,
 };
+use crate::routing::LineRouter;
 use crate::window::resize_dir_at;
 
 impl ImageView {
@@ -482,7 +484,7 @@ impl ImageView {
     ///   drawn inside the SVG, on top);
     /// - a second click on that other rectangle **commits** the line
     ///   (endpoints are the two rectangles' **ids** — the on-screen
-    ///   position is resolved at render time on the two rectangles' 90° edges — dominant axis at the `from` end, the other axis at the `to` end (see `crate::model::LineEndpointLayout`),
+    ///   position is resolved at render time on the two rectangles' 90° edges — dominant axis at the `from` end, the other axis at the `to` end (see `crate::routing::LineRouter`),
     ///   so moving a rectangle later moves its lines) in the currently
     ///   selected color (the Color tool's choice — threaded in as
     ///   `color`, the same color new rectangles get from the Add tool);
@@ -494,7 +496,7 @@ impl ImageView {
     ///
     /// Several lines between the same two rectangles are allowed
     /// (`Document::add_line`): each gets its own slot on the shared
-    /// edges at render time (see `LineEndpointLayout`).
+    /// edges at render time (see `LineRouter`).
     ///
     /// Driven from the raw primary-pointer state, exactly like the Add
     /// tool in [`crate::image_view::ImageView::update_add`] — one-shot on the press
@@ -735,7 +737,7 @@ impl ImageView {
     fn hit_line(&self, pos: egui::Pos2, img_rect: egui::Rect) -> Option<u32> {
         // One layout for the whole pass (each endpoint query below is
         // O(log S + log L) instead of re-scanning all lines per endpoint):
-        let endpoints = LineEndpointLayout::new(&self.doc.squares, &self.doc.lines);
+        let endpoints = LineRouter::new(&self.doc.squares, &self.doc.lines);
         self.doc.lines.iter().find_map(|line| {
             let shape = endpoints.shape_of(line)?;
             let a = svg_to_screen(self.doc.view, img_rect, shape.from);

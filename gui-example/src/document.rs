@@ -94,11 +94,11 @@ pub(crate) struct Document {
     /// the **ids** of the two rectangles it connects — resolved at
     /// render time to points on each rectangle's 90° edge (straight,
     /// one-bend, or the two-bend nearly-aligned fallback — see
-    /// [`crate::model::LineMode`]; spaced evenly along the edge when
+    /// [`crate::routing::LineMode`]; spaced evenly along the edge when
     /// several lines share it — two lines on an edge that would cross
     /// each other swap their slots instead, which removes the
     /// crossing) and rendered axis-aligned (straight, or
-    /// with one or two 90° bends — [`crate::model::LineShape`]), so
+    /// with one or two 90° bends — [`crate::routing::LineShape`]), so
     /// moving a rectangle later moves its lines). Empty at startup.
     pub(crate) lines: Vec<Line>,
     /// Current visible viewBox of the SVG: top-left `min` + size, in
@@ -161,13 +161,13 @@ impl Document {
     /// tool's currently selected color — the same one new squares get):
     /// its endpoints lie on the two rectangles' 90° edges (straight,
     /// one-bend, or the two-bend nearly-aligned fallback — see
-    /// `crate::model::LineMode`; spaced evenly along the edge when
+    /// `crate::routing::LineMode`; spaced evenly along the edge when
     /// several lines share it — two lines on an edge that would cross
     /// each other swap their slots instead, which removes the
     /// crossing),
     /// resolved at render time — moving a rectangle later moves its
     /// lines. Several lines between the same pair are allowed; each
-    /// gets its own slot on the shared edges (see `LineEndpointLayout`).
+    /// gets its own slot on the shared edges (see `LineRouter`).
     /// Returns `false`, leaving the document unchanged, only when
     /// `from == to` (a self-loop is meaningless).
     pub(crate) fn add_line(&mut self, from: u32, to: u32, color: egui::Color32) -> bool {

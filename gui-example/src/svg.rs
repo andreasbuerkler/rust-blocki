@@ -1,7 +1,8 @@
 use eframe::egui;
 
 use crate::file_io::svg_metadata;
-use crate::model::{Edges, Line, LineEndpointLayout, LineShape, Rectangle, RectangleHint};
+use crate::model::{Edges, Line, Rectangle, RectangleHint};
+use crate::routing::{LineRouter, LineShape};
 use crate::view::RASTER_OVERSAMPLE;
 
 // The render style of every square: the `<rect>` attributes both the
@@ -397,7 +398,7 @@ pub(crate) fn build_svg(
     // the `to` end; several lines sharing an edge are spaced evenly
     // along it — two lines on an edge that would cross each other swap
     // their slots instead, which removes the crossing —
-    // `LineEndpointLayout`), running only horizontally or vertically —
+    // `LineRouter`), running only horizontally or vertically —
     // straight, or with one or two 90° bends between the endpoints
     // (`LineShape`),
     // drawn before (below) the squares — a line never covers its
@@ -405,7 +406,7 @@ pub(crate) fn build_svg(
     // out-of-band) is skipped.
     // One layout for the whole pass (each endpoint query below is then
     // O(log S + log L) instead of re-scanning all lines per endpoint):
-    let endpoints = LineEndpointLayout::new(squares, lines);
+    let endpoints = LineRouter::new(squares, lines);
     for line in lines {
         let Some(shape) = endpoints.shape_of(line) else {
             continue;
@@ -510,7 +511,7 @@ pub(crate) fn build_svg(
     }
     // Line-tool preview (a screen aid — never saved): the dashed
     // segment(s) between the pending square's and the hovered
-    // square's 90° edges (the same `LineEndpointLayout` rule as the
+    // square's 90° edges (the same `LineRouter` rule as the
     // placed lines),
     // drawn after everything (on top) — the
     // same 50%-opacity dashed idiom as the Add tool's ghost. The
@@ -529,7 +530,7 @@ pub(crate) fn build_svg(
             color,
         });
         let candidate = lines.last().expect("the candidate line was just pushed");
-        if let Some(shape) = LineEndpointLayout::new(squares, &lines).shape_of(candidate) {
+        if let Some(shape) = LineRouter::new(squares, &lines).shape_of(candidate) {
             svg.push_str(&format!(
             r##"<path d="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
             shape_path_d(&shape),

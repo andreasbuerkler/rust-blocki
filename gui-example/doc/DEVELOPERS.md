@@ -44,7 +44,9 @@ split into small modules:
 | [src/layout.rs](../src/layout.rs) | window layout geometry: the shared button-rows/image margins, row height, row gaps and bottom margin — the single source of truth for the y 10–38 / y 48–76 button rows and the y 86 image top |
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
 | [src/icons.rs](../src/icons.rs) | the ten button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments (the Add and Color draws take the selected color while their tool is active, the button foreground otherwise) |
-| [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts |
+| [src/model.rs](../src/model.rs) | shapes (`Rectangle`, `Line`), tools (`Tool`, `DragState`), hit-testing (`hit_edges`, `frontmost_hit`), resize math (`anchor_and_dir`, `resize_square`), domain consts |
+| [src/routing.rs](../src/routing.rs) | the line routing: the `LineRouter` class (the one class consumers use — built once per pass, queried per line), the `LineMode` connection modes, the resolved `LineShape`, and the stateless routing helpers (edge assignment, even edge spacing, the crossing swap, the bend staggering) |
+| [src/geom.rs](../src/geom.rs) | the generic 2-D geometry primitives (segment intersection, segment distance, point-segment distance) the routing and the tool hit-tests build on — no domain types |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
 | [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) |
 
@@ -123,9 +125,10 @@ saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints and color, plus the
 format `version`) and its parsing (round-trip load — including each
-line's color —, the stored `version` pinned to `0.2.10`, the version
-gate (a file from a different version — `0.0.9`/`0.1.0`/`0.2.9`/`1.0.0`
-— or with a malformed one —
+line's color —, the stored `version` pinned to `0.2.11`, the version
+gate (a file from a different major.minor — `0.0.9`/`0.1.0`/`1.0.0` —
+is rejected while a different patch of the same major.minor loads, and a
+malformed version —
 non-numeric components, an extra component, a missing field, a numeric
 value — is rejected), orphan/self lines dropped on load (several lines
 between the same pair kept), a line with a missing endpoint id rejecting
@@ -184,7 +187,7 @@ each only while the other owner is also inactive;
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
 starts `None`, so a fresh session shows `"not saved"` (the label always
-appends the format version — `"not saved — 0.2.10"`); `truncate_to_width`,
+appends the format version — `"not saved — 0.2.11"`); `truncate_to_width`,
 `file_name_label` and the `Tooltips` draw are egui-font-dependent and
 untested by the repo's no-`Context` convention).
 
@@ -277,12 +280,15 @@ notes](FEATURES.md#implementation-notes)):
 - Bump `FILE_FORMAT_VERSION` in
   [src/file_io.rs](../src/file_io.rs) (major, minor, patch) with
   **every change** — the patch component on every change that does not
-  warrant a major or minor bump (a major or minor bump only when
-  warranted, e.g. a saved-file format change) — and update the
+  warrant a major or minor bump (a major or minor bump only for changes
+  that affect the saved file, e.g. its schema) — and update the
   version-pinned tests (`file_io_tests.rs`, `image_view_tests.rs`). The
-  version gate in `check_version` makes files saved by any other version
-  unloadable immediately, so the bump is part of the change, not an
-  afterthought.
+  version gate in `check_version` compares only the major and minor
+  components, so the patch is a pure change counter that does not affect
+  which files load: a major or minor bump makes files from other
+  major.minor versions unloadable immediately (the bump is part of the
+  change, not an afterthought), while a patch bump keeps every file of
+  the same major.minor loadable.
 - After **each code change**, regenerate the class diagram: run
   `auto-uml --lang rust --code-block --destination doc/DIAGRAM.md
   --source-code src` from [gui-example/](../) (its paths are relative) so
