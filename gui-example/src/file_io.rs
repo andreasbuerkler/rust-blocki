@@ -44,7 +44,7 @@ use crate::view::clamp_view;
 /// `MetaLine` field set): a file loads only when its stored version
 /// matches this one exactly (see [`check_version`]), so a bump
 /// immediately makes files from other versions unloadable.
-pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 3);
+pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 6);
 
 /// `FILE_FORMAT_VERSION` as the `major.minor.patch` string — the form
 /// the metadata stores and the row-1 label shows.

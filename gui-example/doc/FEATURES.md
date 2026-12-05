@@ -94,9 +94,9 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     a click would remove (a deleted square also loses any lines connected
     to it); while no square is under the pointer, a placed line in empty
     image space (within 3 px of it) is highlighted the same shared way as
-    the square (the 50%-opaque `#808080` rect on top of the line's
-    bounding box, expanded 5 px, with 5-px rounded corners — the same
-    screen aid) and a click on it
+    the square (a 50%-opaque `#808080` stroke hugging the line's shape
+    — its segments, straight or bent 90° — 5 px past its endpoints —
+    the same screen aid) and a click on it
     removes it: the only way to delete a line; a click
     in space that hits neither does nothing, and the hint is cleared
     after a successful delete (square hint after a square delete, line
@@ -107,23 +107,31 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     to set the *pending endpoint* — filled with the pending-endpoint
     highlight (`FILL_PENDING`) — then, while hovering a *different*
     rectangle, a dashed
-    preview line from the pending rectangle's facing edge to that
-    rectangle's facing edge (the midpoints of the pair of edges facing
-    each other — with several lines sharing one edge, they are spaced
+    preview line from the pending rectangle's 90° edge to that
+    rectangle's 90° edge (dominant axis at the pending/`from` end and
+    the other axis at the hovered/`to` end — unless it is a
+    nearly-aligned pair, where both ends keep the facing edges —; a
+    lone line on an edge lands in
+    its midpoint; with several lines sharing one edge, they are spaced
     evenly along it: `edge length / (n + 1)` apart, ordered by the
     other endpoint's position along the edge); a click on it commits
     the line (its endpoints are the
     two rectangles themselves — moving either one later moves the line,
-    and it stays on their facing edges); clicking the pending rectangle
+    and it stays at 90° on both rectangles' edges); clicking the pending rectangle
     again or
     on empty space cancels. Several lines between the same pair are
     allowed — each gets its own slot on the shared edges (the spacing
     rule above). The tool only *adds* lines — removing a placed line is the Delete
     tool's job. A new line gets the **Color** tool's currently selected
 color, and the dashed preview shows it (at 50% opacity) before the
-commit. Placed lines are drawn as `<line>` elements below the squares
-in their own color and are saved with the file (the line's color is
-part of the saved metadata). While Line is active, the cursor over the
+commit. Placed lines are drawn as `<path>` elements below the squares
+in their own color, axis-aligned — straight when the two endpoints
+already share a row or column, otherwise one 90° bend (the
+segment at the `from` endpoint runs along the dominant axis), or two
+90° bends for a nearly-aligned pair (both ends on the facing edges,
+the corners on the midpoint between them) — and are saved with the
+file (the line's color is part of the saved metadata; the bend(s) are
+render-time rules and are not stored). While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
   - **Color** (between Line and Select; icon: an artist palette — a
     round body with four paint dabs (two at the top, two at the sides)
@@ -182,9 +190,10 @@ part of the saved metadata). While Line is active, the cursor over the
   highlight — the square a click would remove or recolor — always in
   the whole-square variant (never the edge bars: these tools have no
   edge action), and while no square is under the pointer, the placed
-  line under the cursor gets it
-  around its bounding box (drawn after the squares, since the lines
-  render below them; the line keeps its own color and width); the
+  line under the cursor gets it hugging its shape (a 50%-opaque
+  `#808080` stroke around its segments, 5 px past the endpoints —
+  drawn after the squares, since the lines render below them; the line
+  keeps its own color and width); the
   **Line** tool fills its pending endpoint with the pending-endpoint
   highlight (`FILL_PENDING`) — a state marker, not a hover case — plus a
   dashed preview line to the rectangle under the cursor. The highlight
@@ -209,7 +218,7 @@ part of the saved metadata). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.2.3`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.2.6`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -449,13 +458,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.2.3"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.2.6"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.2.3"`); otherwise the file name
+  fresh session reads `"not saved — 0.2.6"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -482,13 +491,20 @@ a button.
   Add ghost
   and the saved-file metadata all carry the same fill-derived outline
   (a hovered square keeps its own fill — the shared hover highlight is
-  drawn on top of it). Placed lines are emitted as `<line>` elements between
-  the grid and the squares — below them — from the midpoint of each
-  endpoint rectangle's facing edge to the other's (the pair of edges
-  facing each other; several lines sharing one edge are spaced evenly
-  along it — `edge length / (n + 1)` apart, ordered by the other
-  endpoint's position along the edge — the line's own color @
-  `LINE_WIDTH`; a line with a missing endpoint is skipped). With the Line tool active, the pending
+  drawn on top of it). Placed lines are emitted as `<path>` elements
+  between the grid and the squares — below them — from the midpoint of
+  each endpoint rectangle's 90° edge to the other's (dominant axis at
+  the `from` end and the other axis at the `to` end — unless it is a
+  nearly-aligned pair, where both ends keep the facing edges; a lone
+  line on an edge lands in its midpoint; several lines sharing one edge
+  are spaced evenly along it — `edge length / (n + 1)` apart, ordered
+  by the other endpoint's position along the edge), axis-aligned —
+  straight when the midpoints already share a row or column, otherwise
+  one 90° bend (the segment at the `from` endpoint runs along the
+  dominant axis), or two 90° bends for a nearly-aligned pair (both
+  ends on the facing edges, the corners on the midpoint between them)
+  — in the line's own color @ `LINE_WIDTH`; a line with a
+  missing endpoint is skipped. With the Line tool active, the pending
   rectangle gets the pending-endpoint fill (`FILL_PENDING`) and a dashed
   preview line from it
   to the rectangle under the cursor is drawn on top — both screen aids,

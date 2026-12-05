@@ -91,10 +91,13 @@ pub(crate) struct Document {
     /// Empty at startup — the image starts with just the background.
     pub(crate) squares: Vec<Rectangle>,
     /// Lines between the squares (each a [`Line`] whose endpoints are
-    /// the **ids** of the two rectangles it connects — resolved to
-    /// points on their facing edges at render time (spaced evenly along
-    /// the edge when several lines share it), so moving a rectangle
-    /// later moves its lines). Empty at startup.
+    /// the **ids** of the two rectangles it connects — resolved at
+    /// render time to points on each rectangle's 90° edge (straight,
+    /// one-bend, or the two-bend nearly-aligned fallback — see
+    /// [`crate::model::LineMode`]; spaced evenly along the edge when
+    /// several lines share it) and rendered axis-aligned (straight, or
+    /// with one or two 90° bends — [`crate::model::LineShape`]), so
+    /// moving a rectangle later moves its lines). Empty at startup.
     pub(crate) lines: Vec<Line>,
     /// Current visible viewBox of the SVG: top-left `min` + size, in
     /// SVG units. The view always keeps the image area's aspect ratio
@@ -154,8 +157,10 @@ impl Document {
     /// Connect the two rectangles `from` and `to` (their **ids**) with
     /// a new line colored `color` (the **Line** tool passes the **Color**
     /// tool's currently selected color — the same one new squares get):
-    /// its endpoints lie on the two rectangles' facing
-    /// edges (spaced evenly along the edge when several lines share it),
+    /// its endpoints lie on the two rectangles' 90° edges (straight,
+    /// one-bend, or the two-bend nearly-aligned fallback — see
+    /// `crate::model::LineMode`; spaced evenly along the edge when
+    /// several lines share it),
     /// resolved at render time — moving a rectangle later moves its
     /// lines. Several lines between the same pair are allowed; each
     /// gets its own slot on the shared edges (see `LineEndpointLayout`).

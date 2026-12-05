@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::file_io::svg_metadata;
-use crate::model::{Edges, Line, LineEndpointLayout, Rectangle, RectangleHint};
+use crate::model::{Edges, Line, LineEndpointLayout, LineShape, Rectangle, RectangleHint};
 use crate::view::RASTER_OVERSAMPLE;
 
 // The render style of every square: the `<rect>` attributes both the
@@ -137,9 +137,11 @@ pub(crate) struct ScreenAids {
     /// The Line tool's first-selected square (filled with the
     /// pending-endpoint highlight, `FILL_PENDING`).
     pub(crate) pending: Option<u32>,
-    /// The Line tool's live preview: the two square ids whose facing
-    /// edge midpoints the dashed segment connects (resolved against the
-    /// squares at render time) and the color the committed line will
+    /// The Line tool's live preview: the two square ids whose 90°
+    /// edges the dashed line connects — the same axis-aligned shape as
+    /// the placed lines (straight, or with one or two 90° bends;
+    /// resolved against the
+    /// squares at render time) — and the color the committed line will
     /// get (the **Color** tool's selected color — drawn at 50% opacity
     /// so the preview shows the line's actual color).
     pub(crate) preview_line: Option<(u32, u32, egui::Color32)>,
@@ -154,9 +156,10 @@ pub(crate) struct ScreenAids {
 /// highlighted with the pending-endpoint fill; `preview` (the
 /// Add tool's placement ghost) is drawn as a 50%-opacity dashed
 /// `<rect>` after the squares (on top); `preview_line` (the Line
-/// tool's live facing-edge segment — the two square ids, resolved
-/// against `squares` here) is drawn as a 50%-opacity dashed `<line>`
-/// after the preview (on top of everything). No metadata — the
+/// tool's live line — the two square ids, resolved against `squares`
+/// here) is drawn as a 50%-opacity dashed `<path>` (the same
+/// axis-aligned shape as the placed lines) after the preview (on top of
+/// everything). No metadata — the
 /// on-screen build never carries it.
 pub(crate) fn build_screen_svg(
     squares: &[Rectangle],
@@ -192,8 +195,8 @@ pub(crate) struct BuildOptions<'a> {
     /// pending-endpoint highlight, `FILL_PENDING` — a screen aid —
     /// on-screen builds only).
     pending: Option<u32>,
-    /// The Line tool's live preview: the two square ids whose facing
-    /// edge midpoints the dashed segment connects (a screen aid —
+    /// The Line tool's live preview: the two square ids whose 90°
+    /// edges the dashed segment connects (a screen aid —
     /// on-screen builds only), and the color the committed line will
     /// get.
     preview_line: Option<(u32, u32, egui::Color32)>,
@@ -254,8 +257,9 @@ impl<'a> BuildOptions<'a> {
 /// directions (corner radius `HOVER_HIGHLIGHT_RADIUS_PX`): for a
 /// square, around the square (center hover) or one
 /// bar per selected edge (edge/corner hover — a press would resize
-/// them); for a line, around the segment's bounding box, drawn after
-/// (on top of) the squares, since the lines render below them. `pending` (the Line tool's first
+/// them); for a line, as a stroke along the line's shape — its width
+/// plus `margin` on each side (square caps) — drawn after (on top of)
+/// the squares, since the lines render below them. `pending` (the Line tool's first
 /// endpoint, a screen aid — never passed by the save path) is filled
 /// with the pending-endpoint highlight (`FILL_PENDING`). `preview` (the
 /// Add tool's placement
@@ -314,6 +318,19 @@ fn edge_bars(svg: &mut String, r: egui::Rect, e: Edges, margin: f32, radius: f32
             radius,
         ));
     }
+}
+
+/// The `d` attribute of a line's `<path>`: `M` the `from` endpoint,
+/// `L` each 90° bend (zero, one, or two — [`LineShape::bends`]),
+/// `L` the `to` endpoint — the straight case is the plain two-point
+/// segment.
+fn shape_path_d(shape: &LineShape) -> String {
+    let mut d = format!("M{:.2} {:.2}", shape.from.x, shape.from.y);
+    for b in shape.bends.iter().flatten() {
+        d.push_str(&format!("L{:.2} {:.2}", b.x, b.y));
+    }
+    d.push_str(&format!("L{:.2} {:.2}", shape.to.x, shape.to.y));
+    d
 }
 
 /// The squares are plain SVG elements — the app draws nothing itself; the
@@ -375,10 +392,13 @@ pub(crate) fn build_svg(
         ));
     }
     // The placed lines (part of the image — both build flavors): one
-    // <line> per line, from its first endpoint square's facing edge to
-    // the second's (the pair of edges facing each other; several lines
-    // sharing an edge are spaced evenly along it —
-    // `LineEndpointLayout`),
+    // <path> per line, from its first endpoint square's 90° edge to
+    // the second's (dominant axis at the `from` end, the other axis at
+    // the `to` end; several lines sharing an edge are spaced evenly
+    // along it —
+    // `LineEndpointLayout`), running only horizontally or vertically —
+    // straight, or with one or two 90° bends between the endpoints
+    // (`LineShape`),
     // drawn before (below) the squares — a line never covers its
     // endpoints. A line whose endpoint square is missing (e.g. removed
     // out-of-band) is skipped.
@@ -386,18 +406,15 @@ pub(crate) fn build_svg(
     // O(log S + log L) instead of re-scanning all lines per endpoint):
     let endpoints = LineEndpointLayout::new(squares, lines);
     for line in lines {
-        let Some((from_p, to_p)) = endpoints.endpoints_of(line) else {
+        let Some(shape) = endpoints.shape_of(line) else {
             continue;
         };
         // Every line keeps its own color and width — the hovered line
         // (the `line_hint` screen aid — never passed by the save path)
         // gets the shared hover highlight after the squares, below.
         svg.push_str(&format!(
-            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="{:.1}"/>"##,
-            from_p.x,
-            from_p.y,
-            to_p.x,
-            to_p.y,
+            r##"<path d="{}" fill="none" stroke="{}" stroke-width="{:.1}"/>"##,
+            shape_path_d(&shape),
             hex_color(line.color),
             LINE_WIDTH
         ));
@@ -447,19 +464,24 @@ pub(crate) fn build_svg(
         }
     }
     // The hovered line (the `line_hint` screen aid — never passed by the
-    // save path): the shared hover highlight over the segment's bounding
-    // box, drawn after the squares — the lines render below them, so
-    // the highlight must come after them to be visible:
+    // save path): the shared hover highlight, hugging the line's shape —
+    // the same 50%-opaque `#808080` as the squares', here as a stroke
+    // along the line's segment(s): the line's own width plus `hover_margin`
+    // on each side, square caps so the highlight extends `hover_margin`
+    // past both endpoints — drawn after the squares (the lines render
+    // below them, so the highlight must come after them to be visible).
+    // A stroke hugs the bend without the compositing artifact two
+    // per-segment rects would show there:
     let hovered_line = line_hint
         .and_then(|hinted_id| lines.iter().find(|l| l.id == hinted_id))
-        .and_then(|line| endpoints.endpoints_of(line));
-    if let Some((from_p, to_p)) = hovered_line {
-        let min = egui::pos2(from_p.x.min(to_p.x), from_p.y.min(to_p.y));
-        let max = egui::pos2(from_p.x.max(to_p.x), from_p.y.max(to_p.y));
-        svg.push_str(&hover_highlight(
-            egui::Rect::from_min_max(min, max),
-            hover_margin,
-            hover_radius,
+        .and_then(|line| endpoints.shape_of(line));
+    if let Some(shape) = hovered_line {
+        svg.push_str(&format!(
+            r##"<path d="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.2}" stroke-linejoin="miter" stroke-linecap="square"/>"##,
+            shape_path_d(&shape),
+            hex_rgb(HOVER_HIGHLIGHT),
+            HOVER_HIGHLIGHT_OPACITY,
+            LINE_WIDTH + 2.0 * hover_margin
         ));
     }
     // Add-tool placement preview (a screen aid — never saved): drawn
@@ -486,9 +508,10 @@ pub(crate) fn build_svg(
         ));
     }
     // Line-tool preview (a screen aid — never saved): the dashed
-    // facing-edge segment between the pending square and the
-    // square under the pointer (the same `LineEndpointLayout` rule as the
-    // placed lines), drawn after everything (on top) — the
+    // segment(s) between the pending square's and the hovered
+    // square's 90° edges (the same `LineEndpointLayout` rule as the
+    // placed lines),
+    // drawn after everything (on top) — the
     // same 50%-opacity dashed idiom as the Add tool's ghost. The
     // candidate line counts itself in the edge spacing — it shows the
     // slot the line will have once placed; a missing endpoint skips
@@ -505,15 +528,10 @@ pub(crate) fn build_svg(
             color,
         });
         let candidate = lines.last().expect("the candidate line was just pushed");
-        if let Some((from_p, to_p)) =
-            LineEndpointLayout::new(squares, &lines).endpoints_of(candidate)
-        {
+        if let Some(shape) = LineEndpointLayout::new(squares, &lines).shape_of(candidate) {
             svg.push_str(&format!(
-            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
-            from_p.x,
-            from_p.y,
-            to_p.x,
-            to_p.y,
+            r##"<path d="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
+            shape_path_d(&shape),
             hex_color(color),
             PREVIEW_OPACITY,
             LINE_WIDTH

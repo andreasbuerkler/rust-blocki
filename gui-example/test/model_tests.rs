@@ -47,7 +47,7 @@ fn single_line_endpoints(a: Rectangle, b: Rectangle) -> (egui::Pos2, egui::Pos2)
 }
 
 #[test]
-fn line_endpoints_pick_the_facing_edges() {
+fn line_endpoints_connect_at_90_degrees() {
     // b to the right of a (dominant x) → a's right-edge midpoint to
     // b's left-edge midpoint (at each rect's center y):
     let a = rect_at(1, 60.0, 60.0, 20.0, 20.0); // x 50..70
@@ -56,7 +56,7 @@ fn line_endpoints_pick_the_facing_edges() {
         single_line_endpoints(a, b),
         (egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0))
     );
-    // reversed — the endpoints stay on the facing pair (a's left / b's
+    // reversed — the endpoints stay on the two rectangles' facing edges (a's left / b's
     // right):
     assert_eq!(
         single_line_endpoints(b, a),
@@ -75,16 +75,21 @@ fn line_endpoints_pick_the_facing_edges() {
         single_line_endpoints(b, a),
         (egui::pos2(80.0, 90.0), egui::pos2(80.0, 70.0))
     );
-    // a tie (|dx| == |dy|) goes to the left/right pair:
+    // a tie (|dx| == |dy|) goes to the left/right pair for the `from`
+    // edge — the `to` rect gets the other axis's edge (its top):
     let a = rect_at(1, 80.0, 80.0, 20.0, 20.0);
     let b = rect_at(2, 120.0, 120.0, 20.0, 20.0);
     assert_eq!(
         single_line_endpoints(a, b),
-        (egui::pos2(90.0, 80.0), egui::pos2(110.0, 120.0))
+        (egui::pos2(90.0, 80.0), egui::pos2(120.0, 110.0))
     );
-    // the dominant axis wins over a small offset on the other one:
-    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0);
-    let b = rect_at(2, 120.0, 90.0, 20.0, 20.0);
+    // the dominant axis wins over a small offset on the other one —
+    // but the single bend's corner would land on the `to` rect's top
+    // edge (a nearly-aligned pair) → the two-bend fallback: the facing
+    // edges' midpoints (b's left), bent around the midpoint between
+    // the edges:
+    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0); // y 70..90
+    let b = rect_at(2, 120.0, 90.0, 20.0, 20.0); // y 80..100
     assert_eq!(
         single_line_endpoints(a, b),
         (egui::pos2(90.0, 80.0), egui::pos2(110.0, 90.0))
@@ -124,7 +129,9 @@ fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
     };
     let lines = [ab, ac];
     let endpoints = LineEndpointLayout::new(&squares, &lines);
-    // b and c are each alone on their left edge — still the midpoint:
+    // b and c are each alone on their edge (b's and c's left edges —
+    // the two-bend fallback: a's center y sits on b's bottom edge and
+    // on c's top edge) — still the midpoint:
     assert_eq!(
         endpoints.endpoints_of(&ab),
         Some((egui::pos2(70.0, 55.0), egui::pos2(90.0, 50.0)))
@@ -160,6 +167,10 @@ fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
     };
     let lines = [ab, ac, ad];
     let endpoints = LineEndpointLayout::new(&squares, &lines);
+    // b, c and d are each alone on their edge (b's and d's left edges
+    // — the two-bend fallback: a's center y sits on b's bottom edge
+    // and on d's top edge — and c's left edge, the straight case) —
+    // each still the midpoint of its edge:
     assert_eq!(
         endpoints.endpoints_of(&ab),
         Some((egui::pos2(70.0, 55.0), egui::pos2(90.0, 55.0)))
@@ -201,6 +212,83 @@ fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
         endpoints.endpoints_of(&ac),
         Some((egui::pos2(60.0, 50.0), egui::pos2(60.0, 30.0)))
     );
+}
+
+/// The two-bend fallback ([`LineMode::Bend2`]): for a nearly-aligned
+/// pair — the single bend's corner would land on (or inside) one of
+/// the rectangles — the line connects at the facing edges' midpoints,
+/// the two corners on the midpoint between the edges. The boundary is
+/// included (a corner exactly on the edge is the degenerate 180°
+/// junction the fallback exists to avoid):
+#[test]
+fn the_two_bend_fallback_bends_around_the_midpoint() {
+    // a's center y (80) sits on b's top edge (y = 80) — the single
+    // bend's corner (120, 80) would land on b's edge → the fallback:
+    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0); // x 70..90, y 70..90
+    let b = rect_at(2, 120.0, 90.0, 20.0, 20.0); // x 110..130, y 80..100
+    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
+    assert_eq!(line_mode(&b, &a), LineMode::Bend2); // symmetric trigger
+    let line = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let shape = LineEndpointLayout::new(&[a, b], &[line])
+        .shape_of(&line)
+        .expect("both rectangles exist");
+    // both endpoints on the facing (left/right) edges' midpoints …
+    assert_eq!(shape.from, egui::pos2(90.0, 80.0));
+    assert_eq!(shape.to, egui::pos2(110.0, 90.0));
+    // … the two corners on the midpoint between the edges (x = 100):
+    assert_eq!(
+        shape.bends,
+        [Some(egui::pos2(100.0, 80.0)), Some(egui::pos2(100.0, 90.0))]
+    );
+    // reversed — the endpoints swap, the two corners follow the from/to
+    // order:
+    let line = Line {
+        id: 1,
+        from: b.id,
+        to: a.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let shape = LineEndpointLayout::new(&[a, b], &[line])
+        .shape_of(&line)
+        .expect("both rectangles exist");
+    assert_eq!(shape.from, egui::pos2(110.0, 90.0));
+    assert_eq!(shape.to, egui::pos2(90.0, 80.0));
+    assert_eq!(
+        shape.bends,
+        [Some(egui::pos2(100.0, 90.0)), Some(egui::pos2(100.0, 80.0))]
+    );
+}
+
+/// The fallback is mode-specific — a pair whose single bend's corner
+/// stays outside both rectangles keeps the one-bend rule (the `to`
+/// rect's other-axis edge):
+#[test]
+fn the_single_bend_mode_keeps_the_other_axis_to_edge() {
+    // a and b offset equally (|dx| == |dy|) — the dominant axis is x
+    // (the tie goes to it), and the corner (120, 80) lies outside
+    // both rectangles → Bend1, not the fallback:
+    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0); // x 70..90, y 70..90
+    let b = rect_at(2, 120.0, 120.0, 20.0, 20.0); // x 110..130, y 110..130
+    assert_eq!(line_mode(&a, &b), LineMode::Bend1);
+    let line = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let shape = LineEndpointLayout::new(&[a, b], &[line])
+        .shape_of(&line)
+        .expect("both rectangles exist");
+    // from on a's right-edge midpoint, to on b's top-edge midpoint —
+    // one corner at (120, 80):
+    assert_eq!(shape.from, egui::pos2(90.0, 80.0));
+    assert_eq!(shape.to, egui::pos2(120.0, 110.0));
+    assert_eq!(shape.bends, [Some(egui::pos2(120.0, 80.0)), None]);
 }
 
 #[test]

@@ -363,7 +363,7 @@ impl ImageView {
     /// frontmost square under the cursor — the one the hover hint
     /// highlights, the same target the Select tool would grab — and its
     /// lines with it); a click on a placed line in empty image space
-    /// (within `LINE_HIT_PX` of its on-screen segment, see `hit_line`)
+    /// (within `LINE_HIT_PX` of one of its segments, see `hit_line`)
     /// removes the line — the line's only removal path, since the Line
     /// tool only adds lines; a click in space that hits neither does
     /// nothing.
@@ -427,8 +427,8 @@ impl ImageView {
         // square is under the pointer (the square hint wins — squares
         // are hit-tested first), the placed line within `LINE_HIT_PX`
         // of the cursor (see `hit_line`) gets the same shared hover
-        // highlight (a 50%-opaque `#808080` rect on top of its bounding
-        // box, expanded 5 px, with 5-px rounded corners), so the user
+        // highlight (a 50%-opaque `#808080` stroke along the line's
+        // shape, 5 px on each side, square caps), so the user
         // sees which line a left
         // click would remove. Gated on the image rect, like the square
         // hint; the re-raster happens only when the hint actually
@@ -482,7 +482,7 @@ impl ImageView {
     ///   drawn inside the SVG, on top);
     /// - a second click on that other rectangle **commits** the line
     ///   (endpoints are the two rectangles' **ids** — the on-screen
-    ///   position is resolved from their facing edges at render time,
+    ///   position is resolved at render time on the two rectangles' 90° edges — dominant axis at the `from` end, the other axis at the `to` end (see `crate::model::LineEndpointLayout`),
     ///   so moving a rectangle later moves its lines) in the currently
     ///   selected color (the Color tool's choice — threaded in as
     ///   `color`, the same color new rectangles get from the Add tool);
@@ -592,7 +592,7 @@ impl ImageView {
     /// Interact with the image with the **left** mouse button while the
     /// **Color** tool is active: a click on a rectangle recolors it,
     /// or a click on a placed line in empty image space (within
-    /// `LINE_HIT_PX` of its on-screen segment, see `hit_line`)
+    /// `LINE_HIT_PX` of one of its segments, see `hit_line`)
     /// recolors the line — both to the currently selected color (the
     /// Color button's dropdown choice — threaded in as
     /// `color_tool.color`, owned by the `Buttons` class); a click in
@@ -679,8 +679,8 @@ impl ImageView {
         // rectangles are hit-tested first) and the pointer is not over
         // the open dropdown, the placed line within `LINE_HIT_PX` of
         // the cursor (see `hit_line`) gets the same shared hover
-        // highlight (a 50%-opaque `#808080` rect on top of its bounding
-        // box, expanded 5 px, with 5-px rounded corners), so the user
+        // highlight (a 50%-opaque `#808080` stroke along the line's
+        // shape, 5 px on each side, square caps), so the user
         // sees which line a left
         // click would recolor. Gated on the image rect, like the
         // rectangle hint; the re-raster happens only when the hint
@@ -719,23 +719,42 @@ impl ImageView {
         }
     }
 
-    /// The first placed line whose on-screen segment (the two endpoint
-    /// rectangles' facing edges — spaced evenly along the edge when
+    /// The first placed line whose on-screen shape (the two endpoint
+    /// rectangles' 90° edges (dominant axis at the `from` end, the other axis at the `to` end) — spaced evenly along the edge when
     /// several lines share it — mapped to screen points at the current
-    /// view) lies within `LINE_HIT_PX` of `pos` — or `None`. The Delete-
-    /// and Color-tool line hit test: squares are hit-tested first (the
-    /// `frontmost_hit` in `update_delete` / `update_color`), so this
-    /// only sees clicks in empty image space — over a line, or off it
-    /// (a miss acts on nothing).
+    /// view: the straight segment, its two segments around the 90°
+    /// bend, or its three segments around the two-bend fallback) lies
+    /// within `LINE_HIT_PX` of `pos` — or `None`. The
+    /// Delete- and Color-tool line hit test: squares are hit-tested
+    /// first (the `frontmost_hit` in `update_delete` / `update_color`),
+    /// so this only sees clicks in empty image space — over a line, or
+    /// off it (a miss acts on nothing).
     fn hit_line(&self, pos: egui::Pos2, img_rect: egui::Rect) -> Option<u32> {
         // One layout for the whole pass (each endpoint query below is
         // O(log S + log L) instead of re-scanning all lines per endpoint):
         let endpoints = LineEndpointLayout::new(&self.doc.squares, &self.doc.lines);
         self.doc.lines.iter().find_map(|line| {
-            let (p, q) = endpoints.endpoints_of(line)?;
-            let a = svg_to_screen(self.doc.view, img_rect, p);
-            let b = svg_to_screen(self.doc.view, img_rect, q);
-            (point_segment_distance(pos, a, b) <= LINE_HIT_PX).then_some(line.id)
+            let shape = endpoints.shape_of(line)?;
+            let a = svg_to_screen(self.doc.view, img_rect, shape.from);
+            let b = svg_to_screen(self.doc.view, img_rect, shape.to);
+            // The line's on-screen segments — the straight case, its
+            // two segments around the 90° bend, or its three segments
+            // around the two-bend fallback — within tolerance of
+            // `pos`:
+            let mut prev = a;
+            let mut hit = false;
+            for c in shape.bends.iter().flatten() {
+                let m = svg_to_screen(self.doc.view, img_rect, *c);
+                if point_segment_distance(pos, prev, m) <= LINE_HIT_PX {
+                    hit = true;
+                    break;
+                }
+                prev = m;
+            }
+            if !hit && point_segment_distance(pos, prev, b) <= LINE_HIT_PX {
+                hit = true;
+            }
+            hit.then_some(line.id)
         })
     }
 

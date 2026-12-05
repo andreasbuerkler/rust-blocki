@@ -199,7 +199,7 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
 }
 
 #[test]
-fn placed_lines_connect_the_facing_edges_below_the_squares() {
+fn placed_lines_connect_the_90_degree_edges_below_the_squares() {
     // two squares with distinct centers: sq1 at (80, 80), sq2 at
     // (120, 120) — `sample_rectangle(2)` would reuse sq1's center,
     // so the second one is defined explicitly:
@@ -226,15 +226,19 @@ fn placed_lines_connect_the_facing_edges_below_the_squares() {
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
     );
-    // facing edges — the centers are equally offset in both axes, a tie
-    // goes horizontal: sq1's right-edge midpoint to sq2's left-edge
-    // midpoint, in the line color at its width:
+    // the centers are equally offset in both axes — a tie goes to the
+    // left/right pair on the `from` side: sq1's right-edge midpoint —
+    // and the `to` rectangle gets the other axis's edge, sq2's
+    // top-edge midpoint. The endpoints do not share a row, so the line
+    // runs horizontally first and bends 90° at (120, 80) — never
+    // diagonally — in the line color at its width:
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
-    // below the squares: the line comes before the first <rect>:
+    // below the squares: the line comes before the first <rect> (the
+    // grid's <path>s come first, so match the line's own d= string):
     assert!(
-        svg.find("<line")
+        svg.find(r##"d="M90.00 80.00"##)
             .is_some_and(|i| i < svg.find("<rect").unwrap())
     );
 }
@@ -284,13 +288,16 @@ fn lines_sharing_a_square_edge_render_spaced_along_it() {
         ScreenAids::default(),
     );
     // 70 + 20/3 = 76.67 and 70 + 40/3 = 83.33 — not stacked on the
-    // midpoint (80.00); the other endpoints are alone on their edges,
-    // so they stay at the midpoint (70.00 / 90.00):
+    // midpoint (80.00). sq1's center y (80) sits on sq2's bottom edge
+    // and on sq3's top edge — nearly-aligned pairs, so the
+    // two-bend fallback applies: the `to` endpoints on the left edges'
+    // midpoints (x = 110.00, at each rectangle's center y), the two
+    // corners on the midpoint between the facing edges (x = 100.00):
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="76.67" x2="110.00" y2="70.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 76.67L100.00 76.67L100.00 70.00L110.00 70.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="83.33" x2="110.00" y2="90.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 83.33L100.00 83.33L100.00 90.00L110.00 90.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
 }
 
@@ -329,13 +336,16 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     // view 160 × raster 640 → 2 screen px per SVG unit (the 2×
-    // oversample) — the 5-px highlight margin and radius are 2.5 SVG units:
-    let hl = r##"<rect x="87.50" y="77.50" width="25.00" height="45.00" rx="2.50" fill="#808080" fill-opacity="0.50"/>"##;
+    // oversample) — the 5-px highlight margin is 2.5 SVG units (the
+    // line highlight is a stroke: the line's 0.8 width plus the margin
+    // on each side → 5.80):
+    let hl = r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="5.80" stroke-linejoin="miter" stroke-linecap="square"/>"##;
     // no hint → both lines at the default stroke and width (both pairs
-    // are ties — |dx| == |dy| — so both go horizontal: line 1 from
-    // sq1's right-edge midpoint to sq2's left-edge midpoint, line 2
-    // from sq1's left-edge midpoint to sq3's right-edge midpoint), no
-    // highlight:
+    // are ties — |dx| == |dy| — so both take the left/right pair on the
+    // `from` side: line 1 from sq1's right-edge midpoint to sq2's
+    // top-edge midpoint, line 2 from sq1's left-edge midpoint to sq3's
+    // top-edge midpoint — and both bend 90°, the endpoints not sharing
+    // a row), no highlight:
     let svg = build_screen_svg(
         &squares,
         &lines,
@@ -344,15 +354,15 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         ScreenAids::default(),
     );
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M70.00 80.00L40.00 80.00L40.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(!svg.contains(hl));
     // a hint on line 1 → the line keeps its own color and width — the
-    // shared hover highlight is drawn after the squares (on top), the
-    // other line is untouched:
+    // shared hover highlight (a stroke hugging line 1's shape) is drawn
+    // after the squares (on top), the other line is untouched:
     let svg = build_screen_svg(
         &squares,
         &lines,
@@ -364,18 +374,15 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         },
     );
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M70.00 80.00L40.00 80.00L40.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(hl));
-    // on top of every square: the highlight is the last <rect> in the
-    // document:
-    assert!(
-        svg.rfind("<rect")
-            .is_some_and(|i| i == svg.find(hl).unwrap())
-    );
+    // on top of every square: the highlight path comes after the last
+    // <rect> in the document:
+    assert!(svg.rfind("<rect").unwrap() < svg.find(hl).unwrap());
     // a hint on a non-existent line id highlights nothing:
     let svg = build_screen_svg(
         &squares,
@@ -391,7 +398,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     // the saved file never carries the line hint (a screen aid):
     let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
     assert!(saved.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(!saved.contains("808080"));
 }
@@ -399,7 +406,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
 #[test]
 fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
     // sq1 at (80, 80), sq2 at (120, 120) — the same pair as
-    // `placed_lines_connect_the_facing_edges_below_the_squares`, but the
+    // `placed_lines_connect_the_90_degree_edges_below_the_squares`, but the
     // line carries a non-default color (80, 200, 220 → #50c8dc):
     let squares = [
         sample_rectangle(1),
@@ -418,9 +425,14 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
     }];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     // view 160 × raster 640 → 2 screen px per SVG unit (the 2×
-    // oversample) — the 5-px highlight margin and radius are 2.5 SVG units:
-    let hl = r##"<rect x="87.50" y="77.50" width="25.00" height="45.00" rx="2.50" fill="#808080" fill-opacity="0.50"/>"##;
-    let line = r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#50c8dc" stroke-width="0.8"/>"##;
+    // oversample) — the 5-px highlight margin is 2.5 SVG units (the
+    // line highlight is a stroke: the line's 0.8 width plus the margin
+    // on each side → 5.80):
+    let hl = r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="5.80" stroke-linejoin="miter" stroke-linecap="square"/>"##;
+    // the tie → left/right pair on the `from` side (top edge on the
+    // `to` side); the endpoints do not share a row → horizontal first,
+    // then the 90° bend at (120, 80):
+    let line = r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#50c8dc" stroke-width="0.8"/>"##;
     // the line renders in its own color at the default width, no
     // highlight:
     let svg = build_screen_svg(
@@ -446,12 +458,9 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
     );
     assert!(svg.contains(line));
     assert!(svg.contains(hl));
-    // on top of every square: the highlight is the last <rect> in the
-    // document:
-    assert!(
-        svg.rfind("<rect")
-            .is_some_and(|i| i == svg.find(hl).unwrap())
-    );
+    // on top of every square: the highlight path comes after the last
+    // <rect> in the document:
+    assert!(svg.rfind("<rect").unwrap() < svg.find(hl).unwrap());
     // the saved file carries the line's own color (it is part of the
     // image, not a screen aid):
     let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
@@ -477,7 +486,8 @@ fn a_line_with_a_missing_endpoint_is_skipped() {
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
     );
-    assert!(svg.find("<line").is_none());
+    // the line's own color appears nowhere (the grid's <path>s carry
+    // their own colors, so match the line color, not the element tag):
     assert!(!svg.contains("d6d6d6"));
 }
 
@@ -505,15 +515,17 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
             ..Default::default()
         },
     );
-    // the dashed 50%-opacity preview segment, facing edge to facing
-    // edge (the same tie-goes-horizontal rule as the placed lines):
+    // the dashed 50%-opacity preview line — the same 90°-connection
+    // rule as the placed lines (tie → left/right pair on the `from`
+    // side; no shared row → horizontal first, 90° bend at (120, 80)):
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
+        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#d6d6d6" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
     ));
-    // on top of everything: the (only) preview line comes after the
-    // last <rect>:
+    // on top of everything: the (only) preview path comes after the
+    // last <rect> (this test has no Add preview, so the dasharray
+    // marks the preview line):
     assert!(
-        svg.rfind("<line")
+        svg.find(r##"stroke-dasharray="4 3"##)
             .is_some_and(|i| i > svg.rfind("<rect").unwrap())
     );
     // the pending square is filled with the pending-endpoint highlight
@@ -525,6 +537,109 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
     // outline):
     assert!(svg.contains(
         r##"<rect x="110.00" y="110.00" width="20.00" height="20.00" rx="3" fill="#5ee191" stroke="#129545" stroke-width="0.8"/>"##
+    ));
+}
+
+#[test]
+fn the_line_runs_axis_aligned_with_one_90_degree_bend() {
+    // sq1 at (80, 80), sq2 at (100, 120): |dy| = 40 > |dx| = 20 →
+    // the `from` rectangle keeps the dominant axis's edge (sq1's
+    // bottom) and the `to` rectangle gets the other axis's edge (sq2's
+    // left): the line first runs vertically — perpendicular to its
+    // edge — and bends 90° into the second endpoint. Never a diagonal:
+    let squares = [
+        sample_rectangle(1),
+        Rectangle {
+            id: 2,
+            center: egui::pos2(100.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+    ];
+    let lines = [Line {
+        id: 1,
+        from: 1,
+        to: 2,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    }];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
+    assert!(svg.contains(
+        r##"<path d="M80.00 90.00L80.00 120.00L90.00 120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+    ));
+    // and straight when the pair already shares a column:
+    let squares = [
+        sample_rectangle(1),
+        Rectangle {
+            id: 2,
+            center: egui::pos2(80.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+    ];
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
+    assert!(svg.contains(
+        r##"<path d="M80.00 90.00L80.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+    ));
+}
+
+#[test]
+fn the_bend_corner_depends_on_the_line_direction() {
+    // Same two squares (the (80, 80) → (120, 120) tie → left/right
+    // pair on the `from` side), opposite from/to order: the segment at
+    // the `from` endpoint runs along the dominant axis, so the bend
+    // corner flips with the line's direction:
+    let squares = [
+        sample_rectangle(1),
+        Rectangle {
+            id: 2,
+            center: egui::pos2(120.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+    ];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let svg = build_screen_svg(
+        &squares,
+        &[Line {
+            id: 1,
+            from: 1,
+            to: 2,
+            color: egui::Color32::WHITE,
+        }],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
+    assert!(svg.contains(
+        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#ffffff" stroke-width="0.8"/>"##
+    ));
+    let svg = build_screen_svg(
+        &squares,
+        &[Line {
+            id: 1,
+            from: 2,
+            to: 1,
+            color: egui::Color32::WHITE,
+        }],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
+    assert!(svg.contains(
+        r##"<path d="M110.00 120.00L80.00 120.00L80.00 90.00" fill="none" stroke="#ffffff" stroke-width="0.8"/>"##
     ));
 }
 

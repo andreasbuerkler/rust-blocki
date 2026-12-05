@@ -94,8 +94,14 @@ classDiagram
         -edges: Vec~[Vec<(f32, u32)>; 4]~
         +new(squares: &'a [Rectangle], lines: &'a [Line]) Self
         +endpoints_of(line: &Line) Option~(egui::Pos2, egui::Pos2)~
-        +endpoint_on(a_idx: usize, b_idx: usize, line: &Line) Pos2
+        +shape_of(line: &Line) Option~LineShape~
+        +endpoint_on(a_idx: usize, b_idx: usize, is_from: bool, line: &Line) Pos2
         +index_of(id: u32) Option~usize~
+    }
+    class LineShape {
+        -from: Pos2
+        -to: Pos2
+        -bends: [Option~egui::Pos2~
     }
     class Line {
         -id: u32
@@ -263,6 +269,7 @@ classDiagram
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
+    LineEndpointLayout ..> LineShape
     RectangleHint --> Edges
     DragState ..> RectangleHint
     App --> Window

@@ -159,9 +159,9 @@ struct InteractionState {
     /// Delete- and Color-tool (screen aid): the id of the placed line
     /// the cursor is over (in empty image space — no square under the
     /// pointer). Drawn by [`crate::svg::build_screen_svg`] with the
-    /// shared hover highlight (a 50%-opaque `#808080` rect over the
-    /// line's bounding box, expanded by 5 screen pixels, with 5-px
-    /// rounded corners — the
+    /// shared hover highlight (a 50%-opaque `#808080` stroke hugging
+    /// the line's shape — its segment(s), straight or bent 90° — 5
+    /// screen px past its endpoints, square caps — the
     /// `HOVER_HIGHLIGHT*` consts), so the user sees which line a left
     /// press would remove (Delete) or recolor (Color).
     /// Co-owned by `update_delete` and `update_color` (the same idiom as
@@ -202,9 +202,11 @@ struct InteractionState {
     /// color is the one that line will get — the **Color** tool's
     /// selected color), or `None` (no pending endpoint, or the pointer
     /// is not over a *different* rectangle). Drawn *inside the SVG* as
-    /// a dashed `<line>` in that color between the two rectangles'
-    /// facing edge midpoints, on top of everything (see
-    /// `build_screen_svg`); never saved (the `file_io` module's
+    /// a dashed `<path>` in that color along the line's shape — each
+    /// endpoint on its rectangle's 90° edge (see
+    /// `crate::model::LineEndpointLayout`), straight or with one or two 90° bends — on
+    /// top of everything (see `build_screen_svg`); never saved (the
+    /// `file_io` module's
     /// `build_save_svg` takes no pending endpoint or preview line).
     line_preview: Option<(u32, u32, egui::Color32)>,
 }

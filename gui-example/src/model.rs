@@ -64,12 +64,26 @@ impl Rectangle {
 /// built once per pass over a document snapshot (`squares`, `lines`)
 /// and then queried per line:
 ///
-/// Each endpoint lies on its endpoint rectangle's **facing edge** — the
-/// pair of edges that face each other. The dominant axis of the
-/// center-to-center direction decides the pair: the left/right pair when
-/// the centers differ more along x, the top/bottom pair otherwise; a tie
-/// goes to the left/right pair. `line.from`'s rectangle gets the first
-/// endpoint, `line.to`'s the second.
+/// The line always connects at a **90° angle** to each of its endpoint
+/// rectangles — the segment touching a rectangle is perpendicular to the
+/// edge it meets. `line.from`'s rectangle gets the first endpoint,
+/// `line.to`'s the second:
+///
+/// - When the centers share a row (or column) the line is the straight
+///   segment between the facing left/right (top/bottom) edges —
+///   perpendicular to both.
+/// - Otherwise the line bends 90° exactly once: the `from` rectangle
+///   keeps the edge facing the `to` rectangle along the **dominant
+///   axis** of the center-to-center direction (left/right when the
+///   centers differ more along x, top/bottom otherwise; a tie goes to
+///   x), and the `to` rectangle gets the edge facing the `from`
+///   rectangle along the **other** axis — so the segment at each end
+///   is perpendicular to its rectangle's edge.
+/// - …unless that single bend's corner would land on or inside one of
+///   the two rectangles — a nearly-aligned pair: then both endpoints
+///   sit on the **facing** (dominant-axis) edges and the line bends
+///   90° twice, the two corners on the midpoint between the facing
+///   edges ([`LineMode::Bend2`] — the trigger is in [`line_mode`]).
 ///
 /// When several lines share a rectangle's edge, they are spaced evenly
 /// along it instead of stacking in the middle: with `n` lines on the
@@ -77,7 +91,14 @@ impl Rectangle {
 /// the edge (ties by line id) — sits at `i / (n + 1)` of the way from
 /// the edge's start, so consecutive lines and both edge ends are
 /// `edge length / (n + 1)` apart. A line alone on its edge lands in the
-/// middle — the plain facing-edge midpoint.
+/// middle — the edge's midpoint.
+///
+/// The endpoints alone do not make the line — the line runs only
+/// horizontally or vertically: the straight segment between them when
+/// the centers share a row (or column), otherwise the 90° bend(s)
+/// above ([`line_bends`] — one corner at `(to.x, from.y)` or
+/// `(from.x, to.y)` in the single-bend case, the two midpoint
+/// corners in the two-bend fallback).
 ///
 /// The one place the rule is defined, used everywhere a line's
 /// endpoints are resolved at render time — the placed lines and the
@@ -100,7 +121,7 @@ pub(crate) struct LineEndpointLayout<'a> {
     /// `squares` sorted by id — the O(log S) endpoint-square lookup.
     by_id: Vec<&'a Rectangle>,
     /// Parallel to [`by_id`]: for each square, its four edges — index
-    /// 0 = left, 1 = right, 2 = bottom, 3 = top — each holding the
+    /// 0 = left, 1 = right, 2 = top, 3 = bottom — each holding the
     /// (key along the edge, line id) of the lines landing on that edge,
     /// sorted, so a line's slot is its rank in the list.
     edges: Vec<[Vec<(f32, u32)>; 4]>,
@@ -109,9 +130,9 @@ pub(crate) struct LineEndpointLayout<'a> {
 impl<'a> LineEndpointLayout<'a> {
     /// Build the per-edge occupant lists for `lines` over `squares`:
     /// each line that touches a square lands exactly once, on the edge
-    /// that faces its other endpoint; a line whose other endpoint is
-    /// missing from `squares` is skipped (its endpoints resolve to
-    /// `None`).
+    /// the rule above assigns to it for its role in the line (`from`
+    /// or `to`); a line whose other endpoint is missing from `squares`
+    /// is skipped (its endpoints resolve to `None`).
     pub(crate) fn new(squares: &'a [Rectangle], lines: &'a [Line]) -> Self {
         let mut by_id: Vec<&Rectangle> = squares.iter().collect();
         by_id.sort_by_key(|a| a.id);
@@ -119,15 +140,19 @@ impl<'a> LineEndpointLayout<'a> {
         for a in &by_id {
             let mut list: [Vec<(f32, u32)>; 4] = Default::default();
             for line in lines {
-                let other_id = match (line.from, line.to) {
-                    (f, t) if f == a.id => t,
-                    (f, t) if t == a.id => f,
+                let (is_from, other_id) = match (line.from, line.to) {
+                    (f, t) if f == a.id => (true, t),
+                    (f, t) if t == a.id => (false, f),
                     _ => continue,
                 };
                 let Some(i) = by_id.binary_search_by(|s| s.id.cmp(&other_id)).ok() else {
                     continue;
                 };
-                let (edge, key) = edge_and_key(a, by_id[i]);
+                let (edge, key) = if is_from {
+                    from_edge_and_key(a, by_id[i])
+                } else {
+                    to_edge_and_key(a, by_id[i])
+                };
                 list[edge].push((key, line.id));
             }
             for edge in list.iter_mut() {
@@ -138,24 +163,49 @@ impl<'a> LineEndpointLayout<'a> {
         Self { by_id, edges }
     }
 
-    /// `line`'s endpoints — one on each endpoint rectangle's facing
-    /// edge (the rule above), or `None` if either endpoint rectangle is
-    /// missing from the snapshot (checked first, as before).
+    /// `line`'s endpoints — one on each endpoint rectangle, connecting
+    /// at a 90° angle (the rule above), or `None` if either endpoint
+    /// rectangle is missing from the snapshot (checked first, as before).
     pub(crate) fn endpoints_of(&self, line: &Line) -> Option<(egui::Pos2, egui::Pos2)> {
         let from = self.index_of(line.from)?;
         let to = self.index_of(line.to)?;
         Some((
-            self.endpoint_on(from, to, line),
-            self.endpoint_on(to, from, line),
+            self.endpoint_on(from, to, true, line),
+            self.endpoint_on(to, from, false, line),
         ))
     }
 
-    /// `line`'s endpoint on the square at `a_idx`: the point of its
-    /// facing edge (the one facing the square at `b_idx`) where the
-    /// line's slot lands — O(log L) in the edge's occupant list.
-    fn endpoint_on(&self, a_idx: usize, b_idx: usize, line: &Line) -> egui::Pos2 {
+    /// `line`'s shape — the two 90°-connected endpoints (as
+    /// [`endpoints_of`]) plus the 90° bend(s) between them when they
+    /// do not share a row/column ([`line_bends`] — all `None` = the
+    /// straight case) — or `None` if either endpoint rectangle is
+    /// missing from the snapshot.
+    pub(crate) fn shape_of(&self, line: &Line) -> Option<LineShape> {
+        let (from, to) = self.endpoints_of(line)?;
+        let from_sq = self.by_id[self.index_of(line.from)?];
+        let to_sq = self.by_id[self.index_of(line.to)?];
+        let mode = line_mode(from_sq, to_sq);
+        let dominant_x =
+            (to_sq.center.x - from_sq.center.x).abs() >= (to_sq.center.y - from_sq.center.y).abs();
+        Some(LineShape {
+            bends: line_bends(from, to, mode, dominant_x),
+            from,
+            to,
+        })
+    }
+
+    /// `line`'s endpoint on the square at `a_idx` (its `from` square
+    /// when `is_from`, its `to` square otherwise): the point of the
+    /// edge the rule above assigns to that role — the one facing the
+    /// square at `b_idx` — where the line's slot lands — O(log L) in
+    /// the edge's occupant list.
+    fn endpoint_on(&self, a_idx: usize, b_idx: usize, is_from: bool, line: &Line) -> egui::Pos2 {
         let a = self.by_id[a_idx];
-        let (edge, key) = edge_and_key(a, self.by_id[b_idx]);
+        let (edge, key) = if is_from {
+            from_edge_and_key(a, self.by_id[b_idx])
+        } else {
+            to_edge_and_key(a, self.by_id[b_idx])
+        };
         let occupants = &self.edges[a_idx][edge];
         let rank = rank_in(occupants, key, line.id);
         let fraction = (rank + 1) as f32 / (occupants.len() + 1) as f32;
@@ -165,7 +215,7 @@ impl<'a> LineEndpointLayout<'a> {
             1 => egui::pos2(ra.max.x, ra.min.y + fraction * ra.height()),
             2 => egui::pos2(ra.min.x + fraction * ra.width(), ra.min.y),
             3 => egui::pos2(ra.min.x + fraction * ra.width(), ra.max.y),
-            _ => unreachable!("edge_and_key returns an edge index 0..=3"),
+            _ => unreachable!("the edge rules return an edge index 0..=3"),
         }
     }
 
@@ -176,18 +226,165 @@ impl<'a> LineEndpointLayout<'a> {
     }
 }
 
-/// The edge of `a` that faces `c` (index 0 = left, 1 = right,
-/// 2 = bottom, 3 = top), and `c`'s key along that edge — `c.center.y`
-/// on a vertical edge, `c.center.x` on a horizontal one: the dominant
-/// axis of the center-to-center direction decides the pair (a tie →
-/// left/right), and within the pair the sign decides the side.
-fn edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
+/// The edge of the line's `from` rectangle `a` the line leaves from
+/// (index 0 = left, 1 = right, 2 = top, 3 = bottom), and its `to`
+/// rectangle `c`'s key along that edge — `c.center.y` on a vertical
+/// edge, `c.center.x` on a horizontal one (the occupant ordering): the
+/// `from` rectangle always keeps the edge facing `c` along the
+/// **dominant axis** of the center-to-center direction — left/right
+/// when the centers share a row or differ more along x (a tie goes to
+/// x), top/bottom otherwise — so the segment leaving `a` is
+/// perpendicular to it.
+fn from_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
     let dx = c.center.x - a.center.x;
     let dy = c.center.y - a.center.y;
-    if dx.abs() >= dy.abs() {
+    if dy == 0.0 || dx.abs() >= dy.abs() {
         (if dx >= 0.0 { 1 } else { 0 }, c.center.y)
     } else {
         (if dy >= 0.0 { 3 } else { 2 }, c.center.x)
+    }
+}
+
+/// The edge of the line's `to` rectangle `a` the line lands on (index
+/// 0 = left, 1 = right, 2 = top, 3 = bottom), and its `from` rectangle
+/// `c`'s key along that edge — `c.center.y` on a vertical edge,
+/// `c.center.x` on a horizontal one (the occupant ordering): the
+/// complement of [`from_edge_and_key`] — the segment arriving at `a`
+/// must be perpendicular to its edge too: on the **dominant** axis's
+/// edge in the straight and two-bend cases, on the **other** axis's
+/// edge in the single-bend case — which the line's [`line_mode`]
+/// decides (a tie between the axes goes to x).
+fn to_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
+    let dx = a.center.x - c.center.x;
+    let dy = a.center.y - c.center.y;
+    // The `to` edge is on the dominant axis except in the single-bend
+    // case, where it is on the other axis:
+    let on_dominant_axis = line_mode(c, a) != LineMode::Bend1;
+    let to_is_x_edge = on_dominant_axis == (dx.abs() >= dy.abs());
+    if to_is_x_edge {
+        (if dx >= 0.0 { 0 } else { 1 }, c.center.y)
+    } else {
+        (if dy >= 0.0 { 2 } else { 3 }, c.center.x)
+    }
+}
+
+/// The connection mode of a line between its `from` rectangle and its
+/// `to` rectangle — it decides the `to` rectangle's edge
+/// ([`to_edge_and_key`]) and the bend(s) between the endpoints
+/// ([`line_bends`]):
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LineMode {
+    /// The centers share a row or column — the straight segment.
+    Straight,
+    /// One 90° bend — the `to` edge on the other axis.
+    Bend1,
+    /// Two 90° bends around the midpoint between the facing edges —
+    /// the nearly-aligned-pair fallback.
+    Bend2,
+}
+
+/// The line's [`LineMode`] for the `from` rectangle `a` and the `to`
+/// rectangle `b`:
+///
+/// [`LineMode::Straight`] when the centers share a row or column.
+/// Otherwise, on the dominant axis (x when the centers differ more
+/// along x — a tie goes to x), the single-bend rule's corner is
+/// `(to.x, from.y)` (dominant x) or `(from.x, to.y)` (dominant y);
+/// when that corner would land on or inside one of the two
+/// rectangles — a nearly-aligned pair — the line falls back to the
+/// facing edges with two bends ([`LineMode::Bend2`]). The boundary is
+/// included deliberately: exactly on the edge, the single bend would
+/// run along the edge (a 180°/T junction, not a 90° one).
+///
+/// (Direction-sensitive: `a` and `b` are the line's from/to
+/// rectangles — the corner and its containment test follow the line's
+/// order.)
+fn line_mode(a: &Rectangle, b: &Rectangle) -> LineMode {
+    let dx = b.center.x - a.center.x;
+    let dy = b.center.y - a.center.y;
+    if dx == 0.0 || dy == 0.0 {
+        return LineMode::Straight;
+    }
+    let (ra, rb) = (a.rect(), b.rect());
+    let corner_on_or_inside = if dx.abs() >= dy.abs() {
+        // The single-bend corner (to.x, from.y): on/inside `a` when
+        // `b`'s center x sits within `a`'s x span (from.y is on `a`'
+        // left/right edge, hence inside its y span), on/inside `b`
+        // when `a`'s center y sits within `b`'s y span (to.x is on
+        // `b`'s top/bottom edge, hence inside its x span):
+        (ra.left() <= b.center.x && b.center.x <= ra.right())
+            || (rb.top() <= a.center.y && a.center.y <= rb.bottom())
+    } else {
+        // The single-bend corner (from.x, to.y), the symmetric test:
+        (ra.top() <= b.center.y && b.center.y <= ra.bottom())
+            || (rb.left() <= a.center.x && a.center.x <= rb.right())
+    };
+    if corner_on_or_inside {
+        LineMode::Bend2
+    } else {
+        LineMode::Bend1
+    }
+}
+
+/// The on-screen shape of a line — the two 90°-connected endpoints (as
+/// resolved by [`LineEndpointLayout::endpoints_of`]) and the 90°
+/// bend(s) between them ([`line_bends`] — all `None` = the straight
+/// case: the line is the segment between the two endpoints).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LineShape {
+    /// The endpoint on the `line.from` square (perpendicular to its edge).
+    pub(crate) from: egui::Pos2,
+    /// The endpoint on the `line.to` square (perpendicular to its edge).
+    pub(crate) to: egui::Pos2,
+    /// The bends between them — `[None, None]` straight, `[Some(bend),
+    /// None]` the single-bend case, `[Some(b1), Some(b2)]` the
+    /// two-bend fallback (see [`line_bends`]).
+    pub(crate) bends: [Option<egui::Pos2>; 2],
+}
+
+/// The 90° bend(s) between the endpoints of a line in `mode` — all
+/// `None` for [`LineMode::Straight`] (the line is the segment between
+/// the endpoints), one for [`LineMode::Bend1`], two for
+/// [`LineMode::Bend2`] — `dominant_x` as in [`line_mode`] (it picks
+/// the corner positions):
+///
+/// - `Bend1`: the single corner at `(to.x, from.y)` for a dominant-x
+///   line, `(from.x, to.y)` otherwise — the same corner the old rule
+///   used (the `to` edge is on the other axis, so the segment at each
+///   endpoint is perpendicular to its rectangle's edge).
+/// - `Bend2`: the two corners on the midpoint between the facing
+///   edges — `(mx, from.y)` and `(mx, to.y)` with `mx = (from.x +
+///   to.x) / 2` for a dominant-x line, `(from.x, my)` and `(to.x, my)`
+///   with `my = (from.y + to.y) / 2` otherwise — every segment
+///   horizontal or vertical, every junction 90°.
+///
+/// (Direction-sensitive: the corner positions follow the line's
+/// from/to order — the same direction-sensitivity as [`line_mode`].)
+fn line_bends(
+    from: egui::Pos2,
+    to: egui::Pos2,
+    mode: LineMode,
+    dominant_x: bool,
+) -> [Option<egui::Pos2>; 2] {
+    match mode {
+        LineMode::Straight => [None, None],
+        LineMode::Bend1 => [
+            Some(if dominant_x {
+                egui::pos2(to.x, from.y)
+            } else {
+                egui::pos2(from.x, to.y)
+            }),
+            None,
+        ],
+        LineMode::Bend2 => {
+            if dominant_x {
+                let mx = (from.x + to.x) / 2.0;
+                [Some(egui::pos2(mx, from.y)), Some(egui::pos2(mx, to.y))]
+            } else {
+                let my = (from.y + to.y) / 2.0;
+                [Some(egui::pos2(from.x, my)), Some(egui::pos2(to.x, my))]
+            }
+        }
     }
 }
 
@@ -199,13 +396,16 @@ fn rank_in(occupants: &[(f32, u32)], key: f32, id: u32) -> usize {
         .expect("LineEndpointLayout contract: `line` is one of `lines`")
 }
 
-/// A line drawn between two rectangles: its endpoints lie on the
-/// **facing edges** of the rectangles with ids `from` and `to` (the pair
-/// of edges facing each other, spaced evenly along the edge when several
+/// A line drawn between two rectangles: it connects at a 90° angle to
+/// each of the rectangles with ids `from` and `to`, on the edges the
+/// rule assigns to each end (spaced evenly along the edge when several
 /// lines share it — see [`LineEndpointLayout`]). The endpoints are
 /// resolved at render time from the current rectangle positions — moving
 /// or deleting an endpoint rectangle moves or removes the line. The line
-/// is drawn inside the SVG (below the rectangles) in its own color
+/// runs only horizontally or vertically — straight, one 90° bend, or
+/// the two-bend fallback for nearly-aligned pairs ([`LineShape`]) —
+/// and is drawn inside the SVG (below the rectangles)
+/// in its own color
 /// ([`color`]), is never an egui widget, and is saved with the document
 /// (the `<metadata>` JSON carries the two endpoint ids and the color,
 /// see `file_io::svg_metadata`).
@@ -319,8 +519,8 @@ impl RectangleHint {
 ///   expanded 5 px, with 5-px rounded corners) (see `update_delete`).
 /// - [`Tool::Line`]: a left click on a rectangle starts a line from it;
 ///   a second click on another rectangle commits the line between the
-///   two rectangles' facing edges, a click on the first rectangle (or on
-///   empty image space) cancels it (see `update_line`).
+///   two rectangles (each connected at a 90° angle), a click on the first
+///   rectangle (or on empty image space) cancels it (see `update_line`).
 ///
 /// The tool only changes what the left button does over the image — the
 /// buttons, the right-drag pan, the wheel zoom and the window move/resize
@@ -342,10 +542,10 @@ pub(crate) enum Tool {
     Delete,
     /// Draw lines between rectangles (add-only — removing a line is the
     /// Delete tool's job): a left click on one rectangle starts the line,
-    /// a second click on another rectangle connects the two rectangles'
-    /// facing edges (spaced evenly along the edge when several lines
-    /// share it — see `LineEndpointLayout`), a click on the first rectangle
-    /// or on empty image space cancels.
+    /// a second click on another rectangle connects the two rectangles —
+    /// each at a 90° angle, spaced evenly along the edge when several
+    /// lines share it (see `LineEndpointLayout`) — a click on the first
+    /// rectangle or on empty image space cancels.
     Line,
     /// Recolor rectangles and lines: a left click on a rectangle or on
     /// a placed line in empty image space sets it to the currently
@@ -474,7 +674,7 @@ pub(crate) fn screen_to_svg(view: egui::Rect, img_rect: egui::Rect, pos: egui::P
 /// the image's aspect — see `fit_view_aspect` — so both axes use the same
 /// scale.)
 ///
-/// Used by the Delete tool to map a line's facing-edge endpoints
+/// Used by the Delete tool to map a line's endpoints
 /// into screen space for its line-removal hit test
 /// (`point_segment_distance` with the `LINE_HIT_PX` tolerance).
 pub(crate) fn svg_to_screen(view: egui::Rect, img_rect: egui::Rect, pos: egui::Pos2) -> egui::Pos2 {
@@ -546,8 +746,8 @@ pub(crate) fn frontmost_hit(
 /// segment `a`–`b`: the perpendicular distance to the segment when the
 /// foot of the perpendicular falls between `a` and `b`, otherwise the
 /// distance to the nearer endpoint (a degenerate segment — `a == b` — is
-/// the distance to that point). Used by the Delete tool's line-removal
-/// hit test (tolerance `LINE_HIT_PX`).
+/// the distance to that point). Used by the Delete/Color tool's line hit
+/// test, per segment of the line's shape (tolerance `LINE_HIT_PX`).
 pub(crate) fn point_segment_distance(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
     let ab = egui::vec2(b.x - a.x, b.y - a.y);
     let len_sq = (ab.x * ab.x + ab.y * ab.y).max(f32::EPSILON);
