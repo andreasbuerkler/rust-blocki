@@ -137,6 +137,14 @@ pub(crate) struct LineEndpointLayout<'a> {
     /// (for `n = 2` exactly the slot swap) — the occupant list itself is
     /// never re-ordered, so [`rank_in`]'s binary search stays valid.
     swapped: Vec<[bool; 4]>,
+    /// The two-bend lines' staggered bend coordinates — (line id,
+    /// coordinate on the line's dominant axis), sorted by id — set by
+    /// the bend-stagger pass of [`new`] ([`assign_bends`]) so two-bend
+    /// lines sharing a channel (the same pair of endpoint rectangles,
+    /// hence the same two facing edges) do not overlap; a two-bend line
+    /// absent here bends at the midpoint between its facing edges (the
+    /// default: alone on its channel).
+    bend: Vec<(u32, f32)>,
 }
 
 impl<'a> LineEndpointLayout<'a> {
@@ -144,11 +152,14 @@ impl<'a> LineEndpointLayout<'a> {
     /// each line that touches a square lands exactly once, on the edge
     /// the rule above assigns to it for its role in the line (`from`
     /// or `to`); a line whose other endpoint is missing from `squares`
-    /// is skipped (its endpoints resolve to `None`). The last step is
-    /// the crossing swap pass ([`swap_crossing_pairs`]): the slots on
-    /// the two-line edges are chosen so the lines cross as little as
-    /// the slot swaps allow (a swap removes a crossing while keeping
-    /// the even spacing).
+    /// is skipped (its endpoints resolve to `None`). The final two
+    /// passes fix the placement: the crossing swap
+    /// ([`swap_crossing_pairs`]) chooses the slots on the two-line
+    /// edges so the lines cross as little as the slot swaps allow (a
+    /// swap removes a crossing while keeping the even spacing), and
+    /// the bend stagger ([`assign_bends`]) places the shared-channel
+    /// two-bend lines' bends as far apart as the slots allow (removing
+    /// the overlap and the near-miss the midpoint rule would leave).
     pub(crate) fn new(squares: &'a [Rectangle], lines: &'a [Line]) -> Self {
         let mut by_id: Vec<&Rectangle> = squares.iter().collect();
         by_id.sort_by_key(|a| a.id);
@@ -181,8 +192,10 @@ impl<'a> LineEndpointLayout<'a> {
             by_id,
             edges,
             swapped,
+            bend: Vec::new(),
         };
         layout.swap_crossing_pairs(lines);
+        layout.assign_bends(lines);
         layout
     }
 
@@ -206,11 +219,30 @@ impl<'a> LineEndpointLayout<'a> {
     pub(crate) fn shape_of(&self, line: &Line) -> Option<LineShape> {
         let (from, to) = self.endpoints_of(line)?;
         let (mode, dominant_x) = self.mode_of(line)?;
+        // The two-bend line's bend coordinate — its staggered one
+        // ([`assign_bends`]) or the midpoint between its facing edges
+        // (a line alone on its channel — the default):
+        let midpoint = if dominant_x {
+            (from.x + to.x) / 2.0
+        } else {
+            (from.y + to.y) / 2.0
+        };
+        let bend_coord = self.bend_coord_of(line.id).unwrap_or(midpoint);
         Some(LineShape {
-            bends: line_bends(from, to, mode, dominant_x),
+            bends: line_bends(from, to, mode, dominant_x, bend_coord),
             from,
             to,
         })
+    }
+
+    /// `line_id`'s staggered bend coordinate (on its dominant axis) —
+    /// set by [`assign_bends`] — or `None` when the line bends at the
+    /// midpoint (the default).
+    fn bend_coord_of(&self, line_id: u32) -> Option<f32> {
+        self.bend
+            .binary_search_by(|(id, _)| id.cmp(&line_id))
+            .ok()
+            .map(|i| self.bend[i].1)
     }
 
     /// `line`'s [`LineMode`] and its dominant axis (the pair
@@ -278,6 +310,34 @@ impl<'a> LineEndpointLayout<'a> {
         total
     }
 
+    /// The channel's minimum pairwise line distance — the shortest
+    /// distance between any two of the channel's lines (under the
+    /// current [`bend`] assignment — [`shape_of`] reads it) — the
+    /// objective [`assign_bends`] maximizes, so the channel's lines do
+    /// not come close (a near-miss) even when they do not literally
+    /// cross. A line whose shape does not resolve (a missing endpoint
+    /// rectangle) contributes nothing; with fewer than two resolved
+    /// lines the distance is `∞` (a channel here always holds two or
+    /// more, so this is a defensive default, not an expected value).
+    fn channel_separation(&self, lines: &'a [Line], line_ids: &[u32]) -> f32 {
+        let mut shapes: Vec<LineShape> = Vec::with_capacity(line_ids.len());
+        for id in line_ids {
+            let Some(line) = lines.iter().find(|l| l.id == *id) else {
+                continue;
+            };
+            if let Some(shape) = self.shape_of(line) {
+                shapes.push(shape);
+            }
+        }
+        let mut min = f32::INFINITY;
+        for i in 0..shapes.len() {
+            for j in (i + 1)..shapes.len() {
+                min = min.min(line_distance(&shapes[i], &shapes[j]));
+            }
+        }
+        min
+    }
+
     /// The crossing swap pass — the last step of [`new`]: over the
     /// edges holding exactly two lines (the swap rule's scope — every
     /// other edge keeps the key order), choose which line takes which
@@ -324,6 +384,140 @@ impl<'a> LineEndpointLayout<'a> {
                 }
             }
         }
+    }
+
+    /// The bend-stagger pass — the last step of [`new`]: two-bend lines
+    /// sharing a **channel** — the same unordered pair of endpoint
+    /// rectangles, hence the same two facing edges along the same
+    /// dominant axis — would all otherwise bend at the midpoint between
+    /// those edges and overlap. For a channel with `k` lines, the bends
+    /// are staggered onto the `k` evenly-spaced coordinates
+    /// `lo + (i + 1) · gap / (k + 1)` (`lo`/`hi` the facing edges'
+    /// positions on the dominant axis, `gap = hi − lo` — the same
+    /// `i/(n + 1)` spacing as the edge slots, so the bends and both
+    /// edges stay evenly apart), and those coordinates are assigned to
+    /// the lines by the same greedy descent as
+    /// [`swap_crossing_pairs`]: start in line-id order, and in a fixed
+    /// order swap two lines' coordinates whenever the swap strictly
+    /// raises the channel's minimum pairwise line distance
+    /// ([`channel_separation`]) — so the channel's lines stay as far
+    /// apart as the slots allow and do not come close (a near-miss)
+    /// even when they do not literally cross — repeating full passes
+    /// until one swaps nothing (every accepted swap raises the
+    /// objective, which is bounded above over the finite set of
+    /// permutations, so the passes terminate; the fixed order and the
+    /// strict test make the outcome deterministic). A line alone
+    /// on its channel keeps the midpoint (the default — no entry in
+    /// [`bend`]).
+    fn assign_bends(&mut self, lines: &'a [Line]) {
+        // The channels — the unordered pair of endpoint ids → the
+        // channel's line ids (two-bend lines only; a line whose endpoint
+        // rectangle is missing resolves no mode and is skipped):
+        let mut channels: Vec<(u32, u32, Vec<u32>)> = Vec::new();
+        for line in lines {
+            let Some((mode, _)) = self.mode_of(line) else {
+                continue;
+            };
+            if mode != LineMode::Bend2 {
+                continue;
+            }
+            let (lo, hi) = if line.from <= line.to {
+                (line.from, line.to)
+            } else {
+                (line.to, line.from)
+            };
+            match channels.iter_mut().find(|(a, b, _)| *a == lo && *b == hi) {
+                Some(channel) => channel.2.push(line.id),
+                None => channels.push((lo, hi, vec![line.id])),
+            }
+        }
+        for (lo_id, hi_id, line_ids) in channels {
+            if line_ids.len() < 2 {
+                continue; // alone on its channel → the midpoint (default)
+            }
+            let Some(a_idx) = self.index_of(lo_id) else {
+                continue;
+            };
+            let Some(b_idx) = self.index_of(hi_id) else {
+                continue;
+            };
+            let (a, b) = (self.by_id[a_idx], self.by_id[b_idx]);
+            let dominant_x = (b.center.x - a.center.x).abs() >= (b.center.y - a.center.y).abs();
+            // The two facing edges' positions on the dominant axis —
+            // the interval `lo..hi` the bends live in (it is `hi − lo`
+            // wide when the rectangles are separated and `lo − hi` wide
+            // when they overlap — the staggering formula below handles
+            // both, placing the bends between the edges either way):
+            let (lo, hi) = if dominant_x {
+                let (left, right) = if a.center.x <= b.center.x {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                (left.rect().max.x, right.rect().min.x)
+            } else {
+                let (top, bottom) = if a.center.y <= b.center.y {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                (top.rect().max.y, bottom.rect().min.y)
+            };
+            let (lo, hi) = (lo.min(hi), lo.max(hi));
+            let k = line_ids.len();
+            let gap = hi - lo;
+            let coords: Vec<f32> = (0..k)
+                .map(|i| lo + (i as f32 + 1.0) * gap / (k as f32 + 1.0))
+                .collect();
+            // The greedy descent: the lines (in id order) start on the
+            // coordinates (in order); a fixed-order scan of line pairs
+            // swaps two lines' coordinates whenever it strictly raises
+            // the channel's minimum pairwise line distance (the
+            // objective) — repeating until a full pass swaps nothing:
+            let mut perm: Vec<usize> = (0..k).collect();
+            let mut current = {
+                let cs: Vec<f32> = perm.iter().map(|&p| coords[p]).collect();
+                self.set_channel_bends(lines, &line_ids, &cs)
+            };
+            let mut improved = true;
+            while improved {
+                improved = false;
+                for i in 0..k {
+                    for j in (i + 1)..k {
+                        perm.swap(i, j);
+                        let cs: Vec<f32> = perm.iter().map(|&p| coords[p]).collect();
+                        let candidate = self.set_channel_bends(lines, &line_ids, &cs);
+                        if candidate > current {
+                            current = candidate;
+                            improved = true;
+                        } else {
+                            perm.swap(i, j);
+                        }
+                    }
+                }
+            }
+            // Re-apply the best assignment — every `set_channel_bends`
+            // overwrote `bend` with the candidate it scored, so after the
+            // descent it holds the last candidate tried (which a rejected
+            // one overwrote the best with), not the best:
+            let cs: Vec<f32> = perm.iter().map(|&p| coords[p]).collect();
+            self.set_channel_bends(lines, &line_ids, &cs);
+        }
+        self.bend.sort_by_key(|x| x.0);
+    }
+
+    /// Set the bend coordinate of each line in `ids` to the matching
+    /// coordinate in `coords` (both parallel) in [`bend`], and return
+    /// the resulting channel separation (the minimum pairwise line
+    /// distance, [`channel_separation`]) — the objective
+    /// [`assign_bends`] maximizes (the other channels' bends stay put).
+    fn set_channel_bends(&mut self, lines: &'a [Line], ids: &[u32], coords: &[f32]) -> f32 {
+        self.bend.retain(|(id, _)| !ids.contains(id));
+        for (id, c) in ids.iter().zip(coords.iter()) {
+            let pos = self.bend.partition_point(|(existing, _)| *existing < *id);
+            self.bend.insert(pos, (*id, *c));
+        }
+        self.channel_separation(lines, ids)
     }
 }
 
@@ -453,10 +647,13 @@ pub(crate) struct LineShape {
 ///   line, `(from.x, to.y)` otherwise — the same corner the old rule
 ///   used (the `to` edge is on the other axis, so the segment at each
 ///   endpoint is perpendicular to its rectangle's edge).
-/// - `Bend2`: the two corners on the midpoint between the facing
-///   edges — `(mx, from.y)` and `(mx, to.y)` with `mx = (from.x +
-///   to.x) / 2` for a dominant-x line, `(from.x, my)` and `(to.x, my)`
-///   with `my = (from.y + to.y) / 2` otherwise — every segment
+/// - `Bend2`: the two corners on `bend_coord`, the line's staggered
+///   bend coordinate (on the dominant axis — the midpoint between the
+///   facing edges for a line alone on its channel, an evenly-spaced
+///   position for one sharing its channel — see
+///   [`LineEndpointLayout::assign_bends`]): `(bend_coord, from.y)` and
+///   `(bend_coord, to.y)` for a dominant-x line, `(from.x,
+///   bend_coord)` and `(to.x, bend_coord)` otherwise — every segment
 ///   horizontal or vertical, every junction 90°.
 ///
 /// (Direction-sensitive: the corner positions follow the line's
@@ -466,6 +663,7 @@ fn line_bends(
     to: egui::Pos2,
     mode: LineMode,
     dominant_x: bool,
+    bend_coord: f32,
 ) -> [Option<egui::Pos2>; 2] {
     match mode {
         LineMode::Straight => [None, None],
@@ -479,11 +677,15 @@ fn line_bends(
         ],
         LineMode::Bend2 => {
             if dominant_x {
-                let mx = (from.x + to.x) / 2.0;
-                [Some(egui::pos2(mx, from.y)), Some(egui::pos2(mx, to.y))]
+                [
+                    Some(egui::pos2(bend_coord, from.y)),
+                    Some(egui::pos2(bend_coord, to.y)),
+                ]
             } else {
-                let my = (from.y + to.y) / 2.0;
-                [Some(egui::pos2(from.x, my)), Some(egui::pos2(to.x, my))]
+                [
+                    Some(egui::pos2(from.x, bend_coord)),
+                    Some(egui::pos2(to.x, bend_coord)),
+                ]
             }
         }
     }
@@ -576,6 +778,36 @@ fn crossing_count(l1: &LineShape, l2: &LineShape) -> usize {
         }
     }
     count
+}
+
+/// The shortest distance between the two segments `a`–`b` and `c`–`d` —
+/// the minimum of the four endpoint-to-segment distances (each
+/// endpoint of one segment to the other segment, via
+/// [`point_segment_distance`]). It is `0` exactly when the two
+/// segments share a point (a crossing, an endpoint touch or a
+/// collinear overlap):
+fn segment_distance(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, d: egui::Pos2) -> f32 {
+    point_segment_distance(a, c, d)
+        .min(point_segment_distance(b, c, d))
+        .min(point_segment_distance(c, a, b))
+        .min(point_segment_distance(d, a, b))
+}
+
+/// The shortest distance between the two lines — the minimum of
+/// [`segment_distance`] over every segment pair (every segment of one
+/// line against every segment of the other) — the objective
+/// [`LineEndpointLayout::channel_separation`] maximizes, so two lines
+/// sharing a channel stay as far apart as the slots allow and do not
+/// come close (a near-miss) even when they do not literally cross:
+fn line_distance(l1: &LineShape, l2: &LineShape) -> f32 {
+    let (s1, s2) = (shape_segments(l1), shape_segments(l2));
+    let mut min = f32::INFINITY;
+    for p in &s1 {
+        for q in &s2 {
+            min = min.min(segment_distance(p[0], p[1], q[0], q[1]));
+        }
+    }
+    min
 }
 
 /// A line drawn between two rectangles: it connects at a 90° angle to

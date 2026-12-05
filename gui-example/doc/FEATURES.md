@@ -131,7 +131,11 @@ in their own color, axis-aligned — straight when the two endpoints
 already share a row or column, otherwise one 90° bend (the
 segment at the `from` endpoint runs along the dominant axis), or two
 90° bends for a nearly-aligned pair (both ends on the facing edges,
-the corners on the midpoint between them) — and are saved with the
+the corners on the midpoint between them — or, when several lines
+share the same pair of endpoint rectangles — hence the same two facing
+edges — on evenly-spaced positions between the two edges, so the lines stay as far apart as the slots allow (no overlap, no
+near-miss, uniform spacing))
+— and are saved with the
 file (the line's color is part of the saved metadata; the bend(s) are
 render-time rules and are not stored). While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
@@ -220,7 +224,7 @@ render-time rules and are not stored). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.2.8`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.2.10`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -460,13 +464,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.2.8"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.2.10"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.2.8"`); otherwise the file name
+  fresh session reads `"not saved — 0.2.10"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -506,7 +510,11 @@ a button.
   straight when the midpoints already share a row or column, otherwise
   one 90° bend (the segment at the `from` endpoint runs along the
   dominant axis), or two 90° bends for a nearly-aligned pair (both
-  ends on the facing edges, the corners on the midpoint between them)
+  ends on the facing edges, the corners on the midpoint between them
+  — or, when several lines share the same pair of endpoint rectangles
+  — hence the same two facing edges — on evenly-spaced positions
+  between the two edges, so the lines stay as far apart as the slots allow (no overlap, no
+  near-miss, uniform spacing))
   — in the line's own color @ `LINE_WIDTH`; a line with a
   missing endpoint is skipped. With the Line tool active, the pending
   rectangle gets the pending-endpoint fill (`FILL_PENDING`) and a dashed

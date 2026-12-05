@@ -415,6 +415,115 @@ fn the_two_bend_fallback_bends_around_the_midpoint() {
     );
 }
 
+/// Two-bend lines sharing a channel — the same pair of endpoint
+/// rectangles, hence the same two facing edges — stagger their bends
+/// onto evenly-spaced positions between the edges instead of piling on
+/// the midpoint, so their middle segments do not overlap (the user's
+/// `squares.svg` repro: a line in each direction between two
+/// nearly-aligned rectangles):
+#[test]
+fn two_bend_lines_sharing_a_channel_stagger_their_bends() {
+    // The pair is nearly-aligned in both directions (Bend2): a's center
+    // y sits inside b's y span and vice versa — so both lines connect
+    // the same two facing (left/right) edges, x = 56 and x = 97:
+    let a = rect_at(1, 48.0, 92.0, 16.0, 46.0); // x 40..56, y 69..115
+    let b = rect_at(2, 105.0, 71.0, 16.0, 52.0); // x 97..113, y 45..97
+    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
+    assert_eq!(line_mode(&b, &a), LineMode::Bend2); // both directions
+    let l1 = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let l2 = Line {
+        id: 2,
+        from: b.id,
+        to: a.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let lines = [l1, l2];
+    let squares = [a, b];
+    let layout = LineEndpointLayout::new(&squares, &lines);
+    let s1 = layout.shape_of(&l1).expect("both rectangles exist");
+    let s2 = layout.shape_of(&l2).expect("both rectangles exist");
+    // Both bends sit on the dominant (x) axis, at the two staggered
+    // coordinates — 1/3 and 2/3 of the way between the facing edges
+    // (x = 56 and x = 97) — instead of both on the midpoint (x = 76.5):
+    let lo = 56.0_f32;
+    let hi = 97.0_f32;
+    let expected = [lo + (hi - lo) / 3.0, lo + 2.0 * (hi - lo) / 3.0];
+    let got = [s1.bends[0].unwrap().x, s2.bends[0].unwrap().x];
+    let sorted = [got[0].min(got[1]), got[0].max(got[1])];
+    assert!(
+        (sorted[0] - expected[0]).abs() < 1e-3,
+        "first bend {} !~ {}",
+        sorted[0],
+        expected[0]
+    );
+    assert!(
+        (sorted[1] - expected[1]).abs() < 1e-3,
+        "second bend {} !~ {}",
+        sorted[1],
+        expected[1]
+    );
+    // … and the stagger removes the overlap: the two lines come out
+    // crossing-free (the old midpoint rule overlapped their verticals):
+    assert_eq!(crossing_count(&s1, &s2), 0);
+    assert_eq!(layout.total_crossings(&lines), 0);
+    // … and the bend stagger picked the well-separated side: the two
+    // lines are as far apart as the two slots allow (not the near-miss
+    // the key-order assignment would leave) — the objective the descent
+    // maximizes:
+    let sep = line_distance(&s1, &s2);
+    assert!(
+        sep > 1.0_f32,
+        "lines nearly touch (separation {sep}) — the bends landed on the wrong side"
+    );
+}
+
+/// The user's `squares.svg` repro — two two-bend lines between the
+/// same nearly-aligned pair, both drawn in the **same** direction
+/// (1→2). Both bend assignments are crossing-free, so the old
+/// crossing-minimizing objective could not tell them apart and kept the
+/// key order — which leaves the two lines ~0.2 px apart in the middle
+/// (a near-miss). Maximizing the channel separation instead picks the
+/// other side, keeping the lines ~5 px apart throughout:
+#[test]
+fn same_direction_two_bend_lines_do_not_near_miss() {
+    // squares.svg: rect 1 (right, lower), rect 2 (left, higher):
+    let a = rect_at(1, 96.3, 66.1, 16.05, 16.05);
+    let b = rect_at(2, 37.7, 60.9, 16.03, 16.03);
+    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
+    let l1 = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let l2 = Line {
+        id: 2,
+        from: a.id,
+        to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let lines = [l1, l2];
+    let squares = [a, b];
+    let layout = LineEndpointLayout::new(&squares, &lines);
+    let s1 = layout.shape_of(&l1).expect("both rectangles exist");
+    let s2 = layout.shape_of(&l2).expect("both rectangles exist");
+    // crossing-free …
+    assert_eq!(crossing_count(&s1, &s2), 0);
+    // … and no near-miss: the well-separated assignment keeps the two
+    // lines ~5 px apart; the key-order one leaves them ~0.2 px apart.
+    // `1.0` sits cleanly between the two, so it pins the good side:
+    let sep = line_distance(&s1, &s2);
+    assert!(
+        sep > 1.0_f32,
+        "lines nearly touch (separation {sep}) — the bends landed on the wrong side"
+    );
+}
+
 /// The fallback is mode-specific — a pair whose single bend's corner
 /// stays outside both rectangles keeps the one-bend rule (the `to`
 /// rect's other-axis edge):

@@ -78,7 +78,10 @@ works, the geometry, the mechanisms, and the test list) are in
   when the midpoints already share a row or column, otherwise exactly
   one 90° bend (the segment at the `from` endpoint runs along the
   dominant axis), or two 90° bends for a nearly-aligned pair (the
-  corners on the midpoint between the facing edges); when several lines
+  corners on the midpoint between the facing edges — or, when several
+  lines share the same pair of endpoint rectangles — hence the same two
+  facing edges — on evenly-spaced positions between the two edges, so the lines stay as far apart as the slots allow (no overlap,
+  no near-miss, uniform spacing)); when several lines
   share one rectangle's edge they are spaced
   evenly along it — `edge length / (n + 1)` apart, ordered by their
   other endpoint's position along the edge, two lines on an edge that
@@ -132,7 +135,7 @@ works, the geometry, the mechanisms, and the test list) are in
   background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
 - **Versioning:** the metadata stores the saved-file format version as
-  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.8`) — the
+  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.10`) — the
   constant is bumped with every change: the patch component on every
   change that does not warrant a major or minor bump (a major or minor
   bump only when warranted).

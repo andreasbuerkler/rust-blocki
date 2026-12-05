@@ -39,7 +39,7 @@ fn apply_load_after_a_partial_load_keeps_ids_unique() {
     // Delete would have removed both.)
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.2.8",
+        "version": "0.2.10",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},

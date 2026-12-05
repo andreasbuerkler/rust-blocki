@@ -109,7 +109,12 @@ in its own color from each rectangle's 90° edge below the squares,
 axis-aligned — straight, or with one or two 90° bends (a
 nearly-aligned pair — the single bend's corner would land on a
 rectangle — uses the facing edges, the corners on the midpoint between
-them — `LineMode`) —, lines sharing one edge spaced evenly along it
+them — or, when several two-bend lines share the same pair of endpoint
+rectangles — hence the same two facing edges — on evenly-spaced
+positions between the two edges — assigned to the lines so the channel's
+lines stay as far apart as the slots allow (no overlap, no near-miss,
+uniform spacing) — `LineMode`) —, lines sharing one edge spaced
+evenly along it
 (two lines on an edge that would cross each other swap their slots to
 remove the crossing), a
 line with a missing endpoint skipped, the
@@ -118,8 +123,8 @@ saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints and color, plus the
 format `version`) and its parsing (round-trip load — including each
-line's color —, the stored `version` pinned to `0.2.8`, the version
-gate (a file from a different version — `0.0.9`/`0.1.0`/`0.2.7`/`1.0.0`
+line's color —, the stored `version` pinned to `0.2.10`, the version
+gate (a file from a different version — `0.0.9`/`0.1.0`/`0.2.9`/`1.0.0`
 — or with a malformed one —
 non-numeric components, an extra component, a missing field, a numeric
 value — is rejected), orphan/self lines dropped on load (several lines
@@ -152,7 +157,16 @@ and fits a foreign aspect without changing the zoom, `reset_view` shows the
 whole canvas centered); the window-resize geometry (`button_rows` reproduces
 the two-row layout at 508 px and stays ordered and inside the window at any width,
 `resize_dir_at` maps edges/corners/interior); the Line tool's model math
-(`point_segment_distance` including the degenerate zero-length segment);
+(`point_segment_distance` including the degenerate zero-length segment,
+the two-bend bend staggering — `assign_bends` groups one pair of endpoint
+rectangles' two-bend lines into a channel and assigns their bends to
+evenly-spaced positions between the two facing edges so they do not
+overlap or nearly touch, by a greedy pairwise-swap descent over
+`set_channel_bends` (each candidate scored by `channel_separation`) that
+maximizes the channel's minimum pairwise separation — after the descent
+it re-applies the best permutation, since each
+`set_channel_bends` call leaves the stored bends holding the last
+candidate scored rather than the best);
 and the Delete tool's line-removal hit test
 (`hit_line` hits a placed line's on-screen shape — the straight
 segment, or the segments around its 90° bend(s) — within `LINE_HIT_PX`
@@ -170,7 +184,7 @@ each only while the other owner is also inactive;
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
 starts `None`, so a fresh session shows `"not saved"` (the label always
-appends the format version — `"not saved — 0.2.8"`); `truncate_to_width`,
+appends the format version — `"not saved — 0.2.10"`); `truncate_to_width`,
 `file_name_label` and the `Tooltips` draw are egui-font-dependent and
 untested by the repo's no-`Context` convention).
 
