@@ -81,7 +81,9 @@ works, the geometry, the mechanisms, and the test list) are in
   corners on the midpoint between the facing edges); when several lines
   share one rectangle's edge they are spaced
   evenly along it — `edge length / (n + 1)` apart, ordered by their
-  other endpoint's position along the edge — the new line gets the
+  other endpoint's position along the edge, two lines on an edge that
+  would cross each other swapping their slots to remove the crossing —
+  the new line gets the
   **Color** tool's selected color (the preview shows it); cancel by re-click or empty space; add-only — removing
   a line is the Delete tool's job; deleting a rectangle removes its
   lines; several lines between the same pair are allowed (each gets its
@@ -130,7 +132,7 @@ works, the geometry, the mechanisms, and the test list) are in
   background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
 - **Versioning:** the metadata stores the saved-file format version as
-  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.6`) — the
+  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.8`) — the
   constant is bumped with every change: the patch component on every
   change that does not warrant a major or minor bump (a major or minor
   bump only when warranted).

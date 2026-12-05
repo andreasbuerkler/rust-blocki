@@ -214,6 +214,157 @@ fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
     );
 }
 
+/// The crossing swap: two lines on a shared edge that would cross
+/// each other (one line's segment passing through the other's) take
+/// each other's slot — the spacing along the edge is the same, only
+/// which line gets which slot changes:
+#[test]
+fn two_crossing_lines_on_a_shared_edge_swap_their_slots() {
+    // a's right edge (x = 115, y 85..115, length 30) holds both lines —
+    // slots at 1/3 (y = 95) and 2/3 (y = 105), key order b (center y
+    // 60) then c (center y 75). In that order the lines cross: a→b's
+    // horizontal segment (y = 95, x 115..300) passes through a→c's
+    // vertical segment (x = 160, y 90..105) — so the slots are
+    // swapped (a→b takes the lower slot, a→c the upper one):
+    let a = rect_at(1, 100.0, 100.0, 30.0, 30.0); // x 85..115, y 85..115
+    let b = rect_at(2, 300.0, 60.0, 40.0, 40.0); // x 280..320, y 40..80
+    let c = rect_at(3, 160.0, 75.0, 30.0, 30.0); // x 145..175, y 60..90
+    let squares = [a, b, c];
+    let ab = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let ac = Line {
+        id: 2,
+        from: a.id,
+        to: c.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let lines = [ab, ac];
+    let layout = LineEndpointLayout::new(&squares, &lines);
+    // b's and c's bottom-edge midpoints are unchanged (each line is
+    // alone on its edge):
+    assert_eq!(
+        layout.endpoints_of(&ab),
+        Some((egui::pos2(115.0, 105.0), egui::pos2(300.0, 80.0)))
+    );
+    assert_eq!(
+        layout.endpoints_of(&ac),
+        Some((egui::pos2(115.0, 95.0), egui::pos2(160.0, 90.0)))
+    );
+    // the bends follow the swapped endpoints (each line still bends at
+    // the single-bend corner (to.x, from.y)):
+    assert_eq!(
+        layout.shape_of(&ab).expect("both rectangles exist").bends,
+        [Some(egui::pos2(300.0, 105.0)), None]
+    );
+    assert_eq!(
+        layout.shape_of(&ac).expect("both rectangles exist").bends,
+        [Some(egui::pos2(160.0, 95.0)), None]
+    );
+}
+
+/// …but two lines on a shared edge that do not cross keep the key
+/// order (the swap is applied only when it strictly reduces the
+/// crossing count):
+#[test]
+fn two_non_crossing_lines_on_a_shared_edge_keep_the_key_order() {
+    // both lines land on a's right edge (x = 115, y 85..115) — b's
+    // center y (50) sorts before c's (150): a→b at 1/3 (y = 95), a→c
+    // at 2/3 (y = 105). In the key order the lines do not cross (the
+    // two vertical segments, both on x = 200, are disjoint: y 70..95
+    // and y 105..130) — the key order is kept:
+    let a = rect_at(1, 100.0, 100.0, 30.0, 30.0); // x 85..115, y 85..115
+    let b = rect_at(2, 200.0, 50.0, 40.0, 40.0); // x 180..220, y 30..70
+    let c = rect_at(3, 200.0, 150.0, 40.0, 40.0); // x 180..220, y 130..170
+    let squares = [a, b, c];
+    let ab = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let ac = Line {
+        id: 2,
+        from: a.id,
+        to: c.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let lines = [ab, ac];
+    let layout = LineEndpointLayout::new(&squares, &lines);
+    assert_eq!(
+        layout.endpoints_of(&ab),
+        Some((egui::pos2(115.0, 95.0), egui::pos2(200.0, 70.0)))
+    );
+    assert_eq!(
+        layout.endpoints_of(&ac),
+        Some((egui::pos2(115.0, 105.0), egui::pos2(200.0, 130.0)))
+    );
+    assert_eq!(
+        layout.shape_of(&ab).expect("both rectangles exist").bends,
+        [Some(egui::pos2(200.0, 95.0)), None]
+    );
+    assert_eq!(
+        layout.shape_of(&ac).expect("both rectangles exist").bends,
+        [Some(egui::pos2(200.0, 105.0)), None]
+    );
+}
+
+/// Two lines between the *same pair* of rectangles share **both**
+/// endpoint edges — the slots then have to be chosen over both edges
+/// together: exactly one of the two edges is swapped (swapping both
+/// would recreate the crossing, which a per-edge comparison against the
+/// unswapped state misses):
+#[test]
+fn two_lines_between_the_same_pair_of_rectangles_come_out_crossing_free() {
+    // a's left edge (x = 85, y 75..105) and b's bottom edge (y = 45,
+    // x 25..55) each hold both lines — |dx| == |dy| (the tie goes to x)
+    // and the bend corner (40, 90) lies outside both rectangles →
+    // Bend1. Key order (both lines tie on the other endpoint and sort
+    // by line id on both edges): line 1 (85, 85) → (35, 45), line 2
+    // (85, 95) → (45, 45) — the two lines cross (line 1's horizontal
+    // segment, y = 85, passes through line 2's vertical segment,
+    // x = 45, at (45, 85)). The pass swaps a's left edge — the first
+    // two-line edge in the fixed order — removing the crossing:
+    let a = rect_at(1, 100.0, 90.0, 30.0, 30.0); // x 85..115, y 75..105
+    let b = rect_at(2, 40.0, 30.0, 30.0, 30.0); // x 25..55, y 15..45
+    let squares = [a, b];
+    let l1 = Line {
+        id: 1,
+        from: a.id,
+        to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let l2 = Line {
+        id: 2,
+        from: a.id,
+        to: b.id,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    };
+    let lines = [l1, l2];
+    let layout = LineEndpointLayout::new(&squares, &lines);
+    assert_eq!(
+        layout.endpoints_of(&l1),
+        Some((egui::pos2(85.0, 95.0), egui::pos2(35.0, 45.0)))
+    );
+    assert_eq!(
+        layout.endpoints_of(&l2),
+        Some((egui::pos2(85.0, 85.0), egui::pos2(45.0, 45.0)))
+    );
+    // the bends follow the swapped endpoints (each line bends at the
+    // single-bend corner (to.x, from.y)):
+    assert_eq!(
+        layout.shape_of(&l1).expect("both rectangles exist").bends,
+        [Some(egui::pos2(35.0, 95.0)), None]
+    );
+    assert_eq!(
+        layout.shape_of(&l2).expect("both rectangles exist").bends,
+        [Some(egui::pos2(45.0, 85.0)), None]
+    );
+}
+
 /// The two-bend fallback ([`LineMode::Bend2`]): for a nearly-aligned
 /// pair — the single bend's corner would land on (or inside) one of
 /// the rectangles — the line connects at the facing edges' midpoints,

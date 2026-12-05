@@ -95,7 +95,9 @@ pub(crate) struct Document {
     /// render time to points on each rectangle's 90° edge (straight,
     /// one-bend, or the two-bend nearly-aligned fallback — see
     /// [`crate::model::LineMode`]; spaced evenly along the edge when
-    /// several lines share it) and rendered axis-aligned (straight, or
+    /// several lines share it — two lines on an edge that would cross
+    /// each other swap their slots instead, which removes the
+    /// crossing) and rendered axis-aligned (straight, or
     /// with one or two 90° bends — [`crate::model::LineShape`]), so
     /// moving a rectangle later moves its lines). Empty at startup.
     pub(crate) lines: Vec<Line>,
@@ -160,7 +162,9 @@ impl Document {
     /// its endpoints lie on the two rectangles' 90° edges (straight,
     /// one-bend, or the two-bend nearly-aligned fallback — see
     /// `crate::model::LineMode`; spaced evenly along the edge when
-    /// several lines share it),
+    /// several lines share it — two lines on an edge that would cross
+    /// each other swap their slots instead, which removes the
+    /// crossing),
     /// resolved at render time — moving a rectangle later moves its
     /// lines. Several lines between the same pair are allowed; each
     /// gets its own slot on the shared edges (see `LineEndpointLayout`).

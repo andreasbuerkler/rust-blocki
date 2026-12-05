@@ -720,11 +720,14 @@ impl ImageView {
     }
 
     /// The first placed line whose on-screen shape (the two endpoint
-    /// rectangles' 90° edges (dominant axis at the `from` end, the other axis at the `to` end) — spaced evenly along the edge when
-    /// several lines share it — mapped to screen points at the current
-    /// view: the straight segment, its two segments around the 90°
-    /// bend, or its three segments around the two-bend fallback) lies
-    /// within `LINE_HIT_PX` of `pos` — or `None`. The
+    /// rectangles' 90° edges (dominant axis at the `from` end, the other
+    /// axis at the `to` end) — spaced evenly along the edge when several
+    /// lines share it, two lines on an edge that would cross each other
+    /// swapping their slots to remove the crossing — mapped to screen
+    /// points at the current view: the straight segment, its two
+    /// segments around the 90° bend, or its three segments around the
+    /// two-bend fallback) lies within `LINE_HIT_PX` of `pos` — or
+    /// `None`. The
     /// Delete- and Color-tool line hit test: squares are hit-tested
     /// first (the `frontmost_hit` in `update_delete` / `update_color`),
     /// so this only sees clicks in empty image space — over a line, or

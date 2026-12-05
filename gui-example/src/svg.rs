@@ -395,7 +395,8 @@ pub(crate) fn build_svg(
     // <path> per line, from its first endpoint square's 90° edge to
     // the second's (dominant axis at the `from` end, the other axis at
     // the `to` end; several lines sharing an edge are spaced evenly
-    // along it —
+    // along it — two lines on an edge that would cross each other swap
+    // their slots instead, which removes the crossing —
     // `LineEndpointLayout`), running only horizontally or vertically —
     // straight, or with one or two 90° bends between the endpoints
     // (`LineShape`),

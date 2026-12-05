@@ -91,7 +91,13 @@ impl Rectangle {
 /// the edge (ties by line id) — sits at `i / (n + 1)` of the way from
 /// the edge's start, so consecutive lines and both edge ends are
 /// `edge length / (n + 1)` apart. A line alone on its edge lands in the
-/// middle — the edge's midpoint.
+/// middle — the edge's midpoint. Two lines on the same edge that would
+/// cross each other (one line's segment passing through the other's)
+/// swap their slots instead — the swap removes the crossing while
+/// keeping the even spacing (the pass is
+/// [`LineEndpointLayout::swap_crossing_pairs`] — it chooses the slot
+/// swaps over all two-line edges together, so two lines that share
+/// both endpoint edges come out crossing-free too).
 ///
 /// The endpoints alone do not make the line — the line runs only
 /// horizontally or vertically: the straight segment between them when
@@ -125,6 +131,12 @@ pub(crate) struct LineEndpointLayout<'a> {
     /// (key along the edge, line id) of the lines landing on that edge,
     /// sorted, so a line's slot is its rank in the list.
     edges: Vec<[Vec<(f32, u32)>; 4]>,
+    /// Parallel to [`edges`]: the two-slot edges whose slots the
+    /// crossing-swap pass of [`new`] flipped — on such an edge a line's
+    /// rank `r` in the (still sorted) list occupies slot `n − 1 − r`
+    /// (for `n = 2` exactly the slot swap) — the occupant list itself is
+    /// never re-ordered, so [`rank_in`]'s binary search stays valid.
+    swapped: Vec<[bool; 4]>,
 }
 
 impl<'a> LineEndpointLayout<'a> {
@@ -132,7 +144,11 @@ impl<'a> LineEndpointLayout<'a> {
     /// each line that touches a square lands exactly once, on the edge
     /// the rule above assigns to it for its role in the line (`from`
     /// or `to`); a line whose other endpoint is missing from `squares`
-    /// is skipped (its endpoints resolve to `None`).
+    /// is skipped (its endpoints resolve to `None`). The last step is
+    /// the crossing swap pass ([`swap_crossing_pairs`]): the slots on
+    /// the two-line edges are chosen so the lines cross as little as
+    /// the slot swaps allow (a swap removes a crossing while keeping
+    /// the even spacing).
     pub(crate) fn new(squares: &'a [Rectangle], lines: &'a [Line]) -> Self {
         let mut by_id: Vec<&Rectangle> = squares.iter().collect();
         by_id.sort_by_key(|a| a.id);
@@ -160,7 +176,14 @@ impl<'a> LineEndpointLayout<'a> {
             }
             edges.push(list);
         }
-        Self { by_id, edges }
+        let swapped = vec![[false; 4]; by_id.len()];
+        let mut layout = Self {
+            by_id,
+            edges,
+            swapped,
+        };
+        layout.swap_crossing_pairs(lines);
+        layout
     }
 
     /// `line`'s endpoints — one on each endpoint rectangle, connecting
@@ -182,11 +205,7 @@ impl<'a> LineEndpointLayout<'a> {
     /// missing from the snapshot.
     pub(crate) fn shape_of(&self, line: &Line) -> Option<LineShape> {
         let (from, to) = self.endpoints_of(line)?;
-        let from_sq = self.by_id[self.index_of(line.from)?];
-        let to_sq = self.by_id[self.index_of(line.to)?];
-        let mode = line_mode(from_sq, to_sq);
-        let dominant_x =
-            (to_sq.center.x - from_sq.center.x).abs() >= (to_sq.center.y - from_sq.center.y).abs();
+        let (mode, dominant_x) = self.mode_of(line)?;
         Some(LineShape {
             bends: line_bends(from, to, mode, dominant_x),
             from,
@@ -194,11 +213,24 @@ impl<'a> LineEndpointLayout<'a> {
         })
     }
 
+    /// `line`'s [`LineMode`] and its dominant axis (the pair
+    /// [`shape_of`] uses for the bends) — `None` if either endpoint
+    /// rectangle is missing from the snapshot.
+    fn mode_of(&self, line: &Line) -> Option<(LineMode, bool)> {
+        let from_sq = self.by_id[self.index_of(line.from)?];
+        let to_sq = self.by_id[self.index_of(line.to)?];
+        let dominant_x =
+            (to_sq.center.x - from_sq.center.x).abs() >= (to_sq.center.y - from_sq.center.y).abs();
+        Some((line_mode(from_sq, to_sq), dominant_x))
+    }
+
     /// `line`'s endpoint on the square at `a_idx` (its `from` square
     /// when `is_from`, its `to` square otherwise): the point of the
     /// edge the rule above assigns to that role — the one facing the
     /// square at `b_idx` — where the line's slot lands — O(log L) in
-    /// the edge's occupant list.
+    /// the edge's occupant list. On an edge whose two slots the
+    /// crossing pass flipped, the rank is mirrored (`n − 1 − r`,
+    /// `n = 2` — the slot swap).
     fn endpoint_on(&self, a_idx: usize, b_idx: usize, is_from: bool, line: &Line) -> egui::Pos2 {
         let a = self.by_id[a_idx];
         let (edge, key) = if is_from {
@@ -208,21 +240,90 @@ impl<'a> LineEndpointLayout<'a> {
         };
         let occupants = &self.edges[a_idx][edge];
         let rank = rank_in(occupants, key, line.id);
-        let fraction = (rank + 1) as f32 / (occupants.len() + 1) as f32;
-        let ra = a.rect();
-        match edge {
-            0 => egui::pos2(ra.min.x, ra.min.y + fraction * ra.height()),
-            1 => egui::pos2(ra.max.x, ra.min.y + fraction * ra.height()),
-            2 => egui::pos2(ra.min.x + fraction * ra.width(), ra.min.y),
-            3 => egui::pos2(ra.min.x + fraction * ra.width(), ra.max.y),
-            _ => unreachable!("the edge rules return an edge index 0..=3"),
-        }
+        let rank = if self.swapped[a_idx][edge] {
+            occupants.len() - 1 - rank
+        } else {
+            rank
+        };
+        position_on_edge(a, edge, (rank + 1) as f32 / (occupants.len() + 1) as f32)
     }
 
     /// The index of the square with `id` in the sorted `by_id` —
     /// O(log S); `None` when the square is missing.
     fn index_of(&self, id: u32) -> Option<usize> {
         self.by_id.binary_search_by(|s| s.id.cmp(&id)).ok()
+    }
+
+    /// The total crossing count over all unordered line pairs — the
+    /// objective [`swap_crossing_pairs`] minimizes: every point shared
+    /// by a segment pair of the two lines (a proper crossing, an
+    /// endpoint touch or a collinear overlap — the inclusive test is
+    /// deliberate: the pass prefers fewer crossings, so counting
+    /// touches can never be the deciding mistake). A line whose shape
+    /// does not resolve (a missing endpoint rectangle) contributes
+    /// nothing.
+    fn total_crossings(&self, lines: &'a [Line]) -> usize {
+        let mut shapes = Vec::with_capacity(lines.len());
+        for line in lines {
+            if let Some(shape) = self.shape_of(line) {
+                shapes.push(shape);
+            }
+        }
+        let mut total = 0;
+        for i in 0..shapes.len() {
+            for j in i + 1..shapes.len() {
+                total += crossing_count(&shapes[i], &shapes[j]);
+            }
+        }
+        total
+    }
+
+    /// The crossing swap pass — the last step of [`new`]: over the
+    /// edges holding exactly two lines (the swap rule's scope — every
+    /// other edge keeps the key order), choose which line takes which
+    /// slot so the total crossing count ([`total_crossings`]) is as low
+    /// as it gets by single-edge slot swaps: start in the key order and
+    /// in a fixed edge order flip a two-line edge's slots whenever the
+    /// flip strictly lowers the total — repeating full passes until one
+    /// flips nothing (every accepted flip lowers a non-negative
+    /// integer, so the passes terminate; the fixed order and the
+    /// strict test make the outcome deterministic). The objective is
+    /// global — not per edge against the unswapped state — because two
+    /// lines that share both endpoint edges (two lines between the same
+    /// pair of rectangles) interact through both: there the
+    /// crossing-free outcome is a swap on exactly one of the two edges,
+    /// which a per-edge comparison would miss (flipping both recreates
+    /// the crossing). The even spacing along every edge is unchanged
+    /// (only which line gets which slot moves; [`endpoint_on`] reads a
+    /// flipped edge as the mirrored rank, so the sorted occupant lists
+    /// stay as-is).
+    fn swap_crossing_pairs(&mut self, lines: &'a [Line]) {
+        let mut flags: Vec<(usize, usize)> = Vec::new();
+        for (a_idx, edges) in self.edges.iter().enumerate() {
+            for (e_idx, edge) in edges.iter().enumerate() {
+                if edge.len() == 2 {
+                    flags.push((a_idx, e_idx));
+                }
+            }
+        }
+        if flags.is_empty() {
+            return;
+        }
+        let mut current = self.total_crossings(lines);
+        let mut improved = true;
+        while improved {
+            improved = false;
+            for (a_idx, e_idx) in &flags {
+                self.swapped[*a_idx][*e_idx] = !self.swapped[*a_idx][*e_idx];
+                let candidate = self.total_crossings(lines);
+                if candidate < current {
+                    current = candidate;
+                    improved = true;
+                } else {
+                    self.swapped[*a_idx][*e_idx] = !self.swapped[*a_idx][*e_idx];
+                }
+            }
+        }
     }
 }
 
@@ -396,10 +497,92 @@ fn rank_in(occupants: &[(f32, u32)], key: f32, id: u32) -> usize {
         .expect("LineEndpointLayout contract: `line` is one of `lines`")
 }
 
+/// A point `fraction` of the way along a square's edge — `0.0` at the
+/// edge's start (top for a vertical edge, left for a horizontal one),
+/// `1.0` at its end — the slot position of a line on the edge (the
+/// point-of-edge math of [`LineEndpointLayout::endpoint_on`]):
+fn position_on_edge(a: &Rectangle, edge: usize, fraction: f32) -> egui::Pos2 {
+    let ra = a.rect();
+    match edge {
+        0 => egui::pos2(ra.min.x, ra.min.y + fraction * ra.height()),
+        1 => egui::pos2(ra.max.x, ra.min.y + fraction * ra.height()),
+        2 => egui::pos2(ra.min.x + fraction * ra.width(), ra.min.y),
+        3 => egui::pos2(ra.min.x + fraction * ra.width(), ra.max.y),
+        _ => unreachable!("the edge rules return an edge index 0..=3"),
+    }
+}
+
+/// The line's on-screen segments — the endpoints joined through its
+/// bends (one segment for a straight line, two for the single-bend
+/// case, three for the two-bend fallback):
+fn shape_segments(shape: &LineShape) -> Vec<[egui::Pos2; 2]> {
+    let mut pts = vec![shape.from];
+    for bend in shape.bends.iter().flatten() {
+        pts.push(*bend);
+    }
+    pts.push(shape.to);
+    (0..pts.len() - 1).map(|i| [pts[i], pts[i + 1]]).collect()
+}
+
+/// The orientation of the triple `a`, `b`, `c` — the sign of the cross
+/// product of `b − a` and `c − a` (the segment-intersection test's
+/// primitive):
+fn orient(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> i32 {
+    let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if cross > 0.0_f32 {
+        1
+    } else if cross < 0.0_f32 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// `true` when the collinear point `p` lies on the segment `a`–`b`
+/// (inside its bounding box):
+fn on_segment(a: egui::Pos2, b: egui::Pos2, p: egui::Pos2) -> bool {
+    orient(a, b, p) == 0
+        && p.x >= a.x.min(b.x)
+        && p.x <= a.x.max(b.x)
+        && p.y >= a.y.min(b.y)
+        && p.y <= a.y.max(b.y)
+}
+
+/// `true` when the segments `a`–`b` and `c`–`d` share any point — a
+/// proper crossing, an endpoint touch or a collinear overlap (the
+/// inclusive test is deliberate — see
+/// [`LineEndpointLayout::total_crossings`]):
+fn segments_intersect(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, d: egui::Pos2) -> bool {
+    let (o1, o2) = (orient(a, b, c), orient(a, b, d));
+    let (o3, o4) = (orient(c, d, a), orient(c, d, b));
+    if o1 != o2 && o3 != o4 {
+        return true;
+    }
+    on_segment(a, b, c) || on_segment(a, b, d) || on_segment(c, d, a) || on_segment(c, d, b)
+}
+
+/// The number of the two lines' segment pairs (every segment of one
+/// against every segment of the other) that share a point — the
+/// crossing count behind
+/// [`LineEndpointLayout::swap_crossing_pairs`]:
+fn crossing_count(l1: &LineShape, l2: &LineShape) -> usize {
+    let (s1, s2) = (shape_segments(l1), shape_segments(l2));
+    let mut count = 0;
+    for p in &s1 {
+        for q in &s2 {
+            if segments_intersect(p[0], p[1], q[0], q[1]) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 /// A line drawn between two rectangles: it connects at a 90° angle to
 /// each of the rectangles with ids `from` and `to`, on the edges the
 /// rule assigns to each end (spaced evenly along the edge when several
-/// lines share it — see [`LineEndpointLayout`]). The endpoints are
+/// lines share it — the two lines on an edge that would cross each
+/// other swap their slots — see [`LineEndpointLayout`]). The endpoints are
 /// resolved at render time from the current rectangle positions — moving
 /// or deleting an endpoint rectangle moves or removes the line. The line
 /// runs only horizontally or vertically — straight, one 90° bend, or
@@ -544,8 +727,9 @@ pub(crate) enum Tool {
     /// Delete tool's job): a left click on one rectangle starts the line,
     /// a second click on another rectangle connects the two rectangles —
     /// each at a 90° angle, spaced evenly along the edge when several
-    /// lines share it (see `LineEndpointLayout`) — a click on the first
-    /// rectangle or on empty image space cancels.
+    /// lines share it (the two lines on an edge that would cross each
+    /// other swap their slots — see `LineEndpointLayout`) — a click on
+    /// the first rectangle or on empty image space cancels.
     Line,
     /// Recolor rectangles and lines: a left click on a rectangle or on
     /// a placed line in empty image space sets it to the currently

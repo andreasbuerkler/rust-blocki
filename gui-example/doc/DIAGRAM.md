@@ -92,11 +92,15 @@ classDiagram
     class LineEndpointLayout~'a~ {
         -by_id: Vec~&'a Rectangle~
         -edges: Vec~[Vec<(f32, u32)>; 4]~
+        -swapped: Vec~[bool; 4]~
         +new(squares: &'a [Rectangle], lines: &'a [Line]) Self
         +endpoints_of(line: &Line) Option~(egui::Pos2, egui::Pos2)~
         +shape_of(line: &Line) Option~LineShape~
+        +mode_of(line: &Line) Option~(LineMode, bool)~
         +endpoint_on(a_idx: usize, b_idx: usize, is_from: bool, line: &Line) Pos2
         +index_of(id: u32) Option~usize~
+        +total_crossings(lines: &'a [Line]) usize
+        +swap_crossing_pairs(lines: &'a [Line]) void
     }
     class LineShape {
         -from: Pos2
