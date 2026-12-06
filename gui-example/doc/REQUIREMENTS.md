@@ -72,20 +72,21 @@ works, the geometry, the mechanisms, and the test list) are in
   meeting its rectangle at 90° (the `from` rectangle keeps the edge facing
   the `to` rectangle along the dominant center axis — a tie goes to x; the
   `to` rectangle gets the edge facing the `from` rectangle along the other
-  axis — except for a nearly-aligned pair, where both ends keep the
-  facing edges; a lone line on an edge lands in the edge's midpoint); the
-  line is rendered axis-aligned (horizontal/vertical only) — straight
-  when the midpoints already share a row or column, otherwise exactly
-  one 90° bend (the segment at the `from` endpoint runs along the
-  dominant axis), or two 90° bends for a nearly-aligned pair (the
+  axis — except for a pair whose spans overlap on at least one axis, where
+  both ends keep the facing edges; a lone line on an edge lands in the
+  edge's midpoint); the line is rendered axis-aligned (horizontal/vertical
+  only) — straight when the midpoints already share a row or column,
+  otherwise exactly one 90° bend (the segment at the `from` endpoint runs
+  along the dominant axis), or two 90° bends for such a span-overlapping
+  pair (the
   corners on the midpoint between the facing edges — or, when several
   lines share the same pair of endpoint rectangles — hence the same two
   facing edges — on evenly-spaced positions between the two edges, so the lines stay as far apart as the slots allow (no overlap,
   no near-miss, uniform spacing)); when several lines
   share one rectangle's edge they are spaced
   evenly along it — `edge length / (n + 1)` apart, ordered by their
-  other endpoint's position along the edge, two lines on an edge that
-  would cross each other swapping their slots to remove the crossing —
+  other endpoint's position along the edge, lines on an edge that would
+  cross each other taking each other's slots to remove the crossing —
   the new line gets the
   **Color** tool's selected color (the preview shows it); cancel by re-click or empty space; add-only — removing
   a line is the Delete tool's job; deleting a rectangle removes its
@@ -135,7 +136,7 @@ works, the geometry, the mechanisms, and the test list) are in
   background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
 - **Versioning:** the metadata stores the saved-file format version as
-  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.11`). The
+  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.14`). The
   constant is bumped with every change: the patch component on every
   change that does not warrant a major or minor bump (a major or minor
   bump only for changes that affect the saved file, e.g. its schema).

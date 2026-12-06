@@ -215,8 +215,12 @@ fn two_crossing_lines_on_a_shared_edge_swap_their_slots() {
     // slots at 1/3 (y = 95) and 2/3 (y = 105), key order b (center y
     // 60) then c (center y 75). In that order the lines cross: a→b's
     // horizontal segment (y = 95, x 115..300) passes through a→c's
-    // vertical segment (x = 160, y 90..105) — so the slots are
-    // swapped (a→b takes the lower slot, a→c the upper one):
+    // vertical segment (x = 130, y 75..105) — so the slots are
+    // swapped (a→b takes the lower slot, a→c the upper one).
+    // a→c now routes as Bend2 (a's and c's y spans overlap, so the
+    // single-bend corner would land inside c): it leaves a's upper slot
+    // (y = 95), bends through the channel x = 130, and lands on c's left
+    // edge midpoint (145, 75):
     let a = rect_at(1, 100.0, 100.0, 30.0, 30.0); // x 85..115, y 85..115
     let b = rect_at(2, 300.0, 60.0, 40.0, 40.0); // x 280..320, y 40..80
     let c = rect_at(3, 160.0, 75.0, 30.0, 30.0); // x 145..175, y 60..90
@@ -235,25 +239,27 @@ fn two_crossing_lines_on_a_shared_edge_swap_their_slots() {
     };
     let lines = [ab, ac];
     let layout = LineRouter::new(&squares, &lines);
-    // b's and c's bottom-edge midpoints are unchanged (each line is
-    // alone on its edge):
+    // the `from` slots follow the swap (a→b lower, a→c upper); b's bottom
+    // edge midpoint is unchanged, while a→c lands on c's left-edge
+    // midpoint (Bend2):
     assert_eq!(
         layout.endpoints_of(&ab),
         Some((egui::pos2(115.0, 105.0), egui::pos2(300.0, 80.0)))
     );
     assert_eq!(
         layout.endpoints_of(&ac),
-        Some((egui::pos2(115.0, 95.0), egui::pos2(160.0, 90.0)))
+        Some((egui::pos2(115.0, 95.0), egui::pos2(145.0, 75.0)))
     );
-    // the bends follow the swapped endpoints (each line still bends at
-    // the single-bend corner (to.x, from.y)):
+    // the bends follow the swapped endpoints — a→b still bends at the
+    // single-bend corner (to.x, from.y); a→c uses the two-bend channel at
+    // the midpoint between the facing edges (x = 130):
     assert_eq!(
         layout.shape_of(&ab).expect("both rectangles exist").bends,
         [Some(egui::pos2(300.0, 105.0)), None]
     );
     assert_eq!(
         layout.shape_of(&ac).expect("both rectangles exist").bends,
-        [Some(egui::pos2(160.0, 95.0)), None]
+        [Some(egui::pos2(130.0, 95.0)), Some(egui::pos2(130.0, 75.0))]
     );
 }
 
@@ -540,4 +546,242 @@ fn the_single_bend_mode_keeps_the_other_axis_to_edge() {
     assert_eq!(shape.from, egui::pos2(90.0, 80.0));
     assert_eq!(shape.to, egui::pos2(120.0, 110.0));
     assert_eq!(shape.bends, [Some(egui::pos2(120.0, 80.0)), None]);
+}
+
+/// The permutation enumerator behind the exhaustive bend search yields
+/// every permutation of `0..n` exactly once, in lexicographic order:
+#[test]
+fn next_permutation_enumerates_every_permutation_in_lexicographic_order() {
+    for n in [0usize, 1, 2, 3, 4] {
+        let mut perm: Vec<usize> = (0..n).collect();
+        let mut yielded: Vec<Vec<usize>> = vec![perm.clone()];
+        while next_permutation(&mut perm) {
+            yielded.push(perm.clone());
+        }
+        let mut expected: Vec<Vec<usize>> = Vec::new();
+        lex_permutations(Vec::new(), (0..n).collect(), &mut expected);
+        assert_eq!(yielded, expected, "n = {n}");
+    }
+}
+
+/// The expected lexicographic permutation list the enumerator is
+/// checked against — built recursively (smallest first at every
+/// position):
+fn lex_permutations(prefix: Vec<usize>, rest: Vec<usize>, acc: &mut Vec<Vec<usize>>) {
+    if rest.is_empty() {
+        acc.push(prefix);
+        return;
+    }
+    for i in 0..rest.len() {
+        let mut new_rest = rest.clone();
+        let x = new_rest.remove(i);
+        let mut new_prefix = prefix.clone();
+        new_prefix.push(x);
+        lex_permutations(new_prefix, new_rest, acc);
+    }
+}
+
+/// Three lines on one shared edge — the crossing pass generalises from
+/// the two-line case to any number of lines: the identity (key) order is
+/// not always crossing-free for three or more lines, and the pass
+/// permutes the edge's slots until the total crossing count is as low as
+/// the transpositions reach:
+#[test]
+fn three_lines_on_a_shared_edge_come_out_crossing_free() {
+    // a's right edge (x = 115, y 85..115, length 30) holds all three
+    // lines — the key order b (center y 60), c (center y 75), e (center
+    // y 140) puts them at the edge's 1/4, 1/2 and 3/4 (y = 92.5, 100,
+    // 107.5). In that order line 1 (a→b) crosses line 2 (a→c): line 1's
+    // horizontal segment (y = 92.5, x 115..300) passes through line 2's
+    // vertical segment (x = 130, y 75..100) — the pass swaps line 1 and
+    // line 2's slots (line 1 takes the lower slot, line 2 the upper
+    // one), removing the crossing.
+    // a→c now routes as Bend2 (a's and c's y spans overlap, so the
+    // single-bend corner would land inside c): it lands on c's left-edge
+    // midpoint (145, 75) via the channel x = 130:
+    let a = rect_at(1, 100.0, 100.0, 30.0, 30.0); // x 85..115, y 85..115
+    let b = rect_at(2, 300.0, 60.0, 40.0, 40.0); // x 280..320, y 40..80
+    let c = rect_at(3, 160.0, 75.0, 30.0, 30.0); // x 145..175, y 60..90
+    let e = rect_at(4, 150.0, 140.0, 30.0, 30.0); // x 135..165, y 125..155
+    let squares = [a, b, c, e];
+    let lines: Vec<Line> = [(1, b.id), (2, c.id), (3, e.id)]
+        .into_iter()
+        .map(|(id, to)| Line { id, from: a.id, to, color: egui::Color32::from_rgb(214, 214, 214) })
+        .collect();
+    let layout = LineRouter::new(&squares, &lines);
+    // line 1 and line 2 exchanged their slots on a's right edge (line 3
+    // keeps the bottom-most slot); each line's other endpoint is alone on
+    // its edge and lands in the middle (a→c on c's left edge, Bend2):
+    assert_eq!(
+        layout.endpoints_of(&lines[0]),
+        Some((egui::pos2(115.0, 100.0), egui::pos2(300.0, 80.0)))
+    );
+    assert_eq!(
+        layout.endpoints_of(&lines[1]),
+        Some((egui::pos2(115.0, 92.5), egui::pos2(145.0, 75.0)))
+    );
+    assert_eq!(
+        layout.endpoints_of(&lines[2]),
+        Some((egui::pos2(115.0, 107.5), egui::pos2(150.0, 125.0)))
+    );
+    // … and the three lines come out crossing-free:
+    assert_eq!(layout.total_crossings(&lines), 0);
+}
+
+/// Three lines between the **same pair** of rectangles — the user's
+/// `squares.svg` repro (three lines, 1→2, nearly-aligned pair → all
+/// three are [`LineMode::Bend2`]). The slot y-order of the two facing
+/// edges interleaves (each line's to-endpoint sits ~0.16 px above the
+/// next line's from-endpoint), so any bend assignment that keeps the
+/// line-id order leaves a pair of lines ~0.17 px apart (a visible
+/// overlap) — and the greedy transposition descent **cannot fix it**: the
+/// separation-maximizing assignment is a 3-cycle away from the key order,
+/// unreachable by any single strictly-improving swap. The exhaustive
+/// search finds it — the bends in reverse line-id order, every pair of
+/// lines ≥ 4 px apart:
+#[test]
+fn three_lines_between_the_same_pair_come_out_crossing_free() {
+    // The user's squares.svg geometry: rect 1 (right, lower), rect 2
+    // (left, higher) — a nearly-aligned pair (Bend2 in both directions):
+    let a = rect_at(1, 132.355, 68.145, 16.01, 16.01); // x 124.35..140.36
+    let b = rect_at(2, 56.785, 64.295, 16.09, 16.09); // x 48.74..64.83
+    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
+    let lines: Vec<Line> = (1..=3)
+        .map(|id| Line { id, from: a.id, to: b.id, color: egui::Color32::from_rgb(214, 214, 214) })
+        .collect();
+    let squares = [a, b];
+    let layout = LineRouter::new(&squares, &lines);
+    // The bends sit in reverse line-id order — line 1 on the right-most
+    // coordinate, line 3 on the left-most — the evenly-spaced positions
+    // between the facing edges (x = 64.83 and x = 124.35) at 1/4, 1/2
+    // and 3/4 of the way:
+    let lo = 64.83_f32;
+    let hi = 124.35_f32;
+    let expected = [hi - (hi - lo) / 4.0, lo + (hi - lo) / 2.0, lo + (hi - lo) / 4.0];
+    let got: Vec<f32> = lines
+        .iter()
+        .map(|l| layout.shape_of(l).expect("both rectangles exist").bends[0].expect("bent").x)
+        .collect();
+    for (g, e) in got.iter().zip(expected.iter()) {
+        assert!(
+            (g - e).abs() < 1e-3,
+            "bend {g} !~ {e} — the exhaustive search did not pick the reverse order"
+        );
+    }
+    // … and the three lines come out crossing-free, every pair at least
+    // 1 px apart (the ~0.17 px near-miss the descent leaves is gone):
+    assert_eq!(layout.total_crossings(&lines), 0);
+    let shapes: Vec<LineShape> = lines
+        .iter()
+        .map(|l| layout.shape_of(l).expect("both rectangles exist"))
+        .collect();
+    for i in 0..shapes.len() {
+        for j in (i + 1)..shapes.len() {
+            let sep = line_distance(&shapes[i], &shapes[j]);
+            assert!(
+                sep > 1.0_f32,
+                "lines {i}/{j} nearly touch (separation {sep}) — the bends overlapped"
+            );
+        }
+    }
+}
+
+/// The user's `squares.svg` repro for the "a 90° bend lands inside a
+/// rectangle" bug (saved with v0.2.12): two nearly-aligned rectangles
+/// whose x spans overlap (x 66.95..74.18) while their y spans are
+/// disjoint. The old center-based Bend2 trigger missed this pair, so the
+/// line was routed as a single bend whose corner (e.g. (70.96, 21.57))
+/// landed *inside* the target rectangle. Under the span-overlap trigger
+/// the pair is Bend2, and no resolved line may enter either rectangle's
+/// interior:
+#[test]
+fn the_span_overlap_repro_routes_bend2_without_entering_a_rectangle() {
+    // rect 1 (upper) and rect 2 (lower) — x spans overlap, y spans
+    // disjoint (exactly the squares.svg repro geometry):
+    let a = rect_at(1, 66.16, 17.56, 16.04, 16.04); // x 58.14..74.18, y 9.54..25.58
+    let b = rect_at(2, 74.96, 70.00, 16.02, 16.02); // x 66.95..82.97, y 61.98..78.00
+    // The span overlap is the Bend2 trigger — symmetric, so it holds in
+    // both line directions:
+    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
+    assert_eq!(line_mode(&b, &a), LineMode::Bend2);
+
+    // The five saved lines (three 2→1, two 1→2):
+    let lines: Vec<Line> = [(1u32, b.id, a.id), (2, b.id, a.id), (3, a.id, b.id),
+                           (4, b.id, a.id), (5, a.id, b.id)]
+        .into_iter()
+        .map(|(id, from, to)| Line { id, from, to, color: egui::Color32::from_rgb(214, 214, 214) })
+        .collect();
+    let rects = [a.rect(), b.rect()];
+    let squares = [a, b];
+    let layout = LineRouter::new(&squares, &lines);
+
+    // An axis-aligned segment enters a rectangle's interior when its
+    // constant coordinate is strictly inside that axis's span and its
+    // extent strictly overlaps the other axis's span (a point merely on
+    // an edge does not count):
+    let segment_enters = |p: egui::Pos2, q: egui::Pos2, r: egui::Rect| {
+        if (p.x - q.x).abs() < 1e-9 {
+            let x = p.x;
+            let (ylo, yhi) = (p.y.min(q.y), p.y.max(q.y));
+            x > r.min.x && x < r.max.x && ylo < r.max.y && r.min.y < yhi
+        } else {
+            let y = p.y;
+            let (xlo, xhi) = (p.x.min(q.x), p.x.max(q.x));
+            y > r.min.y && y < r.max.y && xlo < r.max.x && r.min.x < xhi
+        }
+    };
+    for line in &lines {
+        let shape = layout.shape_of(line).expect("both rectangles exist");
+        let mut pts = vec![shape.from];
+        pts.extend(shape.bends.iter().flatten().copied());
+        pts.push(shape.to);
+        for seg in pts.windows(2) {
+            for r in &rects {
+                assert!(
+                    !segment_enters(seg[0], seg[1], *r),
+                    "line {} segment ({:.2}, {:.2})..({:.2}, {:.2}) entered a rectangle's interior",
+                    line.id, seg[0].x, seg[0].y, seg[1].x, seg[1].y
+                );
+            }
+        }
+    }
+}
+
+/// The user's `squares.svg` repro for the "the two placement passes
+/// optimize under inconsistent geometry" bug (saved with v0.2.13):
+/// three rectangles with four lines between pair (1, 2) — the Bend2
+/// channel, two in each direction — and four lines between pair (2, 3)
+/// — the Bend1 channel, two in each direction. Rect 2's top edge is
+/// shared by six of the eight lines (all four of the 1↔2 channel plus
+/// the two 2→3 lines), so the slot permutation on that edge and the
+/// Bend2 channel's bend staggering are coupled: the old code ran the
+/// crossing pass first (while every bend still sat at the midpoint), so
+/// it minimized a different objective than the staggered render actually
+/// uses, and the layout came out with five crossings. The joint fixpoint
+/// pass ([`LineRouter::finalize`]) must now route it crossing-free:
+#[test]
+fn the_shared_edge_repro_comes_out_crossing_free() {
+    let a = rect_at(1, 67.755, 59.845, 16.03, 16.03);
+    let b = rect_at(2, 52.265, 91.805, 16.07, 16.07);
+    let c = rect_at(3, 112.11, 31.12, 16.06, 16.06);
+    let squares = [a, b, c];
+    let lines: Vec<Line> = [
+        (1u32, 2u32, 1u32),
+        (2, 1, 2),
+        (3, 2, 1),
+        (4, 1, 2),
+        (5, 2, 3),
+        (6, 3, 2),
+        (7, 2, 3),
+        (8, 3, 2),
+    ]
+    .into_iter()
+    .map(|(id, from, to)| Line { id, from, to, color: egui::Color32::from_rgb(214, 214, 214) })
+    .collect();
+    let layout = LineRouter::new(&squares, &lines);
+    assert_eq!(
+        layout.total_crossings(&lines),
+        0,
+        "the shared-edge repro must route crossing-free"
+    );
 }

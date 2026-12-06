@@ -110,12 +110,13 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     preview line from the pending rectangle's 90° edge to that
     rectangle's 90° edge (dominant axis at the pending/`from` end and
     the other axis at the hovered/`to` end — unless it is a
-    nearly-aligned pair, where both ends keep the facing edges —; a
+    span-overlapping pair (the two spans overlap on at least one axis),
+    where both ends keep the facing edges —; a
     lone line on an edge lands in
     its midpoint; with several lines sharing one edge, they are spaced
     evenly along it: `edge length / (n + 1)` apart, ordered by the
-    other endpoint's position along the edge — two lines on an edge
-    that would cross each other swap their slots, which removes the
+    other endpoint's position along the edge — lines on an edge that
+    would cross each other take each other's slots, which removes the
     crossing); a click on it commits
     the line (its endpoints are the
     two rectangles themselves — moving either one later moves the line,
@@ -130,7 +131,7 @@ commit. Placed lines are drawn as `<path>` elements below the squares
 in their own color, axis-aligned — straight when the two endpoints
 already share a row or column, otherwise one 90° bend (the
 segment at the `from` endpoint runs along the dominant axis), or two
-90° bends for a nearly-aligned pair (both ends on the facing edges,
+90° bends for such a span-overlapping pair (both ends on the facing edges,
 the corners on the midpoint between them — or, when several lines
 share the same pair of endpoint rectangles — hence the same two facing
 edges — on evenly-spaced positions between the two edges, so the lines stay as far apart as the slots allow (no overlap, no
@@ -224,7 +225,7 @@ render-time rules and are not stored). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.2.11`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.2.14`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -464,13 +465,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.2.11"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.2.14"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.2.11"`); otherwise the file name
+  fresh session reads `"not saved — 0.2.14"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -501,15 +502,18 @@ a button.
   between the grid and the squares — below them — from the midpoint of
   each endpoint rectangle's 90° edge to the other's (dominant axis at
   the `from` end and the other axis at the `to` end — unless it is a
-  nearly-aligned pair, where both ends keep the facing edges; a lone
+  span-overlapping pair (the two spans overlap on at least one axis),
+  where both ends keep the facing edges; a lone
   line on an edge lands in its midpoint; several lines sharing one edge
   are spaced evenly along it — `edge length / (n + 1)` apart, ordered
-  by the other endpoint's position along the edge, two lines on an
-  edge that would cross each other swapping their slots to remove the
-  crossing), axis-aligned —
+  by the other endpoint's position along the edge, lines on an edge
+  that would cross each other taking each other's slots to remove the
+  crossing — the crossing-minimizing pass permutes every multi-line
+  edge's slots, so three or more lines on one edge come out crossing-free
+  too), axis-aligned —
   straight when the midpoints already share a row or column, otherwise
   one 90° bend (the segment at the `from` endpoint runs along the
-  dominant axis), or two 90° bends for a nearly-aligned pair (both
+  dominant axis), or two 90° bends for such a span-overlapping pair (both
   ends on the facing edges, the corners on the midpoint between them
   — or, when several lines share the same pair of endpoint rectangles
   — hence the same two facing edges — on evenly-spaced positions

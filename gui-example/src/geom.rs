@@ -70,18 +70,23 @@ pub(crate) fn segments_intersect(
     on_segment(a, b, c) || on_segment(a, b, d) || on_segment(c, d, a) || on_segment(c, d, b)
 }
 
-/// The shortest distance between the two segments `a`–`b` and `c`–`d` —
-/// the minimum of the four endpoint-to-segment distances (each
-/// endpoint of one segment to the other segment, via
-/// [`point_segment_distance`]). It is `0` exactly when the two
-/// segments share a point (a crossing, an endpoint touch or a
-/// collinear overlap):
+/// The shortest distance between the two segments `a`–`b` and `c`–`d`
+/// — `0` when the two segments share a point (a crossing, an endpoint
+/// touch or a collinear overlap — the same inclusive test as
+/// [`segments_intersect`]), otherwise the minimum of the four
+/// endpoint-to-segment distances (each endpoint of one segment to the
+/// other segment, via [`point_segment_distance`] — when the segments do
+/// not share a point the closest pair always includes an endpoint of one
+/// of them, so the four-endpoint minimum is the true distance).
 pub(crate) fn segment_distance(
     a: egui::Pos2,
     b: egui::Pos2,
     c: egui::Pos2,
     d: egui::Pos2,
 ) -> f32 {
+    if segments_intersect(a, b, c, d) {
+        return 0.0;
+    }
     point_segment_distance(a, c, d)
         .min(point_segment_distance(b, c, d))
         .min(point_segment_distance(c, a, b))

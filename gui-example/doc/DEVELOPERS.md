@@ -45,7 +45,7 @@ split into small modules:
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
 | [src/icons.rs](../src/icons.rs) | the ten button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments (the Add and Color draws take the selected color while their tool is active, the button foreground otherwise) |
 | [src/model.rs](../src/model.rs) | shapes (`Rectangle`, `Line`), tools (`Tool`, `DragState`), hit-testing (`hit_edges`, `frontmost_hit`), resize math (`anchor_and_dir`, `resize_square`), domain consts |
-| [src/routing.rs](../src/routing.rs) | the line routing: the `LineRouter` class (the one class consumers use — built once per pass, queried per line), the `LineMode` connection modes, the resolved `LineShape`, and the stateless routing helpers (edge assignment, even edge spacing, the crossing swap, the bend staggering) |
+| [src/routing.rs](../src/routing.rs) | the line routing: the `LineRouter` class (the one class consumers use — built once per pass, queried per line), the `LineMode` connection modes, the resolved `LineShape`, and the stateless routing helpers (edge assignment, even edge spacing, the crossing swap — a per-edge slot permutation the descent minimises the total crossing count over, generalised from two lines to any number —, the bend staggering: an exhaustive `k!`-permutation search for channels up to `EXHAUSTIVE_CHANNEL_LIMIT` lines, a greedy transposition descent above it, and the `next_permutation` enumerator; `finalize` is the joint fixpoint that alternates the crossing swap and the bend staggering until neither changes) |
 | [src/geom.rs](../src/geom.rs) | the generic 2-D geometry primitives (segment intersection, segment distance, point-segment distance) the routing and the tool hit-tests build on — no domain types |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
 | [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) |
@@ -109,7 +109,7 @@ ghost — 50%-opacity, on top
 of the squares, never saved — and the Line tool (the placed line rendered
 in its own color from each rectangle's 90° edge below the squares,
 axis-aligned — straight, or with one or two 90° bends (a
-nearly-aligned pair — the single bend's corner would land on a
+span-overlapping pair — the single bend's corner would land on a
 rectangle — uses the facing edges, the corners on the midpoint between
 them — or, when several two-bend lines share the same pair of endpoint
 rectangles — hence the same two facing edges — on evenly-spaced
@@ -117,15 +117,17 @@ positions between the two edges — assigned to the lines so the channel's
 lines stay as far apart as the slots allow (no overlap, no near-miss,
 uniform spacing) — `LineMode`) —, lines sharing one edge spaced
 evenly along it
-(two lines on an edge that would cross each other swap their slots to
-remove the crossing), a
+(lines on an edge that would cross each other take each other's slots
+to remove the crossing — the pass permutes every multi-line edge's
+slots, so three or more lines on one edge come out crossing-free too),
+a
 line with a missing endpoint skipped, the
 pending-endpoint highlight + dashed preview in the selected color));
 saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints and color, plus the
 format `version`) and its parsing (round-trip load — including each
-line's color —, the stored `version` pinned to `0.2.11`, the version
+line's color —, the stored `version` pinned to `0.2.14`, the version
 gate (a file from a different major.minor — `0.0.9`/`0.1.0`/`1.0.0` —
 is rejected while a different patch of the same major.minor loads, and a
 malformed version —
@@ -164,12 +166,25 @@ the two-row layout at 508 px and stays ordered and inside the window at any widt
 the two-bend bend staggering — `assign_bends` groups one pair of endpoint
 rectangles' two-bend lines into a channel and assigns their bends to
 evenly-spaced positions between the two facing edges so they do not
-overlap or nearly touch, by a greedy pairwise-swap descent over
+overlap or nearly touch: a channel of at most `EXHAUSTIVE_CHANNEL_LIMIT`
+(6) lines gets the assignment by exhaustive search over all `k!`
+permutations (`assign_bends_exhaustive`, enumerated by `next_permutation`
+— exact for every geometry: the greedy descent stalls on a plateau of
+equal scores, e.g. the squares.svg repro where the separation-maximizing
+assignment is a 3-cycle away from the key order), a larger channel by a
+greedy pairwise-swap descent (`assign_bends_descent`) over
 `set_channel_bends` (each candidate scored by `channel_separation`) that
-maximizes the channel's minimum pairwise separation — after the descent
-it re-applies the best permutation, since each
+maximizes the channel's minimum pairwise separation — each method
+re-applies the best permutation at the end, since each
 `set_channel_bends` call leaves the stored bends holding the last
-candidate scored rather than the best);
+candidate scored rather than the best; `geom::segment_distance` returns
+0 for segments that share a point (a proper crossing included), so the
+separation objective sees crossings; `finalize` alternates the two
+passes (bend stagger, then crossing swap) until neither changes,
+tracking and restoring the best (crossings, separation) state so both
+optimize under the same staggered geometry — the
+three-lines-on-a-shared-edge, three-lines-between-the-same-pair and
+shared-edge-repro tests pin the routing);
 and the Delete tool's line-removal hit test
 (`hit_line` hits a placed line's on-screen shape — the straight
 segment, or the segments around its 90° bend(s) — within `LINE_HIT_PX`
@@ -187,7 +202,7 @@ each only while the other owner is also inactive;
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
 starts `None`, so a fresh session shows `"not saved"` (the label always
-appends the format version — `"not saved — 0.2.11"`); `truncate_to_width`,
+appends the format version — `"not saved — 0.2.14"`); `truncate_to_width`,
 `file_name_label` and the `Tooltips` draw are egui-font-dependent and
 untested by the repo's no-`Context` convention).
 

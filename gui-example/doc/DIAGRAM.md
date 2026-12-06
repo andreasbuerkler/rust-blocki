@@ -85,9 +85,12 @@ classDiagram
     class LineRouter~'a~ {
         -by_id: Vec~&'a Rectangle~
         -edges: Vec~[Vec<(f32, u32)>; 4]~
-        -swapped: Vec~[bool; 4]~
+        -slot_order: Vec~[Vec<usize>; 4]~
         -bend: Vec~(u32, f32)~
         +new(squares: &'a [Rectangle], lines: &'a [Line]) Self
+        +finalize(lines: &'a [Line]) void
+        +global_separation(lines: &'a [Line]) f32
+        +channels_of(lines: &'a [Line]) Vec~(u32, u32, Vec<u32>)~
         +endpoints_of(line: &Line) Option~(egui::Pos2, egui::Pos2)~
         +shape_of(line: &Line) Option~LineShape~
         +bend_coord_of(line_id: u32) Option~f32~
@@ -98,6 +101,8 @@ classDiagram
         +channel_separation(lines: &'a [Line], line_ids: &[u32]) f32
         +swap_crossing_pairs(lines: &'a [Line]) void
         +assign_bends(lines: &'a [Line]) void
+        +assign_bends_exhaustive(lines: &'a [Line], line_ids: &[u32], coords: &[f32]) void
+        +assign_bends_descent(lines: &'a [Line], line_ids: &[u32], coords: &[f32]) void
         +set_channel_bends(lines: &'a [Line], ids: &[u32], coords: &[f32]) f32
     }
     class LineShape {

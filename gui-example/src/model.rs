@@ -68,7 +68,7 @@ impl Rectangle {
 /// resolved at render time from the current rectangle positions — moving
 /// or deleting an endpoint rectangle moves or removes the line. The line
 /// runs only horizontally or vertically — straight, one 90° bend, or
-/// the two-bend fallback for nearly-aligned pairs ([`crate::routing::LineShape`]) —
+/// the two-bend fallback for span-overlapping pairs ([`crate::routing::LineShape`]) —
 /// and is drawn inside the SVG (below the rectangles)
 /// in its own color
 /// ([`color`]), is never an egui widget, and is saved with the document

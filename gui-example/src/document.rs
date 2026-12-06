@@ -93,7 +93,7 @@ pub(crate) struct Document {
     /// Lines between the squares (each a [`Line`] whose endpoints are
     /// the **ids** of the two rectangles it connects — resolved at
     /// render time to points on each rectangle's 90° edge (straight,
-    /// one-bend, or the two-bend nearly-aligned fallback — see
+    /// one-bend, or the two-bend span-overlap fallback — see
     /// [`crate::routing::LineMode`]; spaced evenly along the edge when
     /// several lines share it — two lines on an edge that would cross
     /// each other swap their slots instead, which removes the
@@ -160,7 +160,7 @@ impl Document {
     /// a new line colored `color` (the **Line** tool passes the **Color**
     /// tool's currently selected color — the same one new squares get):
     /// its endpoints lie on the two rectangles' 90° edges (straight,
-    /// one-bend, or the two-bend nearly-aligned fallback — see
+    /// one-bend, or the two-bend span-overlap fallback — see
     /// `crate::routing::LineMode`; spaced evenly along the edge when
     /// several lines share it — two lines on an edge that would cross
     /// each other swap their slots instead, which removes the
