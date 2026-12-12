@@ -45,10 +45,10 @@ split into small modules:
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
 | [src/icons.rs](../src/icons.rs) | the ten button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments (the Add and Color draws take the selected color while their tool is active, the button foreground otherwise) |
 | [src/model.rs](../src/model.rs) | shapes (`Rectangle`, `Line`), tools (`Tool`, `DragState`), hit-testing (`hit_edges`, `frontmost_hit`), resize math (`anchor_and_dir`, `resize_square`), domain consts |
-| [src/routing.rs](../src/routing.rs) | the line routing: the `LineRouter` class (the one class consumers use — built once per pass, queried per line), the `LineMode` connection modes, the resolved `LineShape`, and the stateless routing helpers (edge assignment, even edge spacing, the crossing swap — a per-edge slot permutation the descent minimises the total crossing count over, generalised from two lines to any number —, the bend staggering: an exhaustive `k!`-permutation search for channels up to `EXHAUSTIVE_CHANNEL_LIMIT` lines, a greedy transposition descent above it, and the `next_permutation` enumerator; `finalize` is the joint fixpoint that alternates the crossing swap and the bend staggering until neither changes) |
-| [src/geom.rs](../src/geom.rs) | the generic 2-D geometry primitives (segment intersection, segment distance, point-segment distance) the routing and the tool hit-tests build on — no domain types |
+| [src/routing.rs](../src/routing.rs) | the line routing: the `LineRouter` class (the one class consumers use — built once per pass, queried per line), the routing grid derived from the connection points (the `Grid`: the coordinate lists seeded from the connection points + the occupancy — grid-line stretches as exclusive resources — + the per-rect-pair ordering state that keeps each pair's turn lines ordered the way its connection-point arrangement demands + the exclusive turn coordinates — no two lines turn on the same grid line + the grid-crossing ownership — at most one line touches any grid crossing: the touched-crossings set every line's resolved path records, and the candidate check that keeps a line's turn travel off crossings an earlier line already touched + the minimum stub — `MIN_STUB = 5.0`: the stub band `[lo + 5, hi − 5]` (the facing edges' coordinates along the turn axis) hard-filters the turn candidates and the insert path, so each end's first 90° bend sits ≥ 5 from its edge; a facing gap narrower than 2 × MIN_STUB makes grid routing impossible — as does an insert path that cannot place a new grid line — and the line falls back to the straight dashed segment — `LineShape::dashed`), the resolved `LineShape` (its `dashed` flag marks the fallback), and the per-line routing (the facing-edge connection points, the even edge spacing, the turn-line refinement) |
+| [src/geom.rs](../src/geom.rs) | the generic 2-D geometry primitive (point-segment distance) the tool hit-tests build on — no domain types |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
-| [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) |
+| [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) + `DASH_PATTERN` (the single source of truth for every dashed `stroke-dasharray` — the router's dashed fallback line, the Add ghost, the Line-tool preview) |
 
 **Dependencies:** `eframe` 0.29, `egui_extras` 0.29 (with the `svg`
 feature), `rfd` 0.15 (native file dialogs), `serde` + `serde_json`
@@ -107,27 +107,19 @@ corners — on top of the hovered square, or one bar per selected edge on
 an edge hover), the Add-preview
 ghost — 50%-opacity, on top
 of the squares, never saved — and the Line tool (the placed line rendered
-in its own color from each rectangle's 90° edge below the squares,
-axis-aligned — straight, or with one or two 90° bends (a
-span-overlapping pair — the single bend's corner would land on a
-rectangle — uses the facing edges, the corners on the midpoint between
-them — or, when several two-bend lines share the same pair of endpoint
-rectangles — hence the same two facing edges — on evenly-spaced
-positions between the two edges — assigned to the lines so the channel's
-lines stay as far apart as the slots allow (no overlap, no near-miss,
-uniform spacing) — `LineMode`) —, lines sharing one edge spaced
-evenly along it
-(lines on an edge that would cross each other take each other's slots
-to remove the crossing — the pass permutes every multi-line edge's
-slots, so three or more lines on one edge come out crossing-free too),
-a
+in its own color below the squares, following the routing grid derived
+from the connection points — the connection points on each end's facing
+edge, every travel segment on a grid line, no two lines sharing a
+location or crossing (`LineRouter`); lines sharing one edge spaced evenly along it —
+`i / (n + 1)` slots ordered by the other endpoint's position along the
+edge), a
 line with a missing endpoint skipped, the
 pending-endpoint highlight + dashed preview in the selected color));
 saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints and color, plus the
 format `version`) and its parsing (round-trip load — including each
-line's color —, the stored `version` pinned to `0.2.14`, the version
+line's color —, the stored `version` pinned to `0.2.23`, the version
 gate (a file from a different major.minor — `0.0.9`/`0.1.0`/`1.0.0` —
 is rejected while a different patch of the same major.minor loads, and a
 malformed version —
@@ -135,7 +127,8 @@ non-numeric components, an extra component, a missing field, a numeric
 value — is rejected), orphan/self lines dropped on load (several lines
 between the same pair kept), a line with a missing endpoint id rejecting
 the file, an unparseable `fill` or line `color` rejecting the file,
-rejection of files without or with invalid metadata, malformed rectangle entries skipped
+rejection of files without or with invalid metadata, malformed rectangle
+entries (non-positive or non-finite size/center) skipped
 with ids kept contiguous 1..n, out-of-range saved-view clamping,
 hex-color parsing); the document's Add roll (the pre-rolled placement side
 — the placed square is exactly the size the preview showed, a fresh side is
@@ -161,30 +154,28 @@ zoom bounds, `view_width_limits` keeps both dimensions inside 20–640,
 and fits a foreign aspect without changing the zoom, `reset_view` shows the
 whole canvas centered); the window-resize geometry (`button_rows` reproduces
 the two-row layout at 508 px and stays ordered and inside the window at any width,
-`resize_dir_at` maps edges/corners/interior); the Line tool's model math
-(`point_segment_distance` including the degenerate zero-length segment,
-the two-bend bend staggering — `assign_bends` groups one pair of endpoint
-rectangles' two-bend lines into a channel and assigns their bends to
-evenly-spaced positions between the two facing edges so they do not
-overlap or nearly touch: a channel of at most `EXHAUSTIVE_CHANNEL_LIMIT`
-(6) lines gets the assignment by exhaustive search over all `k!`
-permutations (`assign_bends_exhaustive`, enumerated by `next_permutation`
-— exact for every geometry: the greedy descent stalls on a plateau of
-equal scores, e.g. the squares.svg repro where the separation-maximizing
-assignment is a 3-cycle away from the key order), a larger channel by a
-greedy pairwise-swap descent (`assign_bends_descent`) over
-`set_channel_bends` (each candidate scored by `channel_separation`) that
-maximizes the channel's minimum pairwise separation — each method
-re-applies the best permutation at the end, since each
-`set_channel_bends` call leaves the stored bends holding the last
-candidate scored rather than the best; `geom::segment_distance` returns
-0 for segments that share a point (a proper crossing included), so the
-separation objective sees crossings; `finalize` alternates the two
-passes (bend stagger, then crossing swap) until neither changes,
-tracking and restoring the best (crossings, separation) state so both
-optimize under the same staggered geometry — the
-three-lines-on-a-shared-edge, three-lines-between-the-same-pair and
-shared-edge-repro tests pin the routing);
+`resize_dir_at` maps edges/corners/interior); the line routing
+(`test/routing_tests.rs` pins the grid router's contract: the
+facing-edge connection points, the even edge spacing — `i / (n + 1)`
+slots ordered by the other endpoint's position along the edge — the
+preview candidate counting itself, a line with a missing endpoint
+skipped, the travel following the routing grid (every bend shares a
+coordinate with a connection point, every segment axis-aligned), the
+exclusive-occupancy model, the minimum-stub rule (each end's first bend
+≥ `MIN_STUB` = 5 from its edge) and the dashed fallback (grid routing
+impossible: a pair whose facing gap is narrower than 2 × MIN_STUB —
+degenerate gaps included — or an insert path that cannot place a new
+grid line, all routes as one straight dashed segment), and the
+per-pair ordering rule (`sign(T_i −
+T_j) = orient · s_ij` for two lines `i < j` of one rect pair — the aadd
+arrangement orders the turns ascending, antiparallel ddaa descending,
+interleaved connection points leave the order free, a mixed group stays
+ordered, and a random-document sweep finds no same-pair crossings): the
+squares.svg repro (three rectangles, five lines, shared edges), the
+two-rectangle squares.svg repro (two lines between two rectangles) and
+the user's current squares.svg repro (three rectangles, four lines — two
+parallel + an antiparallel pair through one corridor) pin that no two
+lines share a location, cross, or meet on a grid crossing);
 and the Delete tool's line-removal hit test
 (`hit_line` hits a placed line's on-screen shape — the straight
 segment, or the segments around its 90° bend(s) — within `LINE_HIT_PX`
@@ -202,7 +193,7 @@ each only while the other owner is also inactive;
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
 starts `None`, so a fresh session shows `"not saved"` (the label always
-appends the format version — `"not saved — 0.2.14"`); `truncate_to_width`,
+appends the format version — `"not saved — 0.2.23"`); `truncate_to_width`,
 `file_name_label` and the `Tooltips` draw are egui-font-dependent and
 untested by the repo's no-`Context` convention).
 

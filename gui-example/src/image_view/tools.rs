@@ -459,11 +459,16 @@ impl ImageView {
                 self.doc.remove_lines_for_rect(id);
                 self.interaction.hint = None;
                 self.render.content_dirty = true;
-            } else if let Some(line_id) = self.hit_line(pos, img_rect) {
+            } else if let Some(line_id) = line_hint {
                 // Empty image space: a placed line within `LINE_HIT_PX`
                 // of the cursor is removed — the line's only removal
                 // path (the Line tool never deletes) — and its hover
-                // hint (the line is gone).
+                // hint (the line is gone). The press target is the
+                // hover result computed above (the same hit test under
+                // the same gates — reusing it keeps the removed line
+                // the one the hint highlighted, and saves the second
+                // `LineRouter` build the press frame would otherwise
+                // pay).
                 self.doc.remove_line(line_id);
                 self.interaction.line_hint = None;
                 self.render.content_dirty = true;
@@ -710,54 +715,48 @@ impl ImageView {
                 // state change (the saved file persists the fill).
                 self.doc.set_square_color(id, color_tool.color);
                 self.render.content_dirty = true;
-            } else if let Some(line_id) = self.hit_line(pos, img_rect) {
+            } else if let Some(line_id) = line_hint {
                 // Empty image space: a placed line within `LINE_HIT_PX`
                 // of the cursor is recolored — the same state change
                 // (the saved file persists the line's color). A press
-                // in space that hits neither does nothing.
+                // in space that hits neither does nothing. The press
+                // target is the hover result computed above (the same
+                // hit test under the same gates — reusing it keeps the
+                // recolored line the one the hint highlighted, and
+                // saves the second `LineRouter` build the press frame
+                // would otherwise pay).
                 self.doc.set_line_color(line_id, color_tool.color);
                 self.render.content_dirty = true;
             }
         }
     }
 
-    /// The first placed line whose on-screen shape (the two endpoint
-    /// rectangles' 90° edges (dominant axis at the `from` end, the other
-    /// axis at the `to` end) — spaced evenly along the edge when several
-    /// lines share it, two lines on an edge that would cross each other
-    /// swapping their slots to remove the crossing — mapped to screen
-    /// points at the current view: the straight segment, its two
-    /// segments around the 90° bend, or its three segments around the
-    /// two-bend fallback) lies within `LINE_HIT_PX` of `pos` — or
-    /// `None`. The
-    /// Delete- and Color-tool line hit test: squares are hit-tested
-    /// first (the `frontmost_hit` in `update_delete` / `update_color`),
-    /// so this only sees clicks in empty image space — over a line, or
-    /// off it (a miss acts on nothing).
+    /// The first placed line whose on-screen shape (the polyline its
+    /// [`LineRouter`] resolved — the `from` connection point, the 90°
+    /// bends of its grid path, the `to` connection point — mapped to
+    /// screen points at the current view) lies within `LINE_HIT_PX` of
+    /// `pos` — or `None`. The Delete- and Color-tool line hit test:
+    /// squares are hit-tested first (the `frontmost_hit` in
+    /// `update_delete` / `update_color`), so this only sees clicks in
+    /// empty image space — over a line, or off it (a miss acts on
+    /// nothing).
     fn hit_line(&self, pos: egui::Pos2, img_rect: egui::Rect) -> Option<u32> {
-        // One layout for the whole pass (each endpoint query below is
-        // O(log S + log L) instead of re-scanning all lines per endpoint):
-        let endpoints = LineRouter::new(&self.doc.squares, &self.doc.lines);
+        // One layout for the whole pass (each shape query below is
+        // O(log S + log L) instead of re-scanning all lines per line):
+        let router = LineRouter::new(&self.doc.squares, &self.doc.lines);
         self.doc.lines.iter().find_map(|line| {
-            let shape = endpoints.shape_of(line)?;
-            let a = svg_to_screen(self.doc.view, img_rect, shape.from);
-            let b = svg_to_screen(self.doc.view, img_rect, shape.to);
-            // The line's on-screen segments — the straight case, its
-            // two segments around the 90° bend, or its three segments
-            // around the two-bend fallback — within tolerance of
-            // `pos`:
-            let mut prev = a;
+            let shape = router.shape_of(line)?;
+            // The line's on-screen segments — consecutive points of its
+            // polyline — within tolerance of `pos`:
+            let mut prev = svg_to_screen(self.doc.view, img_rect, shape.points[0]);
             let mut hit = false;
-            for c in shape.bends.iter().flatten() {
-                let m = svg_to_screen(self.doc.view, img_rect, *c);
-                if point_segment_distance(pos, prev, m) <= LINE_HIT_PX {
+            for p in &shape.points[1..] {
+                let cur = svg_to_screen(self.doc.view, img_rect, *p);
+                if point_segment_distance(pos, prev, cur) <= LINE_HIT_PX {
                     hit = true;
                     break;
                 }
-                prev = m;
-            }
-            if !hit && point_segment_distance(pos, prev, b) <= LINE_HIT_PX {
-                hit = true;
+                prev = cur;
             }
             hit.then_some(line.id)
         })

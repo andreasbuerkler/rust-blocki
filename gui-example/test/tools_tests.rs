@@ -60,11 +60,11 @@ fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
 
 /// The hit test follows the line's on-screen shape — the axis-aligned
 /// polyline, not a straight chord: with the (80, 80) → (120, 120) tie
-/// (left/right pair on the `from` side, endpoints (90, 80) and
-/// (120, 110)) the line bends 90° at (120, 80), so both segments are
-/// hit-testable while the chord's midpoint — off the polyline — misses:
+/// (left/right pair on both sides, endpoints (90, 80) and (110, 120))
+/// the grid route bends at (100, 80) and (100, 120), so all three
+/// segments are hit-testable while a point off the polyline misses:
 #[test]
-fn the_line_hit_test_follows_the_90_degree_bend() {
+fn the_line_hit_test_follows_the_grid_route() {
     let mut image = image();
     image.doc.squares.push(Rectangle {
         id: 1,
@@ -80,25 +80,26 @@ fn the_line_hit_test_follows_the_90_degree_bend() {
     });
     image
         .doc
-        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, bends at (120, 80)
+        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, bends at (100, 80) and (100, 120)
     let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    // on the horizontal segment (90, 80)–(120, 80) …
-    assert_eq!(image.hit_line(egui::pos2(100.0, 80.0), img_rect), Some(1));
-    // …and on the vertical segment (120, 80)–(120, 110) …
-    assert_eq!(image.hit_line(egui::pos2(120.0, 100.0), img_rect), Some(1));
-    // …but the straight chord's midpoint (100, 100) is 20 px from both
-    // segments — beyond `LINE_HIT_PX` (3 px) — so it misses:
-    assert_eq!(image.hit_line(egui::pos2(100.0, 100.0), img_rect), None);
+    // on the first segment (90, 80)–(100, 80) …
+    assert_eq!(image.hit_line(egui::pos2(95.0, 80.0), img_rect), Some(1));
+    // …on the vertical segment (100, 80)–(100, 120) …
+    assert_eq!(image.hit_line(egui::pos2(100.0, 100.0), img_rect), Some(1));
+    // …and on the last segment (100, 120)–(110, 120) …
+    assert_eq!(image.hit_line(egui::pos2(105.0, 120.0), img_rect), Some(1));
+    // …but (120, 80) — the old single-bend corner, 20 px from the
+    // vertical segment — beyond `LINE_HIT_PX` (3 px) — misses:
+    assert_eq!(image.hit_line(egui::pos2(120.0, 80.0), img_rect), None);
 }
 
-/// The hit test follows the two-bend fallback shape too — the
-/// (80, 80) → (120, 90) nearly-aligned pair (the single bend's corner
-/// would land on the `to` rect's edge) connects at (90, 80) and
-/// (110, 90), the two corners on the midpoint between the facing edges
-/// (100, 80) and (100, 90), so all three segments are hit-testable
-/// while a point near the straight chord misses:
+/// The hit test follows the grid route of an offset pair too — the
+/// (80, 80) → (120, 90) pair connects at (90, 80) and (110, 90), the
+/// route's bends on the grid line x = 100 at (100, 80) and (100, 90),
+/// so all three segments are hit-testable while a point off the
+/// polyline misses:
 #[test]
-fn the_line_hit_test_follows_the_two_bend_fallback() {
+fn the_line_hit_test_follows_the_grid_route_of_an_offset_pair() {
     let mut image = image();
     image.doc.squares.push(Rectangle {
         id: 1,

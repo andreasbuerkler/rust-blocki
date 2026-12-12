@@ -107,17 +107,14 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     to set the *pending endpoint* — filled with the pending-endpoint
     highlight (`FILL_PENDING`) — then, while hovering a *different*
     rectangle, a dashed
-    preview line from the pending rectangle's 90° edge to that
-    rectangle's 90° edge (dominant axis at the pending/`from` end and
-    the other axis at the hovered/`to` end — unless it is a
-    span-overlapping pair (the two spans overlap on at least one axis),
-    where both ends keep the facing edges —; a
-    lone line on an edge lands in
-    its midpoint; with several lines sharing one edge, they are spaced
-    evenly along it: `edge length / (n + 1)` apart, ordered by the
-    other endpoint's position along the edge — lines on an edge that
-    would cross each other take each other's slots, which removes the
-    crossing); a click on it commits
+    preview line from the pending rectangle's facing edge to that
+    rectangle's facing edge, resolved on the routing grid derived from
+    the connection points exactly like the placed line (the connection point sits on the edge facing
+    the other rectangle's center — the dominant center-to-center axis, a
+    tie going to x — the travel follows grid lines; with several lines
+    sharing one edge, they are spaced evenly along it: `edge length /
+    (n + 1)` apart, ordered by the other endpoint's position along the
+    edge); a click on it commits
     the line (its endpoints are the
     two rectangles themselves — moving either one later moves the line,
     and it stays at 90° on both rectangles' edges); clicking the pending rectangle
@@ -128,17 +125,43 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     tool's job. A new line gets the **Color** tool's currently selected
 color, and the dashed preview shows it (at 50% opacity) before the
 commit. Placed lines are drawn as `<path>` elements below the squares
-in their own color, axis-aligned — straight when the two endpoints
-already share a row or column, otherwise one 90° bend (the
-segment at the `from` endpoint runs along the dominant axis), or two
-90° bends for such a span-overlapping pair (both ends on the facing edges,
-the corners on the midpoint between them — or, when several lines
-share the same pair of endpoint rectangles — hence the same two facing
-edges — on evenly-spaced positions between the two edges, so the lines stay as far apart as the slots allow (no overlap, no
-near-miss, uniform spacing))
+in their own color, following the routing grid derived from the
+connection points (a horizontal routing grid line at every connection
+point's y on a vertical edge, a vertical one at every connection
+point's x on a horizontal edge — independent of the background's
+visual graph paper): every travel segment lies on a grid line, the
+grid's stretches are exclusive resources (no two lines share a location
+on their chosen turn travel and no two lines properly cross — hard
+constraints), the turn lines of one rect pair come out ordered the way
+the pair's connection-point arrangement demands (the per-pair ordering
+rule: for two lines `i < j` of the same pair, `sign(T_i − T_j) = orient
+· s_ij` — `orient` the pair's travel orientation, `s_ij` the arrangement
+sign of the two lines' connection points: +1 ddaa, −1 aadd, 0 interleaved
+(free) — which is what keeps overlapping spans from crossing), the turn
+coordinates are exclusive (no two lines turn on the same grid line — a
+shared turn coordinate collapses the per-pair ordering room and forces a
+diff-pair crossing), at most one line touches any grid crossing (a point
+where a vertical and a horizontal routing grid line cross — the grid
+tracks the crossings the routed lines have touched, and a line's turn
+travel is placed only where none of its crossings is owned), a line connects to each
+of its rectangles at 90°, and its first 90° bend sits at least 5 units
+away from the connected edge — the travel from each connection point to
+the first bend is ≥ 5 (the turn coordinate is a hard filter, the stub
+band `[lo + 5, hi − 5]`; grid routing is impossible when the gap between
+the facing edges is narrower than 2 × 5 = 10 (degenerate gaps included),
+or when the insert path cannot place a new grid line (the pair key
+excludes every sub-gap midpoint, or the placement collides with an
+existing grid line within EPS) — the line falls back to the straight
+dashed segment between its two connection points: no bends, not
+following the grid, exempt from the grid invariants), and a line
+whose facing edges leave a gap uses a
+seeded
+grid line in the gap when the occupancy leaves it free, and the grid
+gains a new line — placed evenly within the gap, at or above the last
+turn key when one sits in the gap — otherwise
 — and are saved with the
-file (the line's color is part of the saved metadata; the bend(s) are
-render-time rules and are not stored). While Line is active, the cursor over the
+file (the line's color is part of the saved metadata; the route is a
+render-time rule and is not stored). While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
   - **Color** (between Line and Select; icon: an artist palette — a
     round body with four paint dabs (two at the top, two at the sides)
@@ -225,7 +248,7 @@ render-time rules and are not stored). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.2.14`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.2.23`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -248,8 +271,9 @@ render-time rules and are not stored). While Line is active, the cursor over the
   aspect-corrected on the next frame with center and zoom level
   preserved.
   The loader only accepts files saved by this app at the current format
-  version: the metadata's `version` must match `FILE_FORMAT_VERSION`
-  exactly (major, minor and patch all equal), and the metadata schema is
+  version: the metadata's `version` must match `FILE_FORMAT_VERSION`'s
+  major and minor (the patch component is a pure change counter, ignored
+  on load), and the metadata schema is
   strict — every field is required, a rectangle's `fill` and a line's
   `color` must be parseable `#rrggbb` colors (any violation rejects the
   file, the error shown in the `Failed` status); a line whose endpoint
@@ -465,13 +489,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.2.14"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.2.23"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.2.14"`); otherwise the file name
+  fresh session reads `"not saved — 0.2.23"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -499,26 +523,25 @@ a button.
   and the saved-file metadata all carry the same fill-derived outline
   (a hovered square keeps its own fill — the shared hover highlight is
   drawn on top of it). Placed lines are emitted as `<path>` elements
-  between the grid and the squares — below them — from the midpoint of
-  each endpoint rectangle's 90° edge to the other's (dominant axis at
-  the `from` end and the other axis at the `to` end — unless it is a
-  span-overlapping pair (the two spans overlap on at least one axis),
-  where both ends keep the facing edges; a lone
-  line on an edge lands in its midpoint; several lines sharing one edge
-  are spaced evenly along it — `edge length / (n + 1)` apart, ordered
-  by the other endpoint's position along the edge, lines on an edge
-  that would cross each other taking each other's slots to remove the
-  crossing — the crossing-minimizing pass permutes every multi-line
-  edge's slots, so three or more lines on one edge come out crossing-free
-  too), axis-aligned —
-  straight when the midpoints already share a row or column, otherwise
-  one 90° bend (the segment at the `from` endpoint runs along the
-  dominant axis), or two 90° bends for such a span-overlapping pair (both
-  ends on the facing edges, the corners on the midpoint between them
-  — or, when several lines share the same pair of endpoint rectangles
-  — hence the same two facing edges — on evenly-spaced positions
-  between the two edges, so the lines stay as far apart as the slots allow (no overlap, no
-  near-miss, uniform spacing))
+  between the grid and the squares — below them — from each endpoint
+  rectangle's connection point (the edge facing the other rectangle's
+  center — the dominant center-to-center axis, a tie going to x — at
+  the line's slot on it: with `n` lines on an edge, the `i`-th sits at
+  `i / (n + 1)` of the way along, ordered by the other endpoint's
+  position along the edge) to the other's, the travel following the
+  routing grid derived from the connection points: every segment
+  axis-aligned on a grid line, the grid's stretches exclusive resources
+  (no two lines share a location on their chosen turn travel, no two
+  lines properly cross), the turn lines of one rect pair ordered the way
+  the pair's connection-point arrangement demands (the per-pair ordering
+  rule: `sign(T_i − T_j) = orient · s_ij` for `i < j`), exclusive turn
+  coordinates (no two lines turn on the same grid line), at most one line
+  per grid crossing (no two lines meet on a point where a vertical and a
+  horizontal grid line cross), the first 90° bend at least 5 units away from the connected edge (the turn coordinate hard-filtered to the stub band `[lo + 5, hi − 5]`; grid routing is impossible when the gap between the facing edges is narrower than 2 × 5 = 10 (degenerate gaps included) or when the insert path cannot place a new grid line (the pair key excludes every sub-gap midpoint, or the placement collides with an existing grid line within EPS) — the line falls back to the straight dashed segment between its connection points: no bends, not grid-following, exempt from the grid invariants, rendered `stroke-dasharray` from the shared `DASH_PATTERN` in `svg.rs`), a line using a
+  seeded grid line in its facing
+  edges' gap when the occupancy leaves it free and the grid gaining a
+  new line — placed evenly within the gap, at or above the last turn
+  key when one sits in the gap — otherwise
   — in the line's own color @ `LINE_WIDTH`; a line with a
   missing endpoint is skipped. With the Line tool active, the pending
   rectangle gets the pending-endpoint fill (`FILL_PENDING`) and a dashed
@@ -837,13 +860,17 @@ a button.
   serializes (one schema source — and a strict one: every field is
   required, a missing or unknown field rejects the file). The
   `version` is gated first by `check_version`: it must be exactly
-  `major.minor.patch` and equal to `FILE_FORMAT_VERSION` in all three
-  components — files from other app versions no longer load. The other
+  `major.minor.patch` and equal to `FILE_FORMAT_VERSION` in its major
+  and minor components (the patch component is a pure change counter,
+  ignored on load) — files from other major.minor versions no longer
+  load. The other
   unused fields (`format`, `generator`, `canvas`, and per rectangle
   `shape`, `rx`, `stroke`, `stroke-width`) are read and discarded;
   `fill` is parsed by `color_from_hex` (short and long hex forms) — an
   unparseable value rejects the file (the old Platinum fallback is
-  gone); rectangles with width/height ≤ 0 are still skipped
+  gone); rectangles with a non-positive or non-finite width/height (or
+  a non-finite center after the `f64 → f32` cast — e.g. a huge finite
+  `1e308` that casts to an infinity) are still skipped
   defensively; and the saved `lines` (each `from`/`to`
   a saved rectangle id — a missing endpoint field now rejects the file)
   are remapped onto the new ids — a line whose endpoint is not among the
@@ -855,7 +882,9 @@ a button.
   image: `squares` rebuilt with ids `1..n` in document order (`next_id =
   n + 1`), `view` restored from the saved `viewBox` (required by the
   strict schema), size clamped to `MIN_VIEW`–`MAX_VIEW` and then
-  `clamp_view`-ed into the placeable region (and re-fitted to the image
+  `clamp_view`-ed into the placeable region (a component that is not
+  finite after the `f64 → f32` cast falls the whole `viewBox` back to
+  the default whole-canvas view), and re-fitted to the image
   area's aspect on the next frame — see *Aspect invariant*); any
   in-flight move/resize/hint/pan (including the Color tool's square
   hint and the Delete/Color tool's line hint) and the Line tool's

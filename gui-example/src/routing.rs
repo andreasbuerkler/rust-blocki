@@ -1,165 +1,289 @@
 //! The line routing: how a [`crate::model::Line`] between two
 //! [`crate::model::Rectangle`]s resolves to on-screen points — the
 //! [`LineRouter`] class (the one class consumers use: built once per
-//! pass over a document snapshot, then queried per line), the
-//! [`LineMode`] connection modes (straight, one 90° bend, the two-bend
-//! span-overlap fallback), the resolved [`LineShape`] the render and
-//! hit-test code draw, and the stateless helpers the router is built
-//! from (the edge assignment, the even edge spacing, the crossing swap,
-//! the bend staggering).
+//! pass over a document snapshot, then queried per line), the resolved
+//! [`LineShape`] the render and hit-test code draw, and the routing
+//! grid the lines run on.
 //!
+//! # The routing grid
+//!
+//! The routing grid is derived from the connection points: once the
+//! connection points are resolved, the grid is built from them — a
+//! horizontal routing grid line (a constant-y line) at every connection
+//! point's y on a *vertical* rectangle edge (0 = left, 1 = right), a
+//! vertical routing grid line (a constant-x line) at every connection
+//! point's x on a *horizontal* rectangle edge (2 = top, 3 = bottom).
+//! The routing grid is independent of the background's visual graph
+//! paper (which is only a visual aid for the user) — routing lines need
+//! not align with it, and need not sit at any multiple of a pitch.
+//!
+//! Why this seeding makes every line follow the grid: the facing rule
+//! gives both endpoints of a line the same edge family — the edge
+//! facing the other rectangle's center along the dominant
+//! center-to-center axis (a tie goes to x) — and the rule is symmetric
+//! between the two rectangles, so every line is either V→V (both
+//! connection points on vertical edges) or H→H (both on horizontal
+//! ones). A V→V line's travel runs along the horizontal grid lines at
+//! its connection points' y's (seeded by those very points), plus one
+//! vertical *turn line* in the gap between the two facing edges; an
+//! H→H line mirrors this (vertical grid lines at the connection
+//! points' x's plus one horizontal turn line). The turn lines are the
+//! routing's only free variable: a line uses a seeded grid line in its
+//! gap when one can carry its travel without overlapping or crossing
+//! another line's travel, and the grid gains a new line otherwise —
+//! placed evenly within the gap, midway between the existing grid
+//! lines, preferring a placement whose travel does not cross an
+//! occupied stretch (see [`Grid::insert_turn_coord`]).
+//!
+//! # No overlap, no crossing
+//!
+//! The grid's stretches are exclusive resources: every travel stretch a
+//! *routed* line takes — the turn travel it chooses and the travel its
+//! connection points force — is recorded in the occupancy as the line is
+//! routed (lines are routed in id order), and a line's turn travel is
+//! placed only where the occupancy says it is free (no stretch overlap,
+//! no proper crossing). The travel a line is *forced* to take — the row
+//! or column through its connection points — is geometry, not choice: two
+//! lines whose connection points share a row or column with overlapping
+//! travel ranges overlap there no matter how the grid is built (both
+//! lines run through the same two points). What a line *chooses* — its
+//! turn line — is exclusive.
+//!
+//! Two line kinds are exempt from the occupancy: the **direct segments**
+//! (the connection points share a row or column within `EPS` — their
+//! touches are recorded like any other, so later lines' turn travels
+//! keep away from their crossings) and the **dashed fallbacks** (grid
+//! routing impossible — nothing is recorded, so they never affect other
+//! lines' routing; see *Minimum stub, dashed fallback*).
+//!
+//! The occupancy alone cannot keep two lines from crossing, though: the
+//! crossing between two lines whose connection-point spans overlap is
+//! decided by the *order* of their turn lines, not by which stretches
+//! are free — the lines' forced travels run through the same band
+//! regardless, and they cross unless the turn lines come out in the
+//! order the connection-point arrangement demands. Which order that is
+//! is a property of the lines' **rect pair**, not of a single axis: for
+//! two lines `i < j` (id order — the routing order) of the same rect
+//! pair, the crossing-free turn order is
+//!
+//! ```text
+//! sign(T_i - T_j) = orient * s_ij
+//! ```
+//!
+//! where `T_i` / `T_j` are the lines' turn coordinates, `orient` is the
+//! pair's travel orientation — the sign of the higher-id rect's facing
+//! edge coordinate minus the lower-id rect's, along the turn axis (the
+//! direction a line from the lower-id to the higher-id rect travels;
+//! ±1, 0 only when the pair's facing edges coincide — the degenerate
+//! gap) — and `s_ij` describes the arrangement of the two lines'
+//! connection points on the facing edges: with `pA_i` / `pB_i` the
+//! perpendicular coordinates of line `i`'s connection points on the
+//! lower-id / higher-id rect's facing edge, `s_ij` is +1 when
+//! `pA_j < pB_i` (the departure block first, "ddaa"), −1 when
+//! `pB_j < pA_i` (the arrival block first, "aadd"), 0 when the two
+//! lines' connection points interleave — an interleaved arrangement
+//! leaves the order free (either order keeps the travel from crossing).
+//!
+//! The router keeps that order with a **per-rect-pair state** — for each
+//! rect pair, the turn coordinate and the connection-point coordinates
+//! of the pair's last-routed line: each new line compares its own
+//! connection points against the pair's last line, derives the
+//! arrangement sign `s`, and orders its turn candidates by the effective
+//! key direction `orient * s` (the key-rank order of [`Grid::turn_coord`]):
+//! the new turn comes out on the side of the pair's last turn the rule
+//! demands, so the pair's turn lines stay ordered like their connection
+//! points and their travel cannot cross. Enforcing the rule against the
+//! pair's *last* line is enough: within a pair the connection points
+//! come out in id order on both facing edges (the occupant lists sort
+//! by the other endpoint's center coordinate — which ties within a
+//! pair — then by id), the arrangement signs a single line sees against
+//! one pair are one-sided (never both `+1` and `−1`), and the strict
+//! order chains transitively: `sign(T_i - T_j) = orient * s_ij` for
+//! every `i < j` of the pair follows from the adjacent rules.
+//!
+//! The per-pair rule orders the turns *within* a pair; it cannot see the
+//! turns of lines of *different* pairs sharing a corridor — and a turn
+//! coordinate shared by two lines is exactly what collapses that corridor:
+//! two lines turning on one grid line collapse their coordinates into a
+//! single ordering value, so a later line whose pair's rule demands a turn
+//! on the far side of the shared coordinate has no room left — its
+//! crossing becomes forced. The turn coordinates are therefore
+//! **exclusive**: each line's turn travel is placed on a grid line no
+//! other line turns on ([`Grid::turn_coords`]). Two lines whose travels
+//! run through disjoint stretches of one shared coordinate are
+//! occupancy-legal — but the shared coordinate costs them their ordering
+//! room, and exclusivity keeps every line's room intact.
+//!
+//! # One line per grid crossing
+//!
+//! Lines must not *meet* on a grid crossing — a point where a vertical
+//! and a horizontal routing grid line cross; only one line is allowed to
+//! touch any such point. The routing grid makes that enforceable: a grid
+//! crossing is a point `(x, y)` with `x` a vertical grid line and `y` a
+//! horizontal one, and the grid keeps the set of crossings the routed
+//! lines have touched ([`Grid::touched_crossings`]): every line's
+//! resolved path records all the crossings it passes through, and a
+//! line's turn travel is placed only where none of its crossings is
+//! already owned ([`Grid::travel_touches_owned`]). A turn candidate whose
+//! travel would touch an owned crossing is rejected like an occupancy
+//! violation; a grid line the refinement inserts is a fresh coordinate,
+//! so its crossings are unowned by definition. The forced touches — the
+//! rows or columns through a line's connection points — are geometry:
+//! they are recorded like any other touch, so later lines keep away from
+//! them, but two lines whose connection points share a row or column run
+//! through the same points no matter how the turns are placed (the
+//! accepted forced-overlap class), and a coordinate a later line inserts
+//! can sit on an earlier line's forced travel (the grid-growth residual)
+//! — every *chosen* placement, though, keeps its crossings to itself.
+//!
+//! # Minimum stub, dashed fallback
+//!
+//! A line connects to each of its rectangles at 90° (the facing rule —
+//! see *How a line is routed*), and its first 90° bend must sit a
+//! minimum distance away from the connected edge: the travel from each
+//! connection point to the line's first bend is at least [`MIN_STUB`]
+//! units — no bend right at a rectangle's edge. The bend a line takes
+//! is its turn line: for a V→V line the turn column must satisfy
+//! `turn ∈ [lo + MIN_STUB, hi - MIN_STUB]`, `lo` / `hi` the two facing
+//! edges' x's (an H→H line mirrors this with y) — the stub band is
+//! non-empty only when the facing edges are at least `2 * MIN_STUB`
+//! apart. The band is a hard constraint on the turn candidates (like
+//! the occupancy and touch checks), and the turn-line insertion is
+//! restricted to it.
+//!
+//! Grid routing is **impossible** in two cases, and in both the line
+//! falls back to the straight segment between its two connection
+//! points, with no bends, rendered **dashed** ([`LineShape::dashed`]):
+//!
+//! - the stub band is **empty** — the gap between the facing edges is
+//!   less than `2 * MIN_STUB`, so no turn position can keep both ends'
+//!   stubs at least [`MIN_STUB`] (this includes the degenerate gap, the
+//!   two facing edges coinciding);
+//! - the insert path **cannot place a new grid line**: either the
+//!   pair's ordering key excludes every sub-gap midpoint (no placement
+//!   on the side the order rule demands), or the chosen placement
+//!   **collides with an existing grid line** within `EPS` — no fresh
+//!   turn coordinate can be placed (rare near-coincident geometries).
+//!
+//! The dashed line does not follow the routing grid and is exempt from
+//! the grid's invariants — it is not recorded in the occupancy or the
+//! touched crossings, so it never affects other lines' routing.
+//!
+//! # How a line is routed
+//!
+//! Each line connects at a 90° angle to each of its endpoint rectangles:
+//! the connection point sits on the edge of the rectangle that faces the
+//! other rectangle's center (the dominant center-to-center axis; a tie
+//! goes to x). When several lines share one rectangle's edge they are
+//! spaced evenly along it — with `n` lines on the edge, the `i`-th
+//! (ordered by the other endpoint's position along the edge, ties by
+//! line id) sits at `i / (n + 1)` of the way from the edge's start, so
+//! consecutive lines and both edge ends are `edge length / (n + 1)`
+//! apart; a line alone on its edge lands in the middle.
+//!
+//! The travel between the two connection points is then fully resolved:
+//! a V→V line is the polyline connection point → turn line → turn line
+//! → connection point (the direct segment when the connection points
+//! share a row or column within [`EPS`]; the straight dashed segment
+//! when grid routing is impossible — the facing gap narrower than twice
+//! the minimum stub, degenerate gaps included, or a colliding grid-line
+//! insert, see *Minimum stub, dashed fallback*), and an H→H line
+//! mirrors this.
 //! The consumers — `svg::build_screen_svg` (the placed lines and the
 //! Line tool's preview) and `ImageView::hit_line` (the Delete/Color
 //! tool's line hit test) — only ever call `LineRouter::new(squares,
-//! lines)` and then `endpoints_of`/`shape_of`. The pure geometry
-//! primitives the router's crossing swap and bend staggering build on
-//! (segment intersection, segment distance) live in [`crate::geom`].
+//! lines)` and then `shape_of`.
+
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui;
 
-use crate::geom::{segment_distance, segments_intersect};
-use crate::model::{Line, Rectangle};
+use crate::model::{Line, Rectangle, DEFAULT_COLOR};
 
-/// The largest channel size (lines sharing the same pair of endpoint
-/// rectangles) whose bend coordinates [`LineRouter::assign_bends`]
-/// assigns by **exhaustive search** over all `k!` permutations instead
-/// of the greedy transposition descent: the search is exact for every
-/// geometry, while the descent can stall on a plateau of equal scores
-/// (see [`LineRouter::assign_bends_exhaustive`]). The cap keeps the
-/// per-build cost smooth while dragging: `6! = 720` permutations × the
-/// O(k²)-pair separation objective measures ~2.6 ms per build (release),
-/// while `7!` already costs ~26 ms and `8!` ~276 ms — the router is
-/// rebuilt every frame while a square is dragged. Channels larger than
-/// the cap fall back to the descent (crossing-free, but a near-miss can
-/// remain — a configuration this app does not realistically reach).
-const EXHAUSTIVE_CHANNEL_LIMIT: usize = 6;
+/// The tolerance with which two coordinates are treated as the same grid
+/// line: connection points within `EPS` of each other share one grid
+/// line — near-equal coordinates would otherwise produce degenerate
+/// travel segments of near-zero length between two near-duplicate grid
+/// lines.
+const EPS: f32 = 1e-4;
+
+/// The minimum stub distance (the minimum-stub rule — see the module
+/// docs' *Minimum stub, dashed fallback*): the travel from each
+/// connection point to the line's first 90° bend is at least this many
+/// units, so no bend sits right at a rectangle's edge. The stub band of
+/// a turn case — `[lo + MIN_STUB, hi - MIN_STUB]`, the facing edges'
+/// coordinates along the turn axis — is non-empty only when the gap
+/// between the facing edges is at least `2 * MIN_STUB` wide; a narrower
+/// gap makes grid routing impossible and the line falls back to the
+/// straight dashed segment.
+const MIN_STUB: f32 = 5.0;
 
 /// The two endpoints of a line and the rule that resolves them —
 /// built once per pass over a document snapshot (`squares`, `lines`)
-/// and then queried per line:
+/// and then queried per line.
 ///
-/// The line always connects at a **90° angle** to each of its endpoint
-/// rectangles — the segment touching a rectangle is perpendicular to the
-/// edge it meets. `line.from`'s rectangle gets the first endpoint,
-/// `line.to`'s the second:
-///
-/// - When the centers share a row (or column) the line is the straight
-///   segment between the facing left/right (top/bottom) edges —
-///   perpendicular to both.
-/// - Otherwise the line bends 90° exactly once: the `from` rectangle
-///   keeps the edge facing the `to` rectangle along the **dominant
-///   axis** of the center-to-center direction (left/right when the
-///   centers differ more along x, top/bottom otherwise; a tie goes to
-///   x), and the `to` rectangle gets the edge facing the `from`
-///   rectangle along the **other** axis — so the segment at each end
-///   is perpendicular to its rectangle's edge.
-/// - …unless that single bend's corner would land on or inside one of
-///   the two rectangles — a span-overlapping pair (the two spans overlap
-///   on at least one axis): then both endpoints sit on the **facing**
-///   (dominant-axis) edges and the line bends 90° twice, the two corners
-///   on the midpoint between the facing edges ([`LineMode::Bend2`] — the
-///   trigger is in [`line_mode`]).
-///
-/// When several lines share a rectangle's edge, they are spaced evenly
-/// along it instead of stacking in the middle: with `n` lines on the
-/// edge, the `i`-th — ordered by the other endpoint's position along
-/// the edge (ties by line id) — sits at `i / (n + 1)` of the way from
-/// the edge's start, so consecutive lines and both edge ends are
-/// `edge length / (n + 1)` apart. A line alone on its edge lands in the
-/// middle — the edge's midpoint. Lines on the same edge that would
-/// cross each other (one line's segment passing through another's) take
-/// each other's slots instead — the pass is
-/// [`LineRouter::swap_crossing_pairs`]: it chooses every multi-line
-/// edge's slot permutation together, minimizing the total crossing
-/// count, so two lines that share both endpoint edges come out
-/// crossing-free too and three or more lines on one edge no longer
-/// cross.
-///
-/// The endpoints alone do not make the line — the line runs only
-/// horizontally or vertically: the straight segment between them when
-/// the centers share a row (or column), otherwise the 90° bend(s)
-/// above ([`line_bends`] — one corner at `(to.x, from.y)` or
-/// `(from.x, to.y)` in the single-bend case, the two midpoint
-/// corners in the two-bend fallback).
-///
-/// The one place the rule is defined, used everywhere a line's
-/// endpoints are resolved at render time — the placed lines and the
-/// Line tool's preview (`svg::build_svg`) and the Delete tool's
-/// line-removal hit test (`ImageView::hit_line`) — so they all agree on
-/// where a line touches a rectangle.
-///
-/// Cost: the build is O(S log S + S·L + L log L) (S = squares, L =
-/// lines); each [`LineRouter::endpoints_of`] query is
-/// O(log S + log L) — a pass over all L lines costs O(S·L + L log L)
-/// instead of the O(L²·S) of re-scanning all lines for every endpoint.
-///
-/// Contract: [`LineRouter::endpoints_of`] expects `line` to be
-/// one of the `lines` passed to [`LineRouter::new`] — the Line
-/// tool's preview appends its candidate to a copy of `lines` before
-/// building, so it counts itself in the spacing (it shows the slot the
-/// line will have once placed). `endpoints_of` returns `None` if either
-/// endpoint rectangle is missing from `squares`.
-pub(crate) struct LineRouter<'a> {
-    /// `squares` sorted by id — the O(log S) endpoint-square lookup.
-    by_id: Vec<&'a Rectangle>,
-    /// Parallel to [`by_id`]: for each square, its four edges — index
-    /// 0 = left, 1 = right, 2 = top, 3 = bottom — each holding the
-    /// (key along the edge, line id) of the lines landing on that edge,
-    /// sorted, so a line's slot is its rank in the list.
-    edges: Vec<[Vec<(f32, u32)>; 4]>,
-    /// Parallel to [`edges`]: for each edge, the slot permutation the
-    /// crossing pass of [`new`] chose — `slot_order[a_idx][e_idx][r]`
-    /// is the slot (position index `0..n`) the line with key-rank `r`
-    /// in the (still sorted) occupant list occupies. It starts as the
-    /// identity and the crossing pass swaps entries to minimize the
-    /// total crossing count; the occupant list itself is never
-    /// re-ordered, so [`rank_in`]'s binary search stays valid.
-    slot_order: Vec<[Vec<usize>; 4]>,
-    /// The two-bend lines' staggered bend coordinates — (line id,
-    /// coordinate on the line's dominant axis), sorted by id — set by
-    /// the bend-stagger pass of [`new`] ([`assign_bends`]) so two-bend
-    /// lines sharing a channel (the same pair of endpoint rectangles,
-    /// hence the same two facing edges) do not overlap; a two-bend line
-    /// absent here bends at the midpoint between its facing edges (the
-    /// default: alone on its channel).
-    bend: Vec<(u32, f32)>,
+/// Contract: [`LineRouter::shape_of`] expects `line` to be one of
+/// the `lines` passed to [`LineRouter::new`]; the Line tool's preview
+/// goes through [`LineRouter::preview_shape`], which counts its
+/// candidate in the spacing (it shows the slot the line will have once
+/// placed). `shape_of` returns `None` if either endpoint rectangle is
+/// missing from `squares`.
+pub(crate) struct LineRouter {
+    /// The resolved routes — (line id, shape), sorted by id: the line's
+    /// on-screen points, first = the `from` connection point, last = the
+    /// `to` connection point, middle = the bends (the dashed fallback
+    /// lines carry `LineShape::dashed`). A line whose endpoint rectangle
+    /// is missing from the snapshot has no route (its queries return
+    /// `None`).
+    routes: Vec<(u32, LineShape)>,
 }
 
-impl<'a> LineRouter<'a> {
-    /// Build the per-edge occupant lists for `lines` over `squares`:
-    /// each line that touches a square lands exactly once, on the edge
-    /// the rule above assigns to it for its role in the line (`from`
-    /// or `to`); a line whose other endpoint is missing from `squares`
-    /// is skipped (its endpoints resolve to `None`). The final step
-    /// ([`finalize`]) fixes the placement: it alternates the crossing
-    /// swap ([`swap_crossing_pairs`]) and the bend stagger
-    /// ([`assign_bends`]) until neither changes, so both optimize under
-    /// the same (staggered) geometry — the crossing swap chooses the
-    /// slots on the multi-line edges so the lines cross as little as the
-    /// slot permutations allow (a swap removes a crossing while keeping
-    /// the even spacing), and the bend stagger places the shared-channel
-    /// two-bend lines' bends as far apart as the slots allow (removing
-    /// the overlap and the near-miss the midpoint rule would leave).
-    pub(crate) fn new(squares: &'a [Rectangle], lines: &'a [Line]) -> Self {
+impl LineRouter {
+    /// Build the per-edge occupant lists for `lines` over `squares`,
+    /// resolve every line's connection points, build the routing grid
+    /// from them (the seeding rule — see the module docs), and route
+    /// every line: each line that touches a square lands exactly
+    /// once per endpoint, on the edge the facing rule assigns to it for
+    /// its role in the line (`from` or `to`); a line whose other
+    /// endpoint is missing from `squares` is skipped (its endpoints
+    /// resolve to `None`). Lines are routed in id order; each one's
+    /// turn travel sees the occupancy the earlier lines left (grid
+    /// stretches are exclusive — [`Grid`]), so no two lines ever share
+    /// a location on a turn line, properly cross one, or meet on a grid
+    /// crossing (at most one line per grid crossing — the module docs'
+    /// *One line per grid crossing*); every line's first bend sits at
+    /// least [`MIN_STUB`] from its connection points (the minimum-stub
+    /// rule — the module docs' *Minimum stub, dashed fallback*), and a
+    /// line whose facing edges leave a gap narrower than twice the stub
+    /// falls back to the straight dashed segment.
+    pub(crate) fn new(squares: &[Rectangle], lines: &[Line]) -> Self {
         let mut by_id: Vec<&Rectangle> = squares.iter().collect();
         by_id.sort_by_key(|a| a.id);
-        let mut edges = Vec::with_capacity(by_id.len());
+
+        // The per-edge occupant lists: for each square (by index), for
+        // each of its four edges (0 = left, 1 = right, 2 = top, 3 =
+        // bottom), the (key along the edge, line id) of the lines
+        // landing on that edge, sorted by (key, id) — the key is the
+        // other endpoint rectangle's center coordinate along the edge,
+        // so the lines on an edge come out in the order their other
+        // ends sit along it (ties by line id).
+        let mut edges: Vec<[Vec<(f32, u32)>; 4]> = Vec::with_capacity(by_id.len());
         for a in &by_id {
             let mut list: [Vec<(f32, u32)>; 4] = Default::default();
             for line in lines {
-                let (is_from, other_id) = match (line.from, line.to) {
-                    (f, t) if f == a.id => (true, t),
-                    (f, t) if t == a.id => (false, f),
-                    _ => continue,
-                };
-                let Some(i) = by_id.binary_search_by(|s| s.id.cmp(&other_id)).ok() else {
+                let other_id = if line.from == a.id {
+                    line.to
+                } else if line.to == a.id {
+                    line.from
+                } else {
                     continue;
                 };
-                let (edge, key) = if is_from {
-                    from_edge_and_key(a, by_id[i])
-                } else {
-                    to_edge_and_key(a, by_id[i])
+                // `by_id` is sorted by id — the O(log S) lookup of the
+                // other endpoint's rectangle:
+                let Ok(other_idx) = by_id.binary_search_by(|s| s.id.cmp(&other_id)) else {
+                    continue;
                 };
+                let (edge, key) = facing_edge_and_key(a, by_id[other_idx]);
                 list[edge].push((key, line.id));
             }
             for edge in list.iter_mut() {
@@ -167,719 +291,169 @@ impl<'a> LineRouter<'a> {
             }
             edges.push(list);
         }
-        // The identity slot order per edge — the crossing pass
-        // ([`swap_crossing_pairs`]) permutes the entries of multi-line
-        // edges to minimize the total crossing count.
-        let slot_order = edges
-            .iter()
-            .map(|edges_of_sq| {
-                let mut order: [Vec<usize>; 4] = Default::default();
-                for (e_idx, edge) in edges_of_sq.iter().enumerate() {
-                    order[e_idx] = (0..edge.len()).collect();
+
+        // The connection points: for each line, the point on its `from`
+        // rectangle's edge and the point on its `to` rectangle's edge —
+        // the slot position of the line on each edge, `i / (n + 1)` of
+        // the way along it (see the module docs). Indexed by the line's
+        // position in `lines` (lines with a missing endpoint get `None`).
+        let line_idx_of: HashMap<u32, usize> =
+            lines.iter().enumerate().map(|(i, l)| (l.id, i)).collect();
+        let mut connects: Vec<Option<((egui::Pos2, usize), (egui::Pos2, usize))>> =
+            vec![None; lines.len()];
+        for (a_idx, edges_of_sq) in edges.iter().enumerate() {
+            let a = by_id[a_idx];
+            for (edge, occupants) in edges_of_sq.iter().enumerate() {
+                for (rank, (_key, line_id)) in occupants.iter().enumerate() {
+                    let pos =
+                        position_on_edge(a, edge, (rank + 1) as f32 / (occupants.len() + 1) as f32);
+                    let Some(&line_idx) = line_idx_of.get(line_id) else {
+                        continue;
+                    };
+                    // The line touches this edge once — as `from` or as
+                    // `to`; record which role it plays here.
+                    let slot = connects[line_idx]
+                        .get_or_insert(((egui::pos2(0.0, 0.0), 0), (egui::pos2(0.0, 0.0), 0)));
+                    if lines[line_idx].from == a.id {
+                        slot.0 = (pos, edge);
+                    } else {
+                        slot.1 = (pos, edge);
+                    }
                 }
-                order
-            })
-            .collect();
-        let mut layout = Self {
-            by_id,
-            edges,
-            slot_order,
-            bend: Vec::new(),
-        };
-        layout.finalize(lines);
-        layout
-    }
-
-    /// The joint placement pass — the last step of [`new`]: the slot
-    /// permutation ([`swap_crossing_pairs`]) and the bend assignment
-    /// ([`assign_bends`]) are coupled — each pass's objective is
-    /// evaluated under the other pass's current result, so a local
-    /// optimum of one under the other's initial state need not be a
-    /// local optimum once both are in play. The old code ran the
-    /// crossing pass first, while every bend still sat at the
-    /// midpoint, so it minimized a different objective than the
-    /// staggered render actually uses — a local optimum there can leave
-    /// visible crossings once the bends are staggered (the user's
-    /// `squares.svg` repro: four lines between one pair, two more
-    /// sharing one of their edges, came out with five crossings).
-    ///
-    /// The two passes are therefore alternated until neither changes:
-    /// both now see the same (staggered) geometry, so their local
-    /// optima are consistent. The best state — by (total crossings,
-    /// then global separation — [`global_separation`]) — is tracked
-    /// and restored at the end, so the alternation can never leave a
-    /// worse layout than it started with (it guards against the passes
-    /// oscillating between states of equal objective, which the strict
-    /// improvement tests alone would not stop).
-    fn finalize(&mut self, lines: &'a [Line]) {
-        const MAX_ITER: usize = 8;
-        let mut best: Option<(usize, f32, Vec<[Vec<usize>; 4]>, Vec<(u32, f32)>)> = None;
-        let mut prev = (self.slot_order.clone(), self.bend.clone());
-        for _ in 0..MAX_ITER {
-            self.assign_bends(lines);
-            self.swap_crossing_pairs(lines);
-            let (cross, sep) = (self.total_crossings(lines), self.global_separation(lines));
-            if best.as_ref().map_or(true, |b| cross < b.0 || (cross == b.0 && sep > b.1)) {
-                best = Some((cross, sep, self.slot_order.clone(), self.bend.clone()));
-            }
-            let now = (self.slot_order.clone(), self.bend.clone());
-            if now == prev {
-                break; // joint fixpoint — neither pass changes the state
-            }
-            prev = now;
-        }
-        if let Some((_, _, slots, bends)) = best {
-            self.slot_order = slots;
-            self.bend = bends;
-        }
-    }
-
-    /// The global minimum pairwise line separation over all multi-line
-    /// channels — the secondary quality measure [`finalize`] tracks
-    /// after the crossing count when choosing the best state: the
-    /// smallest [`channel_separation`] across the channels holding two
-    /// or more lines; `∞` when no such channel exists (the best
-    /// possible — no near-miss is even possible).
-    fn global_separation(&self, lines: &'a [Line]) -> f32 {
-        let mut min = f32::INFINITY;
-        for (_lo, _hi, ids) in self.channels_of(lines) {
-            if ids.len() >= 2 {
-                min = min.min(self.channel_separation(lines, &ids));
             }
         }
-        min
-    }
 
-    /// The multi-line Bend2 channels — (low id, high id, line ids) — the
-    /// shared grouping of [`assign_bends`] and [`global_separation`]:
-    /// two-bend lines that share the same unordered pair of endpoint
-    /// rectangles (hence the same two facing edges) form one channel.
-    fn channels_of(&self, lines: &'a [Line]) -> Vec<(u32, u32, Vec<u32>)> {
-        let mut channels: Vec<(u32, u32, Vec<u32>)> = Vec::new();
-        for line in lines {
-            let Some((mode, _)) = self.mode_of(line) else {
-                continue;
+        // The routing grid, built from the connection points (the
+        // seeding rule — a horizontal grid line at every connection
+        // point's y on a vertical edge, a vertical grid line at every
+        // connection point's x on a horizontal one). The turn lines the
+        // routing needs are added by [`Grid::turn_coord`] as the lines
+        // are routed.
+        let mut grid = Grid::new();
+        for ((from, from_edge), (to, to_edge)) in connects.iter().flatten() {
+            grid.seed_connection_point(*from_edge, *from);
+            grid.seed_connection_point(*to_edge, *to);
+        }
+        let mut routes: Vec<(u32, LineShape)> = Vec::with_capacity(lines.len());
+        // The per-pair travel orientations (the module docs' *No overlap,
+        // no crossing*): the orientation is a property of the two endpoint
+        // rectangles, not of the line — computed once per rect pair:
+        let mut orient_cache: HashMap<(u32, u32), f32> = HashMap::new();
+        for (idx, line) in lines.iter().enumerate() {
+            let Some(((from, from_edge), (to, to_edge))) = connects[idx] else {
+                continue; // a missing endpoint rectangle — the line is skipped
             };
-            if mode != LineMode::Bend2 {
-                continue;
-            }
-            let (lo, hi) = if line.from <= line.to {
-                (line.from, line.to)
+            // The line's rect-pair ordering inputs (the module docs): the
+            // pair (ids, low first), the pair's travel orientation, and
+            // the perpendicular coordinates of the line's connection
+            // points on the lower-id / higher-id rectangle's facing edge:
+            let pair = (line.from.min(line.to), line.from.max(line.to));
+            let orient = *orient_cache.entry(pair).or_insert_with(|| pair_orient(&by_id, pair));
+            let lo_point = if line.from == pair.0 { from } else { to };
+            let hi_point = if line.from == pair.0 { to } else { from };
+            let (p_a, p_b) = if from_edge <= 1 {
+                (lo_point.y, hi_point.y)
             } else {
-                (line.to, line.from)
+                (lo_point.x, hi_point.x)
             };
-            match channels.iter_mut().find(|(a, b, _)| *a == lo && *b == hi) {
-                Some(channel) => channel.2.push(line.id),
-                None => channels.push((lo, hi, vec![line.id])),
-            }
+            let (points, dashed) = grid.route(from, to, from_edge, to_edge, pair, orient, p_a, p_b);
+            routes.push((line.id, LineShape { points, dashed }));
         }
-        channels
+        routes.sort_by_key(|(id, _)| *id);
+        Self { routes }
     }
 
-    /// `line`'s endpoints — one on each endpoint rectangle, connecting
-    /// at a 90° angle (the rule above), or `None` if either endpoint
-    /// rectangle is missing from the snapshot (checked first, as before).
-    pub(crate) fn endpoints_of(&self, line: &Line) -> Option<(egui::Pos2, egui::Pos2)> {
-        let from = self.index_of(line.from)?;
-        let to = self.index_of(line.to)?;
-        Some((
-            self.endpoint_on(from, to, true, line),
-            self.endpoint_on(to, from, false, line),
-        ))
-    }
-
-    /// `line`'s shape — the two 90°-connected endpoints (as
-    /// [`endpoints_of`]) plus the 90° bend(s) between them when they
-    /// do not share a row/column ([`line_bends`] — all `None` = the
-    /// straight case) — or `None` if either endpoint rectangle is
-    /// missing from the snapshot.
+    /// `line`'s on-screen points — the polyline the render and hit-test
+    /// code draw (first point = the `from` connection, last = the `to`
+    /// connection) — or `None` if either endpoint rectangle is missing
+    /// from the snapshot.
     pub(crate) fn shape_of(&self, line: &Line) -> Option<LineShape> {
-        let (from, to) = self.endpoints_of(line)?;
-        let (mode, dominant_x) = self.mode_of(line)?;
-        // The two-bend line's bend coordinate — its staggered one
-        // ([`assign_bends`]) or the midpoint between its facing edges
-        // (a line alone on its channel — the default):
-        let midpoint = if dominant_x {
-            (from.x + to.x) / 2.0
-        } else {
-            (from.y + to.y) / 2.0
-        };
-        let bend_coord = self.bend_coord_of(line.id).unwrap_or(midpoint);
-        Some(LineShape {
-            bends: line_bends(from, to, mode, dominant_x, bend_coord),
+        let idx = self
+            .routes
+            .binary_search_by(|(id, _)| id.cmp(&line.id))
+            .ok()
+            .map(|i| &self.routes[i].1)?;
+        Some(idx.clone())
+    }
+
+    /// The Line tool's preview shape: the route of a candidate line
+    /// between the rectangles `from` / `to` that **counts itself in the
+    /// spacing** — the candidate is appended to `lines` before the
+    /// router is built (with the sentinel id `u32::MAX`: line ids count
+    /// up from 1 — `AddState::next_line_id` — so the candidate cannot
+    /// collide with a placed line's id in the sort order), so the
+    /// preview shows the slot the line will have once placed. The
+    /// candidate's color is irrelevant to the routing (`DEFAULT_COLOR`
+    /// stands in). `None` if either endpoint rectangle is missing from
+    /// `squares`.
+    pub(crate) fn preview_shape(
+        squares: &[Rectangle],
+        lines: &[Line],
+        from: u32,
+        to: u32,
+    ) -> Option<LineShape> {
+        let candidate = Line {
+            id: u32::MAX,
             from,
             to,
-        })
-    }
-
-    /// `line_id`'s staggered bend coordinate (on its dominant axis) —
-    /// set by [`assign_bends`] — or `None` when the line bends at the
-    /// midpoint (the default).
-    fn bend_coord_of(&self, line_id: u32) -> Option<f32> {
-        self.bend
-            .binary_search_by(|(id, _)| id.cmp(&line_id))
-            .ok()
-            .map(|i| self.bend[i].1)
-    }
-
-    /// `line`'s [`LineMode`] and its dominant axis (the pair
-    /// [`shape_of`] uses for the bends) — `None` if either endpoint
-    /// rectangle is missing from the snapshot.
-    fn mode_of(&self, line: &Line) -> Option<(LineMode, bool)> {
-        let from_sq = self.by_id[self.index_of(line.from)?];
-        let to_sq = self.by_id[self.index_of(line.to)?];
-        let dominant_x =
-            (to_sq.center.x - from_sq.center.x).abs() >= (to_sq.center.y - from_sq.center.y).abs();
-        Some((line_mode(from_sq, to_sq), dominant_x))
-    }
-
-    /// `line`'s endpoint on the square at `a_idx` (its `from` square
-    /// when `is_from`, its `to` square otherwise): the point of the
-    /// edge the rule above assigns to that role — the one facing the
-    /// square at `b_idx` — where the line's slot lands — O(log L) in
-    /// the edge's occupant list. The line's key-rank is mapped through
-    /// the edge's slot permutation ([`slot_order`]), which the crossing
-    /// pass ([`swap_crossing_pairs`]) sets.
-    fn endpoint_on(&self, a_idx: usize, b_idx: usize, is_from: bool, line: &Line) -> egui::Pos2 {
-        let a = self.by_id[a_idx];
-        let (edge, key) = if is_from {
-            from_edge_and_key(a, self.by_id[b_idx])
-        } else {
-            to_edge_and_key(a, self.by_id[b_idx])
+            color: DEFAULT_COLOR,
         };
-        let occupants = &self.edges[a_idx][edge];
-        let rank = rank_in(occupants, key, line.id);
-        let slot = self.slot_order[a_idx][edge][rank];
-        position_on_edge(a, edge, (slot + 1) as f32 / (occupants.len() + 1) as f32)
-    }
-
-    /// The index of the square with `id` in the sorted `by_id` —
-    /// O(log S); `None` when the square is missing.
-    fn index_of(&self, id: u32) -> Option<usize> {
-        self.by_id.binary_search_by(|s| s.id.cmp(&id)).ok()
-    }
-
-    /// The total crossing count over all unordered line pairs — the
-    /// objective [`swap_crossing_pairs`] minimizes: every point shared
-    /// by a segment pair of the two lines (a proper crossing, an
-    /// endpoint touch or a collinear overlap — the inclusive test is
-    /// deliberate: the pass prefers fewer crossings, so counting
-    /// touches can never be the deciding mistake). A line whose shape
-    /// does not resolve (a missing endpoint rectangle) contributes
-    /// nothing.
-    fn total_crossings(&self, lines: &'a [Line]) -> usize {
-        let mut shapes = Vec::with_capacity(lines.len());
-        for line in lines {
-            if let Some(shape) = self.shape_of(line) {
-                shapes.push(shape);
-            }
-        }
-        let mut total = 0;
-        for i in 0..shapes.len() {
-            for j in i + 1..shapes.len() {
-                total += crossing_count(&shapes[i], &shapes[j]);
-            }
-        }
-        total
-    }
-
-    /// The channel's minimum pairwise line distance — the shortest
-    /// distance between any two of the channel's lines (under the
-    /// current [`bend`] assignment — [`shape_of`] reads it) — the
-    /// objective [`assign_bends`] maximizes, so the channel's lines do
-    /// not come close (a near-miss) even when they do not literally
-    /// cross. A line whose shape does not resolve (a missing endpoint
-    /// rectangle) contributes nothing; with fewer than two resolved
-    /// lines the distance is `∞` (a channel here always holds two or
-    /// more, so this is a defensive default, not an expected value).
-    fn channel_separation(&self, lines: &'a [Line], line_ids: &[u32]) -> f32 {
-        let mut shapes: Vec<LineShape> = Vec::with_capacity(line_ids.len());
-        for id in line_ids {
-            let Some(line) = lines.iter().find(|l| l.id == *id) else {
-                continue;
-            };
-            if let Some(shape) = self.shape_of(line) {
-                shapes.push(shape);
-            }
-        }
-        let mut min = f32::INFINITY;
-        for i in 0..shapes.len() {
-            for j in (i + 1)..shapes.len() {
-                min = min.min(line_distance(&shapes[i], &shapes[j]));
-            }
-        }
-        min
-    }
-
-    /// The crossing swap pass — the last step of [`new`]: over the
-    /// edges holding two or more lines (the pass's scope — every other
-    /// edge keeps the key order), choose which line takes which slot so
-    /// the total crossing count ([`total_crossings`]) is as low as the
-    /// slot permutations allow: start every multi-line edge in the key
-    /// order and in a fixed edge order try each of that edge's slot
-    /// permutations' transpositions ([`slot_order`]), keeping the ones
-    /// that strictly lower the total — repeating full passes until one
-    /// lowers nothing (every accepted swap lowers a non-negative
-    /// integer, so the passes terminate; the fixed order and the
-    /// strict test make the outcome deterministic). With three or more
-    /// lines on an edge the identity order is not always crossing-free
-    /// (the key order along the edge and the slot order need not agree
-    /// with the lines' other-endpoint order), and the pass permutes the
-    /// edge's slots until it is as crossing-free as the transpositions
-    /// reach. The objective is global — not per edge against the
-    /// unswapped state — because lines that share both endpoint edges
-    /// (two lines between the same pair of rectangles) interact through
-    /// both: there the crossing-free outcome is a swap on exactly one
-    /// of the two edges, which a per-edge comparison would miss
-    /// (flipping both recreates the crossing). The even spacing along
-    /// every edge is unchanged (only which line gets which slot moves;
-    /// [`endpoint_on`] reads the permutation, so the sorted occupant
-    /// lists stay as-is).
-    fn swap_crossing_pairs(&mut self, lines: &'a [Line]) {
-        // The multi-line edges — the ones the descent acts on (an edge
-        // with fewer than two lines has no slot choice to make):
-        let mut multi: Vec<(usize, usize)> = Vec::new();
-        for (a_idx, edges) in self.edges.iter().enumerate() {
-            for (e_idx, edge) in edges.iter().enumerate() {
-                if edge.len() >= 2 {
-                    multi.push((a_idx, e_idx));
-                }
-            }
-        }
-        if multi.is_empty() {
-            return;
-        }
-        let mut current = self.total_crossings(lines);
-        let mut improved = true;
-        while improved {
-            improved = false;
-            for &(a_idx, e_idx) in &multi {
-                let n = self.slot_order[a_idx][e_idx].len();
-                for i in 0..n {
-                    for j in (i + 1)..n {
-                        self.slot_order[a_idx][e_idx].swap(i, j);
-                        let candidate = self.total_crossings(lines);
-                        if candidate < current {
-                            current = candidate;
-                            improved = true;
-                        } else {
-                            self.slot_order[a_idx][e_idx].swap(i, j);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// The bend-stagger pass — the last step of [`new`]: two-bend lines
-    /// sharing a **channel** — the same unordered pair of endpoint
-    /// rectangles, hence the same two facing edges along the same
-    /// dominant axis — would all otherwise bend at the midpoint between
-    /// those edges and overlap. For a channel with `k` lines, the bends
-    /// are staggered onto the `k` evenly-spaced coordinates
-    /// `lo + (i + 1) · gap / (k + 1)` (`lo`/`hi` the facing edges'
-    /// positions on the dominant axis, `gap = hi − lo` — the same
-    /// `i/(n + 1)` spacing as the edge slots, so the bends and both
-    /// edges stay evenly apart), and those coordinates are assigned to
-    /// the lines to maximize the channel's minimum pairwise line
-    /// distance ([`channel_separation`]) — so the channel's lines stay
-    /// as far apart as the slots allow and do not come close (a
-    /// near-miss) even when they do not literally cross. A channel of
-    /// at most [`EXHAUSTIVE_CHANNEL_LIMIT`] lines gets the assignment by
-    /// **exhaustive search** over all `k!` permutations
-    /// ([`assign_bends_exhaustive`] — exact for every geometry); a
-    /// larger one by the greedy transposition descent
-    /// ([`assign_bends_descent`]). A line alone on its channel keeps the
-    /// midpoint (the default — no entry in [`bend`]).
-    fn assign_bends(&mut self, lines: &'a [Line]) {
-        // The channels ([`channels_of`]) — the unordered pair of
-        // endpoint ids → the channel's line ids (two-bend lines only;
-        // a line whose endpoint rectangle is missing resolves no mode
-        // and is skipped):
-        for (lo_id, hi_id, line_ids) in self.channels_of(lines) {
-            if line_ids.len() < 2 {
-                continue; // alone on its channel → the midpoint (default)
-            }
-            let Some(a_idx) = self.index_of(lo_id) else {
-                continue;
-            };
-            let Some(b_idx) = self.index_of(hi_id) else {
-                continue;
-            };
-            let (a, b) = (self.by_id[a_idx], self.by_id[b_idx]);
-            let dominant_x = (b.center.x - a.center.x).abs() >= (b.center.y - a.center.y).abs();
-            // The two facing edges' positions on the dominant axis —
-            // the interval `lo..hi` the bends live in (it is `hi − lo`
-            // wide when the rectangles are separated and `lo − hi` wide
-            // when they overlap — the staggering formula below handles
-            // both, placing the bends between the edges either way):
-            let (lo, hi) = if dominant_x {
-                let (left, right) = if a.center.x <= b.center.x {
-                    (a, b)
-                } else {
-                    (b, a)
-                };
-                (left.rect().max.x, right.rect().min.x)
-            } else {
-                let (top, bottom) = if a.center.y <= b.center.y {
-                    (a, b)
-                } else {
-                    (b, a)
-                };
-                (top.rect().max.y, bottom.rect().min.y)
-            };
-            let (lo, hi) = (lo.min(hi), lo.max(hi));
-            let k = line_ids.len();
-            let gap = hi - lo;
-            let coords: Vec<f32> = (0..k)
-                .map(|i| lo + (i as f32 + 1.0) * gap / (k as f32 + 1.0))
-                .collect();
-            // Assign the channel's coordinates to its lines: exhaustively
-            // for a channel of at most [`EXHAUSTIVE_CHANNEL_LIMIT`] lines
-            // (exact for every geometry), greedily for a larger one:
-            if k <= EXHAUSTIVE_CHANNEL_LIMIT {
-                self.assign_bends_exhaustive(lines, &line_ids, &coords);
-            } else {
-                self.assign_bends_descent(lines, &line_ids, &coords);
-            }
-        }
-        self.bend.sort_by_key(|x| x.0);
-    }
-
-    /// Assign the channel's bend coordinates to its lines by **exhaustive
-    /// search** over all `k!` permutations ([`next_permutation`], in
-    /// lexicographic order): keep the assignment maximizing the channel's
-    /// minimum pairwise line distance ([`channel_separation`]); ties keep
-    /// the first (lexicographically smallest) permutation, so the outcome
-    /// is deterministic. Exact for every geometry — unlike the greedy
-    /// transposition descent ([`assign_bends_descent`]), which can stall
-    /// on a plateau of equal scores: the user's `squares.svg` repro (three
-    /// lines between one pair) has its separation-maximizing assignment a
-    /// 3-cycle away from the key order, unreachable by any single
-    /// strictly-improving swap, so the descent leaves the lines ~0.17 px
-    /// apart (a visible overlap) where the search finds the ~4 px one.
-    fn assign_bends_exhaustive(&mut self, lines: &'a [Line], line_ids: &[u32], coords: &[f32]) {
-        let mut perm: Vec<usize> = (0..line_ids.len()).collect();
-        let mut best: Vec<usize> = perm.clone();
-        let mut best_score = {
-            let cs: Vec<f32> = best.iter().map(|&p| coords[p]).collect();
-            self.set_channel_bends(lines, line_ids, &cs)
-        };
-        while next_permutation(&mut perm) {
-            let cs: Vec<f32> = perm.iter().map(|&p| coords[p]).collect();
-            let score = self.set_channel_bends(lines, line_ids, &cs);
-            if score > best_score {
-                best_score = score;
-                best = perm.clone();
-            }
-        }
-        // Apply the best assignment — every `set_channel_bends` call left
-        // `bend` holding the last candidate scored, not the best:
-        let cs: Vec<f32> = best.iter().map(|&p| coords[p]).collect();
-        self.set_channel_bends(lines, line_ids, &cs);
-    }
-
-    /// Assign the channel's bend coordinates to its lines by the greedy
-    /// transposition descent (the fallback for a channel larger than
-    /// [`EXHAUSTIVE_CHANNEL_LIMIT`], where `k!` permutations would be
-    /// too many to enumerate per build): the lines (in id order) start on
-    /// the coordinates (in order); a fixed-order scan of line pairs swaps
-    /// two lines' coordinates whenever the swap strictly raises the
-    /// channel's minimum pairwise line distance ([`channel_separation`])
-    /// — repeating full passes until one swaps nothing (every accepted
-    /// swap raises the objective, which is bounded above over the finite
-    /// set of permutations, so the passes terminate; the fixed order and
-    /// the strict test make the outcome deterministic). Can stall on a
-    /// plateau of equal scores — see [`assign_bends_exhaustive`].
-    fn assign_bends_descent(&mut self, lines: &'a [Line], line_ids: &[u32], coords: &[f32]) {
-        let k = line_ids.len();
-        let mut perm: Vec<usize> = (0..k).collect();
-        let mut current = {
-            let cs: Vec<f32> = perm.iter().map(|&p| coords[p]).collect();
-            self.set_channel_bends(lines, line_ids, &cs)
-        };
-        let mut improved = true;
-        while improved {
-            improved = false;
-            for i in 0..k {
-                for j in (i + 1)..k {
-                    perm.swap(i, j);
-                    let cs: Vec<f32> = perm.iter().map(|&p| coords[p]).collect();
-                    let candidate = self.set_channel_bends(lines, line_ids, &cs);
-                    if candidate > current {
-                        current = candidate;
-                        improved = true;
-                    } else {
-                        perm.swap(i, j);
-                    }
-                }
-            }
-        }
-        // Re-apply the best assignment — every `set_channel_bends` call
-        // left `bend` holding the last candidate scored, not the best:
-        let cs: Vec<f32> = perm.iter().map(|&p| coords[p]).collect();
-        self.set_channel_bends(lines, line_ids, &cs);
-    }
-
-    /// Set the bend coordinate of each line in `ids` to the matching
-    /// coordinate in `coords` (both parallel) in [`bend`], and return
-    /// the resulting channel separation (the minimum pairwise line
-    /// distance, [`channel_separation`]) — the objective
-    /// [`assign_bends`] maximizes (the other channels' bends stay put).
-    fn set_channel_bends(&mut self, lines: &'a [Line], ids: &[u32], coords: &[f32]) -> f32 {
-        self.bend.retain(|(id, _)| !ids.contains(id));
-        for (id, c) in ids.iter().zip(coords.iter()) {
-            let pos = self.bend.partition_point(|(existing, _)| *existing < *id);
-            self.bend.insert(pos, (*id, *c));
-        }
-        self.channel_separation(lines, ids)
+        let mut all = lines.to_vec();
+        all.push(candidate);
+        Self::new(squares, &all).shape_of(&candidate)
     }
 }
 
-/// The edge of the line's `from` rectangle `a` the line leaves from
-/// (index 0 = left, 1 = right, 2 = top, 3 = bottom), and its `to`
+/// The edge of the line's rectangle `a` the line meets, and the other
 /// rectangle `c`'s key along that edge — `c.center.y` on a vertical
 /// edge, `c.center.x` on a horizontal one (the occupant ordering): the
-/// `from` rectangle always keeps the edge facing `c` along the
-/// **dominant axis** of the center-to-center direction — left/right
-/// when the centers share a row or differ more along x (a tie goes to
-/// x), top/bottom otherwise — so the segment leaving `a` is
+/// edge facing `c`'s center along the **dominant** center-to-center
+/// axis (left/right when the centers differ more along x — a tie goes
+/// to x — top/bottom otherwise), so the segment leaving `a` is
 /// perpendicular to it.
-fn from_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
+fn facing_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
     let dx = c.center.x - a.center.x;
     let dy = c.center.y - a.center.y;
-    if dy == 0.0 || dx.abs() >= dy.abs() {
+    if dx.abs() >= dy.abs() {
         (if dx >= 0.0 { 1 } else { 0 }, c.center.y)
     } else {
         (if dy >= 0.0 { 3 } else { 2 }, c.center.x)
     }
 }
 
-/// The edge of the line's `to` rectangle `a` the line lands on (index
-/// 0 = left, 1 = right, 2 = top, 3 = bottom), and its `from` rectangle
-/// `c`'s key along that edge — `c.center.y` on a vertical edge,
-/// `c.center.x` on a horizontal one (the occupant ordering): the
-/// complement of [`from_edge_and_key`] — the segment arriving at `a`
-/// must be perpendicular to its edge too: on the **dominant** axis's
-/// edge in the straight and two-bend cases, on the **other** axis's
-/// edge in the single-bend case — which the line's [`line_mode`]
-/// decides (a tie between the axes goes to x).
-fn to_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
-    let dx = a.center.x - c.center.x;
-    let dy = a.center.y - c.center.y;
-    // The `to` edge is on the dominant axis except in the single-bend
-    // case, where it is on the other axis:
-    let on_dominant_axis = line_mode(c, a) != LineMode::Bend1;
-    let to_is_x_edge = on_dominant_axis == (dx.abs() >= dy.abs());
-    if to_is_x_edge {
-        (if dx >= 0.0 { 0 } else { 1 }, c.center.y)
+/// The pair's travel orientation (the module docs' *No overlap, no
+/// crossing*): the sign of the higher-id rectangle's facing-edge
+/// coordinate minus the lower-id rectangle's, along the turn axis — the
+/// direction a line from the lower-id to the higher-id rectangle
+/// travels along that axis. ±1, except 0 when the two facing edges
+/// coincide (the degenerate gap — the turn order is then free):
+fn pair_orient(by_id: &[&Rectangle], pair: (u32, u32)) -> f32 {
+    let find = |id: u32| by_id.binary_search_by(|s| s.id.cmp(&id)).map(|i| by_id[i]);
+    let (Ok(lo), Ok(hi)) = (find(pair.0), find(pair.1)) else {
+        return 0.0; // an endpoint rectangle is missing — the line is skipped
+    };
+    let (e_lo, _) = facing_edge_and_key(lo, hi);
+    let (e_hi, _) = facing_edge_and_key(hi, lo);
+    (edge_coord_along_turn_axis(hi, e_hi) - edge_coord_along_turn_axis(lo, e_lo)).signum()
+}
+
+/// A rectangle's facing-edge coordinate along the turn axis — the x of a
+/// vertical edge (0 = left, 1 = right), the y of a horizontal one
+/// (2 = top, 3 = bottom): the coordinate the pair's orientation
+/// compares (see [`pair_orient`]):
+fn edge_coord_along_turn_axis(a: &Rectangle, edge: usize) -> f32 {
+    let p = position_on_edge(a, edge, 0.5);
+    if edge <= 1 {
+        p.x
     } else {
-        (if dy >= 0.0 { 2 } else { 3 }, c.center.x)
+        p.y
     }
-}
-
-/// The connection mode of a line between its `from` rectangle and its
-/// `to` rectangle — it decides the `to` rectangle's edge
-/// ([`to_edge_and_key`]) and the bend(s) between the endpoints
-/// ([`line_bends`]):
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum LineMode {
-    /// The centers share a row or column — the straight segment.
-    Straight,
-    /// One 90° bend — the `to` edge on the other axis.
-    Bend1,
-    /// Two 90° bends around the midpoint between the facing edges —
-    /// the span-overlap fallback.
-    Bend2,
-}
-
-/// The line's [`LineMode`] for the `from` rectangle `a` and the `to`
-/// rectangle `b`:
-///
-/// [`LineMode::Straight`] when the centers share a row or column.
-/// Otherwise [`LineMode::Bend1`] — unless the two rectangles' **spans
-/// overlap with positive length on at least one axis**
-/// ([`spans_overlap`]): then the line falls back to the facing edges
-/// with two bends ([`LineMode::Bend2`]).
-///
-/// The overlap test is what makes the single bend safe: its corner is
-/// `(to.x, from.y)` (dominant x) or `(from.x, to.y)` (dominant y) —
-/// built from the **endpoint** coordinates, which spread over the whole
-/// edge when several lines share it. That corner can sit on or inside
-/// one of the rectangles exactly when the two rectangles' spans overlap
-/// on at least one axis — even when the *centers* do not overlap (the
-/// user's `squares.svg` repro: the facing edges overlap by 45% of the
-/// width while each center sits ~0.8 px outside the other's span) — so
-/// the single bend's corner and its arriving segment would run through
-/// the rectangle's interior. When the spans do not overlap (or only
-/// touch), the corner stays outside both rectangles for every slot
-/// assignment and the single bend is clean: the endpoint slots are
-/// strictly inside their edges, so the corner can never land exactly on
-/// a touching edge.
-///
-/// (Direction-sensitive: `a` and `b` are the line's from/to rectangles —
-/// the dominant axis, and hence which pair of edges faces, follows the
-/// line's order. The overlap test itself is symmetric: it only compares
-/// the two rectangles' spans.)
-fn line_mode(a: &Rectangle, b: &Rectangle) -> LineMode {
-    let dx = b.center.x - a.center.x;
-    let dy = b.center.y - a.center.y;
-    if dx == 0.0 || dy == 0.0 {
-        return LineMode::Straight;
-    }
-    if spans_overlap(a, b) {
-        LineMode::Bend2
-    } else {
-        LineMode::Bend1
-    }
-}
-
-/// Whether the two rectangles' spans overlap with **positive length** on
-/// at least one axis — the [`LineMode::Bend2`] trigger (see [`line_mode`]).
-///
-/// This is exactly the condition for the single-bend corner to be able to
-/// land on or inside one of the two rectangles: the corner is built from
-/// one endpoint coordinate on each rectangle's edge, and those coordinates
-/// spread over the whole edge when several lines share it, so a slot can
-/// fall inside the other rectangle's span whenever the spans overlap on
-/// that axis. When they do, the line must use the facing edges with two
-/// bends instead.
-///
-/// Exactly touching spans (a zero-length intersection) do not count: the
-/// endpoint slots are strictly inside their edges (at `i / (n + 1)` of the
-/// edge, never at an endpoint), so the corner can never land exactly on
-/// the touching edge — touching pairs stay on the clean single bend.
-///
-/// The test is symmetric — a property of the rectangle pair alone (not of
-/// the lines between them) — so the mode is stable while lines come and go.
-fn spans_overlap(a: &Rectangle, b: &Rectangle) -> bool {
-    let (ra, rb) = (a.rect(), b.rect());
-    let x_overlap = ra.min.x < rb.max.x && rb.min.x < ra.max.x;
-    let y_overlap = ra.min.y < rb.max.y && rb.min.y < ra.max.y;
-    x_overlap || y_overlap
-}
-
-/// The on-screen shape of a line — the two 90°-connected endpoints (as
-/// resolved by [`LineRouter::endpoints_of`]) and the 90°
-/// bend(s) between them ([`line_bends`] — all `None` = the straight
-/// case: the line is the segment between the two endpoints).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct LineShape {
-    /// The endpoint on the `line.from` square (perpendicular to its edge).
-    pub(crate) from: egui::Pos2,
-    /// The endpoint on the `line.to` square (perpendicular to its edge).
-    pub(crate) to: egui::Pos2,
-    /// The bends between them — `[None, None]` straight, `[Some(bend),
-    /// None]` the single-bend case, `[Some(b1), Some(b2)]` the
-    /// two-bend fallback (see [`line_bends`]).
-    pub(crate) bends: [Option<egui::Pos2>; 2],
-}
-
-/// The 90° bend(s) between the endpoints of a line in `mode` — all
-/// `None` for [`LineMode::Straight`] (the line is the segment between
-/// the endpoints), one for [`LineMode::Bend1`], two for
-/// [`LineMode::Bend2`] — `dominant_x` as in [`line_mode`] (it picks
-/// the corner positions):
-///
-/// - `Bend1`: the single corner at `(to.x, from.y)` for a dominant-x
-///   line, `(from.x, to.y)` otherwise — the same corner the old rule
-///   used (the `to` edge is on the other axis, so the segment at each
-///   endpoint is perpendicular to its rectangle's edge).
-/// - `Bend2`: the two corners on `bend_coord`, the line's staggered
-///   bend coordinate (on the dominant axis — the midpoint between the
-///   facing edges for a line alone on its channel, an evenly-spaced
-///   position for one sharing its channel — see
-///   [`LineRouter::assign_bends`]): `(bend_coord, from.y)` and
-///   `(bend_coord, to.y)` for a dominant-x line, `(from.x,
-///   bend_coord)` and `(to.x, bend_coord)` otherwise — every segment
-///   horizontal or vertical, every junction 90°.
-///
-/// (Direction-sensitive: the corner positions follow the line's
-/// from/to order — the same direction-sensitivity as [`line_mode`].)
-fn line_bends(
-    from: egui::Pos2,
-    to: egui::Pos2,
-    mode: LineMode,
-    dominant_x: bool,
-    bend_coord: f32,
-) -> [Option<egui::Pos2>; 2] {
-    match mode {
-        LineMode::Straight => [None, None],
-        LineMode::Bend1 => [
-            Some(if dominant_x {
-                egui::pos2(to.x, from.y)
-            } else {
-                egui::pos2(from.x, to.y)
-            }),
-            None,
-        ],
-        LineMode::Bend2 => {
-            if dominant_x {
-                [
-                    Some(egui::pos2(bend_coord, from.y)),
-                    Some(egui::pos2(bend_coord, to.y)),
-                ]
-            } else {
-                [
-                    Some(egui::pos2(from.x, bend_coord)),
-                    Some(egui::pos2(to.x, bend_coord)),
-                ]
-            }
-        }
-    }
-}
-
-/// `id`'s 0-based rank in a sorted occupant list (the sort order of
-/// [`LineRouter::new`]) — binary search by (key, id).
-fn rank_in(occupants: &[(f32, u32)], key: f32, id: u32) -> usize {
-    occupants
-        .binary_search_by(|(k, l)| k.total_cmp(&key).then(l.cmp(&id)))
-        .expect("LineRouter contract: `line` is one of `lines`")
-}
-
-/// Advance `perm` to the next permutation in lexicographic order —
-/// `false` once the last (descending) one was yielded — the enumeration
-/// behind [`LineRouter::assign_bends_exhaustive`]:
-///
-/// 1. find the longest non-increasing suffix — the element before it
-///    (`pivot`) is the one to raise;
-/// 2. swap `pivot` with the smallest element to its right that is
-///    larger than it;
-/// 3. reverse the suffix (the smallest order from there on).
-///
-/// Starting from the identity permutation, the sequence of calls yields
-/// every permutation of `0..n` exactly once, in lexicographic order.
-fn next_permutation(perm: &mut [usize]) -> bool {
-    let n = perm.len();
-    if n < 2 {
-        return false;
-    }
-    // 1. the pivot: the first element of the longest non-increasing
-    //    suffix — `perm[i - 1]` is the largest value that still has a
-    //    larger one to its right:
-    let mut i = n - 1;
-    while i > 0 && perm[i - 1] >= perm[i] {
-        i -= 1;
-    }
-    if i == 0 {
-        return false; // the whole list is non-increasing — the last permutation
-    }
-    let pivot = perm[i - 1];
-    // 2. the smallest element right of the pivot that is larger than it:
-    let mut j = n - 1;
-    while perm[j] <= pivot {
-        j -= 1;
-    }
-    perm.swap(i - 1, j);
-    // 3. the suffix in its smallest order:
-    perm[i..].reverse();
-    true
 }
 
 /// A point `fraction` of the way along a square's edge — `0.0` at the
 /// edge's start (top for a vertical edge, left for a horizontal one),
 /// `1.0` at its end — the slot position of a line on the edge (the
-/// point-of-edge math of [`LineRouter::endpoint_on`]):
+/// point-of-edge math of [`LineRouter::new`]):
 fn position_on_edge(a: &Rectangle, edge: usize, fraction: f32) -> egui::Pos2 {
     let ra = a.rect();
     match edge {
@@ -891,50 +465,699 @@ fn position_on_edge(a: &Rectangle, edge: usize, fraction: f32) -> egui::Pos2 {
     }
 }
 
-/// The line's on-screen segments — the endpoints joined through its
-/// bends (one segment for a straight line, two for the single-bend
-/// case, three for the two-bend fallback):
-fn shape_segments(shape: &LineShape) -> Vec<[egui::Pos2; 2]> {
-    let mut pts = vec![shape.from];
-    for bend in shape.bends.iter().flatten() {
-        pts.push(*bend);
-    }
-    pts.push(shape.to);
-    (0..pts.len() - 1).map(|i| [pts[i], pts[i + 1]]).collect()
+/// The routing grid — two sorted, de-duplicated coordinate lists (the
+/// vertical grid lines `xs` — constant x — and the horizontal ones
+/// `ys` — constant y), seeded from the connection points, plus the
+/// occupancy: the exclusive-resource bookkeeping that makes overlap and
+/// proper crossing of *chosen* travel impossible. Every occupied
+/// stretch of a grid line is marked used by the line that runs through
+/// it; a line's turn travel is placed only where the occupancy says it
+/// is free. The stretches are tracked as exact intervals per grid line,
+/// keyed by the grid line's coordinate (not by an index — grid lines
+/// are inserted while the lines are routed, and a coordinate key never
+/// shifts): two lines can then never share a location on a turn line.
+/// The grid crossings the routed lines have touched are tracked the same
+/// way ([`Grid::touched_crossings`]): at most one line touches any of
+/// them.
+struct Grid {
+    /// The vertical grid lines (constant x), sorted and de-duplicated
+    /// within [`EPS`]: seeded from the connection points on horizontal
+    /// rectangle edges (2 = top, 3 = bottom), grown by the turn-line
+    /// refinement.
+    xs: Vec<f32>,
+    /// The horizontal grid lines (constant y), sorted and de-duplicated
+    /// within [`EPS`]: seeded from the connection points on vertical
+    /// rectangle edges (0 = left, 1 = right), grown by the turn-line
+    /// refinement.
+    ys: Vec<f32>,
+    /// Occupied stretches — key `(axis, coord_bits)`: `axis` 0 = a
+    /// vertical grid line (constant x = the coordinate), 1 = a
+    /// horizontal one (constant y); `coord_bits` is the bit pattern of
+    /// the grid line the coordinate belongs to — its cluster
+    /// representative within [`EPS`] ([`Grid::grid_coord`]), so a
+    /// stretch recorded at a raw connection-point coordinate is visible
+    /// to the lookups at the grid line it clustered into. The value is
+    /// the list of occupied stretches `(start, end)` in world
+    /// coordinates along the grid line (a forced travel's whole span or
+    /// a turn travel's span).
+    stretches: HashMap<(u8, u32), Vec<(f32, f32)>>,
+    /// The per-rect-pair ordering state — key `(lo_id, hi_id)` (the
+    /// pair's two endpoint rectangle ids, low first): the value is the
+    /// `(turn, p_a, p_b)` of the pair's most recently routed line — its
+    /// turn coordinate and the perpendicular coordinates of its
+    /// connection points on the lower-id / higher-id rectangle's facing
+    /// edge. The state keeps each pair's turn lines ordered like their
+    /// connection points (see the module docs' *No overlap, no
+    /// crossing*): each new line of the pair compares its own connection
+    /// points against the pair's last line, derives the arrangement
+    /// sign and orders its turn candidates accordingly.
+    pair_state: HashMap<(u32, u32), (f32, f32, f32)>,
+    /// The turn coordinates of the routed lines — key `(axis, coord_bits)`
+    /// (`axis` 0 = a vertical grid line, constant x; 1 = a horizontal one,
+    /// constant y; `coord_bits` = the turn coordinate's bit pattern).
+    /// **Exclusive**: each line's turn travel is placed on a grid line no
+    /// other line turns on. Two lines sharing one turn coordinate is
+    /// occupancy-legal while their travels along it are span-disjoint — but
+    /// the shared coordinate collapses the ordering degrees of freedom the
+    /// per-pair rule needs (see the module docs' *No overlap, no
+    /// crossing*): a later line whose rule demands a turn on the far side
+    /// of the shared coordinate then has no room, and its crossing becomes
+    /// forced. Exclusive turn coordinates keep every line's ordering room
+    /// intact.
+    turn_coords: HashSet<(u8, u32)>,
+    /// The grid crossings the routed lines have touched — key
+    /// `(x_bits, y_bits)`: the bit patterns of a vertical grid line's x
+    /// and a horizontal grid line's y, both at their cluster
+    /// representatives within [`EPS`] ([`Grid::grid_coord`] — the same
+    /// canonicalization the occupancy keys use). **At most one line per
+    /// crossing** (the user requirement — the module docs' *One line per
+    /// grid crossing*): every line's resolved path records the crossings
+    /// it passes through ([`Grid::record_touches`]), and a line's turn
+    /// travel is placed only where none of its crossings is already owned
+    /// ([`Grid::travel_touches_owned`]).
+    touched_crossings: HashSet<(u32, u32)>,
 }
 
-/// The number of the two lines' segment pairs (every segment of one
-/// against every segment of the other) that share a point — the
-/// crossing count behind
-/// [`LineRouter::swap_crossing_pairs`]:
-fn crossing_count(l1: &LineShape, l2: &LineShape) -> usize {
-    let (s1, s2) = (shape_segments(l1), shape_segments(l2));
-    let mut count = 0;
-    for p in &s1 {
-        for q in &s2 {
-            if segments_intersect(p[0], p[1], q[0], q[1]) {
-                count += 1;
+impl Grid {
+    fn new() -> Self {
+        Self {
+            xs: Vec::new(),
+            ys: Vec::new(),
+            stretches: HashMap::new(),
+            pair_state: HashMap::new(),
+            turn_coords: HashSet::new(),
+            touched_crossings: HashSet::new(),
+        }
+    }
+
+    /// Seed the grid from a connection point (the seeding rule): a
+    /// connection point on a *vertical* edge (0 = left, 1 = right) puts
+    /// a horizontal grid line (constant y) at its y — the line's travel
+    /// off that edge runs along it; a connection point on a *horizontal*
+    /// edge (2 = top, 3 = bottom) puts a vertical grid line (constant
+    /// x) at its x.
+    fn seed_connection_point(&mut self, edge: usize, p: egui::Pos2) {
+        if edge <= 1 {
+            Self::insert_sorted(&mut self.ys, p.y);
+        } else {
+            Self::insert_sorted(&mut self.xs, p.x);
+        }
+    }
+
+    /// Insert `v` into the sorted, de-duplicated coordinate list
+    /// `coords`: a coordinate within [`EPS`] of an existing one *is*
+    /// that grid line (the list keeps the first of each cluster), so
+    /// near-duplicate connection points never produce a degenerate grid
+    /// line pair.
+    fn insert_sorted(coords: &mut Vec<f32>, v: f32) {
+        let i = coords.partition_point(|c| *c < v);
+        if i > 0 && (v - coords[i - 1]).abs() <= EPS {
+            return; // the grid line already exists (just below)
+        }
+        if i < coords.len() && (coords[i] - v).abs() <= EPS {
+            return; // the grid line already exists (just above)
+        }
+        coords.insert(i, v);
+    }
+
+    /// The grid-line coordinates on one axis: `axis` 0 = the vertical
+    /// grid lines (constant x), 1 = the horizontal ones (constant y).
+    fn grid_lines(&self, axis: u8) -> &[f32] {
+        if axis == 0 {
+            &self.xs
+        } else {
+            &self.ys
+        }
+    }
+
+    /// The grid line `v` belongs to on `axis` — the cluster
+    /// representative within [`EPS`] (`insert_sorted` keeps the first of
+    /// each cluster). The occupancy and crossing bookkeeping keys at
+    /// representatives: a stretch recorded at a connection-point
+    /// coordinate that deduped into a cluster must be visible to the
+    /// lookups at the cluster's grid line (`stretch_free` /
+    /// `crosses_occupied` / `travel_touches_owned` query *grid-line*
+    /// coordinates), or the two near-duplicate coordinates would hide
+    /// each other's occupancy. Returns `v` itself when no grid line is
+    /// within `EPS` (cannot happen for the seeded connection-point
+    /// coordinates — seeding put them in the lists — but keeps the
+    /// function total).
+    fn grid_coord(&self, axis: u8, v: f32) -> f32 {
+        let coords = self.grid_lines(axis);
+        let i = coords.partition_point(|c| *c < v);
+        if i > 0 && (v - coords[i - 1]).abs() <= EPS {
+            return coords[i - 1];
+        }
+        if i < coords.len() && (coords[i] - v).abs() <= EPS {
+            return coords[i];
+        }
+        v
+    }
+
+    /// Whether the stretch `[a, b]` (world coordinates, `a <= b`) along
+    /// the grid line `coord` (axis `axis`) is free — no occupied
+    /// stretch on that grid line overlaps it (stretch ends touching at
+    /// a single point do not overlap).
+    fn stretch_free(&self, axis: u8, coord: f32, a: f32, b: f32) -> bool {
+        self.stretches
+            .get(&(axis, coord.to_bits()))
+            .is_none_or(|occupied| !occupied.iter().any(|&(o0, o1)| o0 < b && a < o1))
+    }
+
+    /// Whether a travel along the grid line `coord` (axis `axis`)
+    /// spanning `span` properly crosses an occupied stretch: the travel
+    /// crosses every perpendicular grid line whose coordinate lies
+    /// strictly inside `span` — at a point another line's travel runs
+    /// through, that would be a visible "+" crossing, so the travel is
+    /// only free where none of those occupied stretches covers `coord`.
+    fn crosses_occupied(&self, axis: u8, coord: f32, span: (f32, f32)) -> bool {
+        let perp: u8 = 1 - axis;
+        // The grid lines the travel crosses are the *other* axis's:
+        self.grid_lines(perp)
+            .iter()
+            .copied()
+            .any(|p| {
+                p > span.0
+                    && p < span.1
+                    && self
+                        .stretches
+                        .get(&(perp, p.to_bits()))
+                        .is_some_and(|occupied| occupied.iter().any(|&(o0, o1)| o0 < coord && coord < o1))
+            })
+    }
+
+    /// Mark the stretch `[a, b]` along the grid line `coord` (axis
+    /// `axis`) as used. The key is the grid line `coord` belongs to
+    /// ([`Grid::grid_coord`] — the cluster representative within
+    /// [`EPS`]), so a stretch recorded at a raw connection-point
+    /// coordinate is visible to the lookups at the grid line it
+    /// clustered into.
+    fn occupy_stretch(&mut self, axis: u8, coord: f32, a: f32, b: f32) {
+        let coord = self.grid_coord(axis, coord);
+        self.stretches
+            .entry((axis, coord.to_bits()))
+            .or_default()
+            .push((a.min(b), a.max(b)));
+    }
+
+    /// Whether a travel that would turn on the grid line `c` (axis
+    /// `axis`) between the connection points `from` and `to` touches a
+    /// grid crossing an earlier line already touched (the user
+    /// requirement: at most one line per grid crossing — the module
+    /// docs' *One line per grid crossing*). The travel's crossings: the
+    /// two forced rows (V→V: the connection points' y's) or columns
+    /// (H→H: the mirror image) through the connection points, from the
+    /// connection point out to the turn line, crossed with the grid lines
+    /// of the other axis, and the turn line's own travel span crossed
+    /// with the perpendicular grid lines — endpoints included (a bend
+    /// point is a crossing the travel touches):
+    fn travel_touches_owned(&self, axis: u8, c: f32, from: egui::Pos2, to: egui::Pos2) -> bool {
+        // Every key is looked up at its grid-line cluster representative
+        // (`grid_coord`) — the same canonicalization `record_touches`
+        // applied when recording — so a connection-point coordinate that
+        // deduped into a cluster still finds its owned crossings:
+        let c = self.grid_coord(axis, c);
+        if axis == 0 {
+            // V→V: the forced rows y = from.y / to.y run from the
+            // connection points' x out to the turn column c, and the turn
+            // column c runs between the rows:
+            let from_y = self.grid_coord(1, from.y).to_bits();
+            let to_y = self.grid_coord(1, to.y).to_bits();
+            let dep = (from.x.min(c), from.x.max(c));
+            let arr = (to.x.min(c), to.x.max(c));
+            let span = (from.y.min(to.y), from.y.max(to.y));
+            self.xs.iter().any(|&x| {
+                (dep.0 <= x && x <= dep.1
+                    && self.touched_crossings.contains(&(x.to_bits(), from_y)))
+                    || (arr.0 <= x && x <= arr.1
+                        && self.touched_crossings.contains(&(x.to_bits(), to_y)))
+            }) || self.ys.iter().any(|&y| {
+                span.0 <= y && y <= span.1 && self.touched_crossings.contains(&(c.to_bits(), y.to_bits()))
+            })
+        } else {
+            // H→H (the mirror image): the forced columns x = from.x /
+            // to.x run from the connection points' y out to the turn row
+            // c, and the turn row c runs between the columns:
+            let from_x = self.grid_coord(0, from.x).to_bits();
+            let to_x = self.grid_coord(0, to.x).to_bits();
+            let dep = (from.y.min(c), from.y.max(c));
+            let arr = (to.y.min(c), to.y.max(c));
+            let span = (from.x.min(to.x), from.x.max(to.x));
+            self.ys.iter().any(|&y| {
+                (dep.0 <= y && y <= dep.1
+                    && self.touched_crossings.contains(&(from_x, y.to_bits())))
+                    || (arr.0 <= y && y <= arr.1
+                        && self.touched_crossings.contains(&(to_x, y.to_bits())))
+            }) || self.xs.iter().any(|&x| {
+                span.0 <= x && x <= span.1 && self.touched_crossings.contains(&(x.to_bits(), c.to_bits()))
+            })
+        }
+    }
+
+    /// Record the grid crossings the resolved polyline touches (the user
+    /// requirement: at most one line per grid crossing — the module docs'
+    /// *One line per grid crossing*): a horizontal segment at row `y`
+    /// records the crossing `(x, y)` for every vertical grid line `x`
+    /// within its span, a vertical segment at column `x` records `(x, y)`
+    /// for every horizontal grid line `y` within its span (endpoints
+    /// included — a bend point is a crossing the travel touches). The
+    /// first line to touch a crossing owns it: later lines' turn travels
+    /// keep away from it ([`Grid::travel_touches_owned`]). The forced
+    /// touches — the rows or columns through a line's connection points —
+    /// are geometry: recorded like any other touch, so later lines keep
+    /// away from them too (the accepted forced-overlap class).
+    fn record_touches(&mut self, points: &[egui::Pos2]) {
+        for pair in points.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if (a.y - b.y).abs() <= EPS {
+                // Horizontal segment at row a.y, x span [min, max]:
+                let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
+                // The row is keyed at its grid-line cluster representative
+                // (`grid_coord` — the same canonicalization
+                // `travel_touches_owned` applies when looking up):
+                let row = self.grid_coord(1, a.y).to_bits();
+                for &x in &self.xs {
+                    if x0 <= x && x <= x1 {
+                        self.touched_crossings.insert((x.to_bits(), row));
+                    }
+                }
+            }
+            if (a.x - b.x).abs() <= EPS {
+                // Vertical segment at column a.x, y span [min, max]:
+                let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
+                // The column is keyed at its grid-line cluster representative
+                // (`grid_coord` — the same canonicalization
+                // `travel_touches_owned` applies when looking up):
+                let col = self.grid_coord(0, a.x).to_bits();
+                for &y in &self.ys {
+                    if y0 <= y && y <= y1 {
+                        self.touched_crossings.insert((col, y.to_bits()));
+                    }
+                }
             }
         }
     }
-    count
-}
 
-/// The shortest distance between the two lines — the minimum of
-/// [`crate::geom::segment_distance`] over every segment pair (every
-/// segment of one line against every segment of the other) — the objective
-/// [`LineRouter::channel_separation`] maximizes, so two lines
-/// sharing a channel stay as far apart as the slots allow and do not
-/// come close (a near-miss) even when they do not literally cross:
-fn line_distance(l1: &LineShape, l2: &LineShape) -> f32 {
-    let (s1, s2) = (shape_segments(l1), shape_segments(l2));
-    let mut min = f32::INFINITY;
-    for p in &s1 {
-        for q in &s2 {
-            min = min.min(segment_distance(p[0], p[1], q[0], q[1]));
+    /// Route one line: the polyline from its `from` connection point to
+    /// its `to` connection point, following the grid (see the module
+    /// docs) — or the straight dashed fallback when grid routing is
+    /// impossible (the empty stub band, or a failed grid-line insert —
+    /// the module docs' *Minimum stub, dashed fallback*). The facing
+    /// rule gives both endpoints the same
+    /// edge family (the rule is symmetric between the two rectangles),
+    /// so the line is either V→V — both connection points on vertical
+    /// edges, the travel a horizontal row, a vertical turn line, a
+    /// horizontal row — or H→H (the mirror image). The occupancy grows
+    /// monotonically as the lines are routed in id order: every travel
+    /// stretch the line takes is recorded once its polyline is resolved,
+    /// and so are the grid crossings its travel touches ([`Grid::
+    /// record_touches`]): at most one line touches any grid crossing. The
+    /// dashed fallback line is exempt — nothing is recorded for it.
+    ///
+    /// Returns the resolved points and whether the line is the dashed
+    /// fallback.
+    fn route(
+        &mut self,
+        from: egui::Pos2,
+        to: egui::Pos2,
+        from_edge: usize,
+        to_edge: usize,
+        pair: (u32, u32),
+        orient: f32,
+        p_a: f32,
+        p_b: f32,
+    ) -> (Vec<egui::Pos2>, bool) {
+        // The facing rule is symmetric between the two rectangles — both
+        // endpoints of a line always sit on edges of the same family (the
+        // rule compares the same |dx| / |dy| for both ends), so the edge
+        // family below is decided by `from_edge` alone:
+        debug_assert_eq!(
+            from_edge <= 1,
+            to_edge <= 1,
+            "the facing rule gives both endpoints of a line the same edge family"
+        );
+        // The direct case: the two connection points already share a row
+        // or a column — the line is the segment between them (the
+        // shortest path either way; it still touches both rectangles at
+        // 90°). The tolerance is the grid's [`EPS`] — the same one
+        // `insert_sorted` clusters grid lines within — so connection
+        // points the grid already treats as one line route direct instead
+        // of through the turn machinery (which would otherwise build a
+        // polyline with a near-degenerate segment between the two
+        // near-duplicate coordinates).
+        if (from.x - to.x).abs() <= EPS || (from.y - to.y).abs() <= EPS {
+            let points = vec![from, to];
+            self.record_touches(&points);
+            return (points, false);
+        }
+        // The turn coordinate's gap and the travel the line will run
+        // along the turn line: a V→V line turns on a vertical grid line
+        // (constant x) whose gap is the open interval between the two
+        // facing edges' x's, its span the connection points' y range;
+        // an H→H line mirrors this (the facing edges always face each
+        // other — the facing rule gives the two endpoints edges of
+        // opposite departure direction, except when the two rectangles'
+        // centers coincide, which makes the gap degenerate).
+        let (axis, lo, hi, span) = if from_edge <= 1 {
+            (
+                0u8,
+                from.x.min(to.x),
+                from.x.max(to.x),
+                (from.y.min(to.y), from.y.max(to.y)),
+            )
+        } else {
+            (
+                1u8,
+                from.y.min(to.y),
+                from.y.max(to.y),
+                (from.x.min(to.x), from.x.max(to.x)),
+            )
+        };
+        // The minimum-stub rule (the module docs' *Minimum stub, dashed
+        // fallback*): the travel from each connection point to the line's
+        // first 90° bend must be at least `MIN_STUB` — the turn
+        // coordinate must sit in the stub band `[lo + MIN_STUB, hi -
+        // MIN_STUB]` (the connection points sit on the facing edges at
+        // `lo` / `hi`, so a turn in the band keeps both ends' stubs at
+        // least `MIN_STUB`). The band is empty exactly when the gap
+        // between the facing edges is narrower than `2 * MIN_STUB` — no
+        // turn position can satisfy the rule then, and grid routing is
+        // impossible:
+        let band_lo = lo + MIN_STUB;
+        let band_hi = hi - MIN_STUB;
+        if band_lo > band_hi {
+            // The dashed fallback: the straight segment between the two
+            // connection points — no bends, not grid-following. The line
+            // is exempt from the grid's invariants: nothing is recorded
+            // for it, so it never affects other lines' routing.
+            return (vec![from, to], true);
+        }
+        // The pair's effective ordering key for this line (see the
+        // module docs): None when the turn order is free (the pair's
+        // first line, or an interleaved arrangement), Some((last_turn,
+        // kd_eff)) otherwise — the pair's last turn coordinate and the
+        // effective key direction the candidates are ordered by:
+        let key = self.pair_order_key(pair, orient, p_a, p_b);
+        let Some(turn) = self.turn_coord(axis, band_lo, band_hi, span, key, from, to) else {
+            // The dashed fallback — grid routing failed: the only
+            // `None`s left for `turn_coord` here (the empty stub band
+            // was handled above) are the insert path's two failures —
+            // the pair key excludes every sub-gap's midpoint (no
+            // placement on the side the order rule demands), or the
+            // chosen placement coincides with an existing grid line
+            // within `EPS`. The straight segment between the two
+            // connection points is what connects them then — but it is
+            // generally *diagonal* (the direct case above already took
+            // the axis-aligned ones), so it is flagged dashed like the
+            // empty-band fallback: not grid-following, exempt from the
+            // grid's invariants (nothing recorded — a diagonal segment
+            // records no axis-aligned touches anyway), so it never
+            // affects other lines' routing.
+            return (vec![from, to], true);
+        };
+        // This line becomes the pair's ordering anchor — the next line
+        // of the pair compares its own connection points against this
+        // line's (the module docs): the pair's turn lines come out
+        // ordered like their connection points, so their travel cannot
+        // cross. The turn coordinate is this line's exclusive grid line —
+        // no later line turns on it (`turn_coords`):
+        self.pair_state.insert(pair, (turn, p_a, p_b));
+        self.turn_coords.insert((axis, turn.to_bits()));
+        // The turn travel and the forced travel (the row or column
+        // through the connection points) — every stretch the line takes,
+        // recorded for the lines routed after it:
+        let (turn_a, turn_b) = span;
+        self.occupy_stretch(axis, turn, turn_a, turn_b);
+        let points = if axis == 0 {
+            // V→V: the forced travel runs along the rows through the
+            // connection points (from the edge out to the turn line):
+            self.occupy_stretch(1, from.y, from.x.min(turn), from.x.max(turn));
+            self.occupy_stretch(1, to.y, turn.min(to.x), turn.max(to.x));
+            vec![from, egui::pos2(turn, from.y), egui::pos2(turn, to.y), to]
+        } else {
+            // H→H (the mirror image): the forced travel runs along the
+            // columns through the connection points:
+            self.occupy_stretch(0, from.x, from.y.min(turn), from.y.max(turn));
+            self.occupy_stretch(0, to.x, turn.min(to.y), turn.max(to.y));
+            vec![from, egui::pos2(from.x, turn), egui::pos2(to.x, turn), to]
+        };
+        // The grid crossings this line's travel touches — recorded for
+        // the lines routed after it (at most one line per grid crossing,
+        // see the module docs' *One line per grid crossing*):
+        self.record_touches(&points);
+        (points, false)
+    }
+
+    /// The pair's effective ordering key for the line being routed (the
+    /// module docs' *No overlap, no crossing*): `None` when the turn
+    /// order is free — the pair has no routed line yet, or this line's
+    /// connection points interleave the pair's last line's on the facing
+    /// edges (the arrangement sign `s` is 0) — otherwise `Some((k, kd))`:
+    /// the pair's last turn coordinate `k` and the effective key
+    /// direction `kd = orient * s`. The rule the key enforces: the
+    /// crossing-free turn order of the pair's lines `i < j` (id =
+    /// routing order) is `sign(T_i - T_j) = orient * s_ij`; the
+    /// candidate order places each new turn on the side of the pair's
+    /// last turn the rule demands (`sign(T_new - T_last) = -kd`), and
+    /// the arrangement signs are one-sided, so the adjacent rules chain
+    /// transitively to every pair of the pair's lines.
+    fn pair_order_key(
+        &self,
+        pair: (u32, u32),
+        orient: f32,
+        p_a: f32,
+        p_b: f32,
+    ) -> Option<(f32, f32)> {
+        let Some(&(last_turn, last_p_a, last_p_b)) = self.pair_state.get(&pair) else {
+            return None; // the pair's first line — the order is free
+        };
+        // The arrangement sign `s` of this line against the pair's last
+        // line (the module docs' rule): +1 when this line's departure
+        // point on the lower-id rectangle sits before the last line's
+        // arrival point on the higher-id one ("ddaa"), −1 when this
+        // line's arrival point sits before the last line's departure
+        // point ("aadd"), 0 when the two lines' connection points
+        // interleave (the order is free):
+        let s = if p_a < last_p_b {
+            1.0
+        } else if p_b < last_p_a {
+            -1.0
+        } else {
+            0.0
+        };
+        let kd = orient * s;
+        (kd != 0.0).then_some((last_turn, kd))
+    }
+
+    /// The turn coordinate for a line whose travel needs one: the
+    /// minimum-stub rule restricts the turn line to the stub band `[band_lo,
+    /// band_hi]` (the module docs' *Minimum stub, dashed fallback* — the
+    /// travel from each connection point to the first 90° bend must be at
+    /// least [`MIN_STUB`]), and `span` is the travel the line will run
+    /// along the turn line (the coordinate range perpendicular to it).
+    /// `key` is the pair's effective ordering key for this line (see
+    /// [`Grid::pair_order_key`]): the pair's last turn coordinate and the
+    /// effective key direction; `from` / `to` are the line's connection
+    /// points (the touch check needs them — see
+    /// [`Grid::travel_touches_owned`]). The placement prefers the grid
+    /// lines in the band that the occupancy leaves free for this line's
+    /// travel (no stretch overlap, no proper crossing) and whose travel
+    /// touches no grid crossing an earlier line already touched (the
+    /// one-line-per-crossing rule — the module docs' *One line per grid
+    /// crossing*), ordered by the key — on the side of the key *opposite*
+    /// the key direction first (the side the routing order moves to
+    /// next; the closest to the key first), then the key's own grid line,
+    /// then the ones along the key direction (the closest to the key
+    /// first) — so the pair's turn lines stay ordered like their
+    /// connection points, and their travel cannot cross; with no key (the
+    /// order is free), the grid lines nearest the band's midpoint come
+    /// first (ties by coordinate) — the most even placement first. When
+    /// none can carry it, the grid gains a new line, placed evenly within
+    /// the band. Returns `None` for an empty band (`band_hi <
+    /// band_lo` — the minimum-stub rule cannot be met) or when the
+    /// insert path finds no placement ([`Grid::insert_turn_coord`]: the
+    /// pair key excludes every sub-gap, or the placement coincides with
+    /// an existing grid line) — the caller resolves both with the
+    /// dashed fallback.
+    fn turn_coord(
+        &mut self,
+        axis: u8,
+        band_lo: f32,
+        band_hi: f32,
+        span: (f32, f32),
+        key: Option<(f32, f32)>,
+        from: egui::Pos2,
+        to: egui::Pos2,
+    ) -> Option<f32> {
+        if band_hi < band_lo {
+            return None;
+        }
+        // The candidates: the grid lines on the turn axis inside the stub
+        // band, ordered by the pair's effective ordering key (see the
+        // module docs):
+        let mid = (band_lo + band_hi) / 2.0;
+        let mut candidates: Vec<f32> = self
+            .grid_lines(axis)
+            .iter()
+            .copied()
+            .filter(|&c| c >= band_lo && c <= band_hi)
+            .collect();
+        candidates.sort_by(|a, b| match key {
+            None => (a - mid).abs().total_cmp(&(b - mid).abs()).then(a.total_cmp(b)),
+            Some((k, kd)) => {
+                let (ra, rb) = (Self::key_rank(*a, k, kd), Self::key_rank(*b, k, kd));
+                ra.cmp(&rb).then_with(|| match ra {
+                    // Opposite the key's travel direction (rank 0): the
+                    // closest to the key first; same direction as it
+                    // (rank 2): the closest to the key first; at the
+                    // key (rank 1): the one grid line (de-duplicated
+                    // within `EPS`). Within a rank the `kd * c` order
+                    // is the coordinate order seen from the key's travel
+                    // side — rank 0 descends in it (the closest below a
+                    // `kd` = +1 key first), rank 2 ascends (±1
+                    // multiplications are exact).
+                    0 => (kd * b).total_cmp(&(kd * a)),
+                    2 => (kd * a).total_cmp(&(kd * b)),
+                    _ => std::cmp::Ordering::Equal,
+                })
+            }
+        });
+        // The first candidate the occupancy leaves free for this line's
+        // travel — and that no other line turned on (the turn coordinates
+        // are exclusive, see [`Grid::turn_coords`]) and whose travel
+        // touches no grid crossing an earlier line already touched (at
+        // most one line per grid crossing, see the module docs' *One line
+        // per grid crossing*):
+        for &c in &candidates {
+            if !self.turn_coords.contains(&(axis, c.to_bits()))
+                && self.stretch_free(axis, c, span.0, span.1)
+                && !self.crosses_occupied(axis, c, span)
+                && !self.travel_touches_owned(axis, c, from, to)
+            {
+                return Some(c);
+            }
+        }
+        // No grid line in the band can carry the travel without overlap
+        // or crossing — the grid gains one, evenly spaced within the
+        // band:
+        self.insert_turn_coord(axis, band_lo, band_hi, span, key)
+    }
+
+    /// The ordering rank of a candidate turn coordinate `c` relative to
+    /// the last line's turn key `k`, seen from the key's travel direction
+    /// `kd` (see the module docs): `0` = opposite the key's travel
+    /// direction (a `kd` = +1 key: below the key; a `kd` = −1 key:
+    /// above it) — the side the routing order moves to next, `1` = at
+    /// the key (within [`EPS`]), `2` = along the key's travel direction
+    /// — the ranks order the candidates opposite-key-first, then at-key,
+    /// then along-key.
+    fn key_rank(c: f32, k: f32, kd: f32) -> u8 {
+        let d = kd * (c - k);
+        if d.abs() <= EPS {
+            1
+        } else if d < 0.0 {
+            0 // opposite the key's travel direction
+        } else {
+            2 // along the key's travel direction
         }
     }
-    min
+
+    /// Add a grid line to the turn axis, placed evenly within the stub
+    /// band `[band_lo, band_hi]` (the module docs' *Minimum stub, dashed
+    /// fallback*): midway between the existing grid lines (the band's
+    /// edges count as the outermost positions), the widest sub-gap
+    /// first, ties to the left — so a run of lines sharing one band comes
+    /// out evenly spread along it. When the last line's turn key `key`
+    /// sits inside the band, only the sub-gaps whose midpoint is on the
+    /// side of the key *opposite* its travel direction qualify (a `kd` =
+    /// +1 key: at or below it; a `kd` = −1 key: at or above it — see
+    /// the module docs): the new turn line continues the ordering the
+    /// key started, so the turn lines never come out in an order their
+    /// lines' travel would cross in. Among the qualifying sub-gaps, a
+    /// placement whose travel does not cross an occupied stretch is
+    /// preferred over one that does (the widest crossing-free sub-gap —
+    /// the same feasibility the candidate loop applies to the seeded grid
+    /// lines), so a new line only crosses another line's travel when no
+    /// placement avoids it. Returns the new coordinate, or `None` when
+    /// no sub-gap qualifies (the pair key excludes every midpoint) or
+    /// the chosen placement coincides with an existing grid line (the
+    /// caller then falls back to the dashed segment).
+    fn insert_turn_coord(
+        &mut self,
+        axis: u8,
+        band_lo: f32,
+        band_hi: f32,
+        span: (f32, f32),
+        key: Option<(f32, f32)>,
+    ) -> Option<f32> {
+        // The positions: the band's edges plus the grid lines strictly
+        // inside it, in order:
+        let mut positions: Vec<f32> = self
+            .grid_lines(axis)
+            .iter()
+            .copied()
+            .filter(|&c| c > band_lo && c < band_hi)
+            .collect();
+        positions.push(band_hi);
+        // The widest gap between consecutive positions (ties keep the
+        // leftmost — the first widest in the scan), restricted to the
+        // sub-gaps whose midpoint is on the side of the key opposite its
+        // travel direction when the key sits inside the gap; among the
+        // qualifying sub-gaps, the widest whose midpoint travel does not
+        // cross an occupied stretch is preferred (ties keep the first in
+        // the scan):
+        let mut best: Option<(f32, f32)> = None;
+        let mut best_free: Option<(f32, f32)> = None;
+        let mut prev = band_lo;
+        for &p in &positions {
+            let qualifies = key.is_none_or(|(k, kd)| {
+                !(k > band_lo && k < band_hi) || kd * ((p + prev) / 2.0 - k) <= 0.0
+            });
+            if qualifies {
+                if best.is_none_or(|(b0, b1)| p - prev > b1 - b0) {
+                    best = Some((prev, p));
+                }
+                let mid = (p + prev) / 2.0;
+                if !self.crosses_occupied(axis, mid, span)
+                    && best_free.is_none_or(|(b0, b1)| p - prev > b1 - b0)
+                {
+                    best_free = Some((prev, p));
+                }
+            }
+            prev = p;
+        }
+        let (s, e) = best_free.or(best)?;
+        let mid = (s + e) / 2.0;
+        let coords = if axis == 0 {
+            &mut self.xs
+        } else {
+            &mut self.ys
+        };
+        let before = coords.len();
+        Self::insert_sorted(coords, mid);
+        (coords.len() > before).then_some(mid)
+    }
+}
+
+/// The on-screen shape of a line — the polyline its [`LineRouter`]
+/// resolved: the connection points first and last, the 90° bends in
+/// between (the travel follows the routing grid — see the module docs).
+#[derive(Clone, Debug)]
+pub(crate) struct LineShape {
+    /// The line's points in order — first = the `from` connection,
+    /// last = the `to` connection, middle = the bends.
+    pub(crate) points: Vec<egui::Pos2>,
+    /// Whether the line is the **dashed fallback** (the module docs' *Minimum
+    /// stub, dashed fallback*): grid routing was impossible — either the
+    /// gap between the two facing edges is narrower than twice the
+    /// minimum stub (so no turn position can keep both ends' stubs at
+    /// least [`MIN_STUB`]), or the insert path could not place a new
+    /// grid line (the pair key excluded every sub-gap, or the placement
+    /// collided with an existing grid line) — so the shape is the
+    /// straight segment between the two connection points, with no
+    /// bends, not following the grid. The renderer draws
+    /// it dashed; the hit test treats it like any other line.
+    pub(crate) dashed: bool,
 }
 
 #[cfg(test)]

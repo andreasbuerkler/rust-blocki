@@ -18,7 +18,8 @@
 //! The saved format is versioned: the writer stamps
 //! `FILE_FORMAT_VERSION` (`major.minor.patch`) into the metadata JSON
 //! (`version` field) and the loader accepts only files whose stored
-//! version matches it exactly (`check_version`) — bump the constant
+//! version matches it in major and minor (`check_version` — the patch
+//! component is a pure change counter, ignored on load) — bump the constant
 //! with every change (the patch component when no major or minor bump
 //! is warranted), which immediately makes files from other versions
 //! unloadable.
@@ -46,7 +47,7 @@ use crate::view::clamp_view;
 /// change counter that does not affect which files load: a major or
 /// minor bump makes files from other major/minor versions unloadable,
 /// while a patch bump keeps every file of the same major.minor loadable.
-pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 14);
+pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 23);
 
 /// `FILE_FORMAT_VERSION` as the `major.minor.patch` string — the form
 /// the metadata stores and the row-1 label shows.
@@ -489,11 +490,12 @@ pub(crate) fn metadata_text(svg: &str) -> Option<&str> {
 /// the saved view (the `viewBox`, size clamped to `MIN_VIEW`–`MAX_VIEW`,
 /// then [`clamp_view`]-ed into the placeable region).
 ///
-/// **Version gate**: the metadata's `version` must equal the app's
-/// [`FILE_FORMAT_VERSION`] exactly (`major.minor.patch`, all three
-/// components) — files from other versions are rejected. The schema is
-/// strict (every field required) and an unparseable rectangle `fill`
-/// or line `color` rejects the file.
+/// **Version gate**: the metadata's `version` must match the app's
+/// [`FILE_FORMAT_VERSION`] in its major and minor components (the patch
+/// component is a pure change counter, ignored on load) — files from
+/// other major.minor versions are rejected. The schema is strict (every
+/// field required) and an unparseable rectangle `fill` or line `color`
+/// rejects the file.
 ///
 /// Fails with a human-readable message when the file has no `<metadata>`
 /// element, its JSON is not the expected document, the version does not
@@ -519,13 +521,13 @@ pub(crate) fn parse_saved_svg(
 }
 
 /// The squares of the saved file, in document order: the well-formed
-/// entries (width and height > 0), with ids reassigned contiguously
-/// `1..n` — the count of kept squares, not the list index, drives the
-/// id, so a skipped malformed entry cannot open a gap that collides
-/// with the caller's `next_id = n + 1` — and the saved-id → new-id
-/// remap the lines' endpoint ids (written against the saved ids) are
-/// remapped through (the first entry with a saved id wins when ids are
-/// duplicated).
+/// entries (finite width and height, both > 0; finite center
+/// coordinates), with ids reassigned contiguously `1..n` — the count of
+/// kept squares, not the list index, drives the id, so a skipped
+/// malformed entry cannot open a gap that collides with the caller's
+/// `next_id = n + 1` — and the saved-id → new-id remap the lines'
+/// endpoint ids (written against the saved ids) are remapped through
+/// (the first entry with a saved id wins when ids are duplicated).
 ///
 /// Fails when a kept rectangle's `fill` is not a parseable hex color
 /// (strict schema — see [`color_from_hex`]).
@@ -539,8 +541,18 @@ fn parse_rectangles(
     for rect in rectangles {
         let w = rect.width as f32;
         let h = rect.height as f32;
-        if w <= 0.0_f32 || h <= 0.0_f32 {
-            continue; // skip malformed entries
+        // Skip malformed entries: a non-positive *or non-finite* size.
+        // The `f64 → f32` cast can turn a huge finite value (e.g.
+        // `1e308`) into an infinity, and a NaN passes `<= 0.0` — either
+        // would poison the document (an `<rect>` the SVG builder formats
+        // as `inf`/`NaN`, a raster pass that cannot render it). The
+        // center coordinates get the same finiteness check.
+        if !w.is_finite() || !h.is_finite() || w <= 0.0_f32 || h <= 0.0_f32 {
+            continue;
+        }
+        let center = egui::pos2(rect.x as f32 + w / 2.0_f32, rect.y as f32 + h / 2.0_f32);
+        if !center.is_finite() {
+            continue; // an infinite/NaN coordinate — same poison as a size
         }
         let new_id = squares.len() as u32 + 1;
         remap.entry(rect.id).or_insert(new_id);
@@ -551,7 +563,7 @@ fn parse_rectangles(
             .ok_or_else(|| format!("invalid fill color \"{0}\" in the metadata", rect.fill))?;
         squares.push(Rectangle {
             id: new_id,
-            center: egui::pos2(rect.x as f32 + w / 2.0_f32, rect.y as f32 + h / 2.0_f32),
+            center,
             size: egui::vec2(w, h),
             color,
         });
@@ -592,13 +604,24 @@ fn remap_lines(meta: &[MetaLine], remap: &HashMap<u32, u32>) -> Result<Vec<Line>
 
 /// The saved view: the `viewBox` (required in the metadata — strict
 /// schema), its size clamped to `MIN_VIEW`–`MAX_VIEW`, then
-/// [`clamp_view`]-ed into the placeable region.
+/// [`clamp_view`]-ed into the placeable region. A component that is not
+/// finite *after the `f64 → f32` cast* (a huge finite `f64` like
+/// `1e308` casts to an infinity) would poison the view, so such a
+/// `viewBox` falls back to the default whole-canvas view.
 fn clamp_saved_view(view_box: [f64; 4]) -> egui::Rect {
     let [x, y, w, h] = view_box;
-    let mut view = egui::Rect::from_min_size(
-        egui::pos2(x as f32, y as f32),
-        egui::vec2(w as f32, h as f32),
-    );
+    let fallback = || {
+        clamp_view(egui::Rect::from_min_size(
+            egui::pos2(0.0_f32, 0.0_f32),
+            egui::vec2(IMG_SIZE, IMG_SIZE),
+        ))
+    };
+    let min = egui::pos2(x as f32, y as f32);
+    let size = egui::vec2(w as f32, h as f32);
+    if !min.is_finite() || !size.is_finite() {
+        return fallback();
+    }
+    let mut view = egui::Rect::from_min_size(min, size);
     let size = egui::vec2(
         view.width().clamp(MIN_VIEW, MAX_VIEW),
         view.height().clamp(MIN_VIEW, MAX_VIEW),

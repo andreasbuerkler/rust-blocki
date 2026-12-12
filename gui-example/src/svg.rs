@@ -38,6 +38,13 @@ pub(crate) const PREVIEW_OPACITY: f32 = 0.5_f32;
 /// square's outline (`STROKE_WIDTH`).
 pub(crate) const LINE_WIDTH: f32 = 0.8_f32;
 
+/// The dash pattern of every dashed stroke (`stroke-dasharray`): the
+/// Line tool's preview line, the Add tool's placement ghost, and the
+/// router's dashed fallback line (the impossible-routing connection —
+/// the minimum-stub rule, see the module docs of `crate::routing`) —
+/// one source of truth.
+pub(crate) const DASH_PATTERN: &str = "4 3";
+
 /// The one hover cue all hover cases share — the square hover (center
 /// → around the square, edge → one bar per selected edge) and the
 /// Delete/Color tools' line hover (around the segment's bounding box) —
@@ -138,10 +145,9 @@ pub(crate) struct ScreenAids {
     /// The Line tool's first-selected square (filled with the
     /// pending-endpoint highlight, `FILL_PENDING`).
     pub(crate) pending: Option<u32>,
-    /// The Line tool's live preview: the two square ids whose 90°
-    /// edges the dashed line connects — the same axis-aligned shape as
-    /// the placed lines (straight, or with one or two 90° bends;
-    /// resolved against the
+    /// The Line tool's live preview: the two square ids whose facing
+    /// edges the dashed line connects — the same grid-following shape as
+    /// the placed lines (resolved against the
     /// squares at render time) — and the color the committed line will
     /// get (the **Color** tool's selected color — drawn at 50% opacity
     /// so the preview shows the line's actual color).
@@ -321,16 +327,19 @@ fn edge_bars(svg: &mut String, r: egui::Rect, e: Edges, margin: f32, radius: f32
     }
 }
 
-/// The `d` attribute of a line's `<path>`: `M` the `from` endpoint,
-/// `L` each 90° bend (zero, one, or two — [`LineShape::bends`]),
-/// `L` the `to` endpoint — the straight case is the plain two-point
-/// segment.
+/// The `d` attribute of a line's `<path>`: `M` the first point (the
+/// `from` connection point), `L` each subsequent point — the polyline
+/// the grid router resolved (the straight case is the plain two-point
+/// segment, the grid case adds the 90° bends — [`LineShape::points`]).
 fn shape_path_d(shape: &LineShape) -> String {
-    let mut d = format!("M{:.2} {:.2}", shape.from.x, shape.from.y);
-    for b in shape.bends.iter().flatten() {
-        d.push_str(&format!("L{:.2} {:.2}", b.x, b.y));
+    let mut d = String::new();
+    for (i, p) in shape.points.iter().enumerate() {
+        if i == 0 {
+            d.push_str(&format!("M{:.2} {:.2}", p.x, p.y));
+        } else {
+            d.push_str(&format!("L{:.2} {:.2}", p.x, p.y));
+        }
     }
-    d.push_str(&format!("L{:.2} {:.2}", shape.to.x, shape.to.y));
     d
 }
 
@@ -393,19 +402,18 @@ pub(crate) fn build_svg(
         ));
     }
     // The placed lines (part of the image — both build flavors): one
-    // <path> per line, from its first endpoint square's 90° edge to
-    // the second's (dominant axis at the `from` end, the other axis at
-    // the `to` end; several lines sharing an edge are spaced evenly
-    // along it — two lines on an edge that would cross each other swap
-    // their slots instead, which removes the crossing —
-    // `LineRouter`), running only horizontally or vertically —
-    // straight, or with one or two 90° bends between the endpoints
-    // (`LineShape`),
-    // drawn before (below) the squares — a line never covers its
-    // endpoints. A line whose endpoint square is missing (e.g. removed
-    // out-of-band) is skipped.
-    // One layout for the whole pass (each endpoint query below is then
-    // O(log S + log L) instead of re-scanning all lines per endpoint):
+    // <path> per line, from its first endpoint square's facing edge to
+    // the second's (the facing rule picks the edge each end lands on;
+    // several lines sharing one edge are spaced evenly along it —
+    // `LineRouter`). The travel between the two connection points
+    // follows the routing grid derived from the connection points —
+    // every segment runs horizontally or vertically, the bends are the
+    // 90° corners of the grid path (`LineShape`) — and the lines are
+    // drawn before (below) the
+    // squares — a line never covers its endpoints. A line whose endpoint
+    // square is missing (e.g. removed out-of-band) is skipped.
+    // One layout for the whole pass (each shape query below is then
+    // O(log S + log L) instead of re-scanning all lines per line):
     let endpoints = LineRouter::new(squares, lines);
     for line in lines {
         let Some(shape) = endpoints.shape_of(line) else {
@@ -413,13 +421,25 @@ pub(crate) fn build_svg(
         };
         // Every line keeps its own color and width — the hovered line
         // (the `line_hint` screen aid — never passed by the save path)
-        // gets the shared hover highlight after the squares, below.
-        svg.push_str(&format!(
-            r##"<path d="{}" fill="none" stroke="{}" stroke-width="{:.1}"/>"##,
+        // gets the shared hover highlight after the squares, below. A
+        // dashed fallback line (the router could not resolve a grid
+        // route — the minimum-stub rule, see the module docs of
+        // `crate::routing`) carries the shared dash pattern:
+        let dash = if shape.dashed {
+            format!(r#" stroke-dasharray="{}""#, DASH_PATTERN)
+        } else {
+            String::new()
+        };
+        let mut element = String::with_capacity(160);
+        element.push_str(&format!(
+            r##"<path d="{}" fill="none" stroke="{}" stroke-width="{:.1}""##,
             shape_path_d(&shape),
             hex_color(line.color),
             LINE_WIDTH
         ));
+        element.push_str(&dash);
+        element.push_str("/>");
+        svg.push_str(&element);
     }
     // One <rect> per square (later squares paint over earlier ones — SVG
     // document order). The hovered square (the `hint`) gets the shared
@@ -496,7 +516,7 @@ pub(crate) fn build_svg(
         // plus its derived outline (both at 50% opacity):
         let stroke = hex_color(outline_color(sq.color));
         svg.push_str(&format!(
-            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" fill-opacity="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
+            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" fill-opacity="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="{}"/>"##,
             r.min.x,
             r.min.y,
             r.width(),
@@ -506,37 +526,30 @@ pub(crate) fn build_svg(
             PREVIEW_OPACITY,
             stroke,
             PREVIEW_OPACITY,
-            STROKE_WIDTH
+            STROKE_WIDTH,
+            DASH_PATTERN
         ));
     }
     // Line-tool preview (a screen aid — never saved): the dashed
-    // segment(s) between the pending square's and the hovered
-    // square's 90° edges (the same `LineRouter` rule as the
-    // placed lines),
+    // polyline between the pending square's and the hovered
+    // square's facing edges (the travel following the routing grid
+    // derived from the connection points — the same `LineRouter` rule
+    // as the placed lines),
     // drawn after everything (on top) — the
-    // same 50%-opacity dashed idiom as the Add tool's ghost. The
-    // candidate line counts itself in the edge spacing — it shows the
-    // slot the line will have once placed; a missing endpoint skips
-    // the preview.
+    // same 50%-opacity dashed idiom as the Add tool's ghost.
     if let Some((from_id, to_id, color)) = preview_line {
-        // `u32::MAX` as the id: line ids count up from 1
-        // (`AddState::next_line_id`), so the candidate cannot collide
-        // with a placed line's id in the sort order.
-        let mut lines = lines.to_vec();
-        lines.push(Line {
-            id: u32::MAX,
-            from: from_id,
-            to: to_id,
-            color,
-        });
-        let candidate = lines.last().expect("the candidate line was just pushed");
-        if let Some(shape) = LineRouter::new(squares, &lines).shape_of(candidate) {
+        // The candidate line counts itself in the edge spacing — it
+        // shows the slot the line will have once placed (the router's
+        // `preview_shape` appends it with the sentinel id); a missing
+        // endpoint skips the preview.
+        if let Some(shape) = LineRouter::preview_shape(squares, lines, from_id, to_id) {
             svg.push_str(&format!(
-            r##"<path d="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
+            r##"<path d="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="{}"/>"##,
             shape_path_d(&shape),
             hex_color(color),
             PREVIEW_OPACITY,
-            LINE_WIDTH
+            LINE_WIDTH,
+            DASH_PATTERN
             ));
         }
     }

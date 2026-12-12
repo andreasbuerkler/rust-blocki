@@ -69,24 +69,52 @@ works, the geometry, the mechanisms, and the test list) are in
   segments, straight or bent 90°), 5 px past its endpoints) — screen
   aids, never saved.
 - **Line:** two clicks → line between the two rectangles, each end
-  meeting its rectangle at 90° (the `from` rectangle keeps the edge facing
-  the `to` rectangle along the dominant center axis — a tie goes to x; the
-  `to` rectangle gets the edge facing the `from` rectangle along the other
-  axis — except for a pair whose spans overlap on at least one axis, where
-  both ends keep the facing edges; a lone line on an edge lands in the
-  edge's midpoint); the line is rendered axis-aligned (horizontal/vertical
-  only) — straight when the midpoints already share a row or column,
-  otherwise exactly one 90° bend (the segment at the `from` endpoint runs
-  along the dominant axis), or two 90° bends for such a span-overlapping
-  pair (the
-  corners on the midpoint between the facing edges — or, when several
-  lines share the same pair of endpoint rectangles — hence the same two
-  facing edges — on evenly-spaced positions between the two edges, so the lines stay as far apart as the slots allow (no overlap,
-  no near-miss, uniform spacing)); when several lines
-  share one rectangle's edge they are spaced
-  evenly along it — `edge length / (n + 1)` apart, ordered by their
-  other endpoint's position along the edge, lines on an edge that would
-  cross each other taking each other's slots to remove the crossing —
+  meeting its rectangle at 90° — the connection point sits on the edge
+  facing the other rectangle's center (the dominant center-to-center
+  axis; a tie goes to x) — and the travel follows the **routing grid
+  derived from the connection points**: a horizontal routing grid line
+  at every connection point's y on a vertical edge, a vertical routing
+  grid line at every connection point's x on a horizontal edge (the
+  routing grid is independent of the background's visual graph paper —
+  that is only a visual aid). The grid's stretches are exclusive
+  resources — no two lines share a location on their chosen (turn)
+  travel and no two lines properly cross (hard constraints); the turn
+  lines of one rect pair come out ordered the way the pair's
+  connection-point arrangement demands (the per-pair ordering rule: for
+  two lines `i < j` of the same pair, `sign(T_i − T_j) = orient · s_ij`
+  — `orient` the pair's travel orientation, `s_ij` the arrangement sign
+  of the two lines' connection points: +1 ddaa, −1 aadd, 0 interleaved
+  (free) — which is what keeps overlapping spans from crossing); the
+  turn coordinates are exclusive — no two lines turn on the same grid
+  line (a turn coordinate shared by two lines collapses the per-pair
+  ordering room and forces a diff-pair crossing); at most one line
+  touches any grid crossing — a point where a vertical and a horizontal
+  routing grid line cross (the grid tracks the crossings the routed lines
+  have touched, and a line's turn travel is placed only where none of its
+  crossings is owned — the forced touches of a line's connection rows or
+  columns are geometry, the accepted forced class); a line connects to each
+  of its rectangles at 90°, and its first 90° bend must sit at least **5
+  units** away from the connected edge — the travel from each connection
+  point to the first bend is ≥ 5 (no bend right at a rectangle's edge):
+  the turn coordinate is a hard filter, the stub band `[lo + 5, hi − 5]`
+  (the facing edges' coordinates along the turn axis); grid routing is
+  impossible when the gap between the facing edges is narrower than 2 × 5
+  = **10** (degenerate gaps — the facing edges coinciding — included), or
+  when the insert path cannot place a new grid line (the pair's ordering
+  key excludes every sub-gap midpoint, or the placement collides with an
+  existing grid line within EPS), and in both cases the line falls back
+  to a **dashed straight segment** between its two connection points — no
+  bends, not following the grid, exempt from the grid invariants (the
+  dashed line does not have to follow the grid, and records nothing in
+  the occupancy or the touched crossings, so it never affects other
+  lines' routing); a line
+  whose facing edges leave a gap uses a seeded grid line in the gap when
+  the occupancy leaves it free for its travel, and the grid gains a new
+  line — placed evenly within the gap, at or above the last turn key
+  when one sits in the gap — otherwise; when several
+  lines share one rectangle's edge they are spaced evenly along it —
+  `edge length / (n + 1)` apart, ordered by their other endpoint's
+  position along the edge —
   the new line gets the
   **Color** tool's selected color (the preview shows it); cancel by re-click or empty space; add-only — removing
   a line is the Delete tool's job; deleting a rectangle removes its
@@ -136,7 +164,7 @@ works, the geometry, the mechanisms, and the test list) are in
   background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
 - **Versioning:** the metadata stores the saved-file format version as
-  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.14`). The
+  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.23`). The
   constant is bumped with every change: the patch component on every
   change that does not warrant a major or minor bump (a major or minor
   bump only for changes that affect the saved file, e.g. its schema).

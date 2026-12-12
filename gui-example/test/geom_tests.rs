@@ -24,35 +24,3 @@ fn point_segment_distance_is_the_shortest_distance_to_the_segment() {
     // a degenerate segment (a == b) → the distance to that point:
     assert!((point_segment_distance(egui::pos2(5.0, 6.0), a, a) - (61.0_f32).sqrt()).abs() < 1e-6);
 }
-
-#[test]
-fn segment_distance_is_zero_for_segments_that_share_a_point() {
-    let a = egui::pos2(0.0, 0.0);
-    let b = egui::pos2(10.0, 0.0);
-    // a proper crossing in both segments' interiors — the four-endpoint
-    // minimum alone would report 5.0 here (every endpoint is 5 away from
-    // the other segment); the shared point makes the distance 0:
-    let crossing = egui::pos2(5.0, -5.0);
-    let crossing2 = egui::pos2(5.0, 5.0);
-    assert!(segment_distance(a, b, crossing, crossing2) < 1e-6);
-    // an endpoint touch:
-    assert!(segment_distance(a, b, b, egui::pos2(20.0, 0.0)) < 1e-6);
-    // a collinear overlap:
-    assert!(segment_distance(a, b, egui::pos2(5.0, 0.0), egui::pos2(15.0, 0.0)) < 1e-6);
-    // …and a degenerate segment lying on the other:
-    assert!(segment_distance(a, b, egui::pos2(5.0, 0.0), egui::pos2(5.0, 0.0)) < 1e-6);
-}
-
-#[test]
-fn segment_distance_is_the_endpoint_minimum_for_disjoint_segments() {
-    let a = egui::pos2(0.0, 0.0);
-    let b = egui::pos2(10.0, 0.0);
-    // parallel, 4 apart:
-    assert!((segment_distance(a, b, egui::pos2(0.0, 4.0), egui::pos2(10.0, 4.0)) - 4.0).abs() < 1e-6);
-    // disjoint diagonals — the closest pair is an endpoint pair:
-    let d = segment_distance(a, b, egui::pos2(13.0, 4.0), egui::pos2(20.0, 4.0));
-    assert!((d - 5.0).abs() < 1e-6, "got {d}");
-    // a point segment beyond the endpoint of the other:
-    let d = segment_distance(a, b, egui::pos2(13.0, 0.0), egui::pos2(13.0, 0.0));
-    assert!((d - 3.0).abs() < 1e-6, "got {d}");
-}

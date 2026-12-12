@@ -1,16 +1,38 @@
 //! Unit tests for the `routing` module — the code under test is
 //! [src/routing.rs](../../src/routing.rs).
 //!
-//! This file is not compiled on its own: it is pulled into the
-//! crate as `crate::routing::tests` by the `#[path]` declaration at
-//! the end of `src/routing.rs`, so `use super::*;` below still
-//! reaches the module's private items.
+//! This file is not compiled on its own: it is pulled into the crate as
+//! `crate::routing::tests` by the `#[path]` declaration at the end of
+//! `src/routing.rs`, so `use super::*;` below still reaches the
+//! module's private items.
+//!
+//! The grid router's contract under test:
+//! - a line's connection points sit on the edge each endpoint's facing
+//!   rule assigns to it — the edge facing the other endpoint's center
+//!   along the dominant center-to-center axis (a tie goes to the
+//!   left/right pair);
+//! - lines sharing one rectangle's edge are spaced evenly along it:
+//!   the `i / (n + 1)` fractions of the edge length, ordered by the
+//!   other endpoint's center coordinate along the edge (ties by line
+//!   id);
+//! - the travel between the connection points follows the routing grid
+//!   (built from the connection points — every bend shares a coordinate
+//!   with a connection point), and no two lines ever share a location,
+//!   cross, or meet on a grid crossing (the exclusive-occupancy model;
+//!   at most one line per grid crossing);
+//! - the travel from each connection point to the line's first 90° bend
+//!   is at least `MIN_STUB` (the minimum-stub rule — no bend right at a
+//!   rectangle's edge); a rect pair whose facing edges leave a gap
+//!   narrower than `2 * MIN_STUB` falls back to the straight dashed
+//!   segment (the dashed fallback — `LineShape::dashed`, exempt from
+//!   the grid invariants).
 
 use super::*;
 
-/// A rectangle of the given id, center and (width, height) — the
-/// `line_endpoints` tests need distinct centers and, for the wide-rect
-/// case, an independent width.
+/// The tolerance with which coordinates are compared (f32 noise):
+const TOL: f32 = 1e-3;
+
+/// A rectangle of the given id, center and (width, height):
 fn rect_at(id: u32, x: f32, y: f32, w: f32, h: f32) -> Rectangle {
     Rectangle {
         id,
@@ -20,768 +42,1123 @@ fn rect_at(id: u32, x: f32, y: f32, w: f32, h: f32) -> Rectangle {
     }
 }
 
-/// The endpoints of the single line between `a` and `b` (direction as
-/// given) — a one-line document, so each line is alone on its edge and
-/// lands in the middle:
-fn single_line_endpoints(a: Rectangle, b: Rectangle) -> (egui::Pos2, egui::Pos2) {
-    let squares = [a, b];
-    let line = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
+/// A line of the given id connecting the rectangles `from` and `to`:
+fn line(id: u32, from: u32, to: u32) -> Line {
+    Line {
+        id,
+        from,
+        to,
         color: egui::Color32::from_rgb(214, 214, 214),
+    }
+}
+
+/// The resolved polyline of the line with id `target_id` in the document
+/// `squares` / `lines`:
+fn points_of(squares: &[Rectangle], lines: &[Line], target_id: u32) -> Vec<egui::Pos2> {
+    let router = LineRouter::new(squares, lines);
+    let line = lines
+        .iter()
+        .find(|l| l.id == target_id)
+        .expect("the target line is in the document");
+    router
+        .shape_of(line)
+        .expect("both endpoint rectangles exist")
+        .points
+}
+
+/// Whether `p` lies on a routing grid line seeded by a connection
+/// point: its x or its y equals the x or y of one of the polyline's two
+/// connection points (first / last). The routing grid is built from the
+/// connection points (see the module docs of `src/routing.rs`): every
+/// travel segment of a line runs along a grid line, and the grid lines
+/// are the connection-point coordinates (plus the turn lines the
+/// refinement adds) — so every bend shares a coordinate with a
+/// connection point:
+fn on_connection_line(p: egui::Pos2, first: egui::Pos2, last: egui::Pos2) -> bool {
+    (p.x - first.x).abs() < TOL
+        || (p.x - last.x).abs() < TOL
+        || (p.y - first.y).abs() < TOL
+        || (p.y - last.y).abs() < TOL
+}
+
+/// Asserts that every segment of the polyline is axis-aligned (each
+/// consecutive pair of points shares an x or a y):
+fn assert_axis_aligned(points: &[egui::Pos2]) {
+    for pair in points.windows(2) {
+        let aligned = (pair[0].x - pair[1].x).abs() < TOL || (pair[0].y - pair[1].y).abs() < TOL;
+        assert!(aligned, "segment {:?}–{:?} is not axis-aligned", pair[0], pair[1]);
+    }
+}
+
+/// Asserts that every point of the polyline except the two connection
+/// points shares a coordinate (x or y) with a connection point — the
+/// travel follows the routing grid (see [`on_connection_line`]):
+fn assert_follows_grid(points: &[egui::Pos2]) {
+    assert!(points.len() >= 2);
+    let first = points[0];
+    let last = *points.last().expect("the polyline has a last point");
+    for p in &points[1..points.len() - 1] {
+        assert!(
+            on_connection_line(*p, first, last),
+            "point {p:?} is not on a grid line through a connection point"
+        );
+    }
+}
+
+/// `true` when the two axis-aligned segments `a`–`b` and `c`–`d` share
+/// a stretch of positive length (a visible overlap — a single-point
+/// touch does not count):
+fn segments_overlap(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, d: egui::Pos2) -> bool {
+    let a_horiz = (a.y - b.y).abs() < TOL;
+    let c_horiz = (c.y - d.y).abs() < TOL;
+    if a_horiz && c_horiz {
+        // Both horizontal — only collinear ones can overlap:
+        if (a.y - c.y).abs() >= TOL {
+            return false; // different rows
+        }
+        let (a0, a1) = (a.x.min(b.x), a.x.max(b.x));
+        let (c0, c1) = (c.x.min(d.x), c.x.max(d.x));
+        a0 < c1 && c0 < a1
+    } else if !a_horiz && !c_horiz {
+        // Both vertical — only collinear ones can overlap:
+        if (a.x - c.x).abs() >= TOL {
+            return false; // different columns
+        }
+        let (a0, a1) = (a.y.min(b.y), a.y.max(b.y));
+        let (c0, c1) = (c.y.min(d.y), c.y.max(d.y));
+        a0 < c1 && c0 < a1
+    } else {
+        // Perpendicular — at most a point touch, no positive-length
+        // overlap:
+        false
+    }
+}
+
+/// `true` when the two axis-aligned segments `a`–`b` and `c`–`d`
+/// properly cross (each cuts strictly through the other's interior — a
+/// touch at an endpoint does not count):
+fn segments_properly_cross(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, d: egui::Pos2) -> bool {
+    // One of the two must be horizontal and the other vertical:
+    let (h, v) = if (a.y - b.y).abs() < TOL {
+        (Some((a, b)), Some((c, d)))
+    } else if (c.y - d.y).abs() < TOL {
+        (Some((c, d)), Some((a, b)))
+    } else {
+        return false; // both vertical (or degenerate) — no proper crossing
     };
-    let lines = [line];
-    LineRouter::new(&squares, &lines)
-        .endpoints_of(&line)
-        .expect("both rectangles exist")
+    let (h0, h1) = h.unwrap();
+    let (v0, v1) = v.unwrap();
+    let hy = h0.y;
+    let vx = v0.x;
+    let (hx0, hx1) = (h0.x.min(h1.x), h0.x.max(h1.x));
+    let (vy0, vy1) = (v0.y.min(v1.y), v0.y.max(v1.y));
+    hx0 < vx && vx < hx1 && vy0 < hy && hy < vy1
+}
+
+/// Asserts that no two lines of the document `squares` / `lines` share a
+/// location (a stretch of positive length), properly cross, or meet on a
+/// grid crossing — the routing invariants (no overlap, no crossing, at
+/// most one line per grid crossing):
+fn assert_no_overlap_or_crossing(squares: &[Rectangle], lines: &[Line]) {
+    let all_points: Vec<Vec<egui::Pos2>> =
+        lines.iter().map(|l| points_of(squares, lines, l.id)).collect();
+    for (i, pts_a) in all_points.iter().enumerate() {
+        for (j, pts_b) in all_points.iter().enumerate().skip(i + 1) {
+            for seg_a in pts_a.windows(2) {
+                for seg_b in pts_b.windows(2) {
+                    assert!(
+                        !segments_overlap(seg_a[0], seg_a[1], seg_b[0], seg_b[1]),
+                        "lines {} and {} overlap: {:?}–{:?} / {:?}–{:?}",
+                        lines[i].id,
+                        lines[j].id,
+                        seg_a[0],
+                        seg_a[1],
+                        seg_b[0],
+                        seg_b[1]
+                    );
+                    assert!(
+                        !segments_properly_cross(seg_a[0], seg_a[1], seg_b[0], seg_b[1]),
+                        "lines {} and {} cross: {:?}–{:?} / {:?}–{:?}",
+                        lines[i].id,
+                        lines[j].id,
+                        seg_a[0],
+                        seg_a[1],
+                        seg_b[0],
+                        seg_b[1]
+                    );
+                }
+            }
+        }
+    }
+    // At most one line touches any grid crossing (the user requirement:
+    // lines must not meet on the crossing of a vertical and a horizontal
+    // grid line — see the module docs of src/routing.rs). The routing
+    // grid is derived from the routes themselves, the way the router
+    // builds it: the V→V lines contribute their turn columns (the
+    // vertical grid lines) and their connection points' y (the
+    // horizontal grid lines), the H→H lines their turn rows and their
+    // connection points' x:
+    let mut xs: Vec<f32> = Vec::new();
+    let mut ys: Vec<f32> = Vec::new();
+    for pts in &all_points {
+        if pts.len() != 4 {
+            continue; // a direct segment — no turn to contribute
+        }
+        if (pts[0].y - pts[1].y).abs() < TOL {
+            // V→V: the first segment runs along the row through the
+            // connection points — pts[1] is the turn bend:
+            xs.push(pts[1].x);
+            ys.push(pts[0].y);
+            ys.push(pts[3].y);
+        } else {
+            // H→H (the mirror image): pts[1] is the turn bend:
+            ys.push(pts[1].y);
+            xs.push(pts[0].x);
+            xs.push(pts[3].x);
+        }
+    }
+    let dedup = |coords: &mut Vec<f32>| {
+        coords.sort_by(|a, b| a.total_cmp(b));
+        coords.dedup_by(|a, b| (*a - *b).abs() < TOL);
+    };
+    dedup(&mut xs);
+    dedup(&mut ys);
+    // The grid crossings each line touches — (vertical, horizontal grid
+    // line index) pairs; a line touches a crossing when the point lies
+    // on one of its segments (endpoints included):
+    let touched: Vec<std::collections::HashSet<(usize, usize)>> = all_points
+        .iter()
+        .map(|pts| {
+            let mut set = std::collections::HashSet::new();
+            for seg in pts.windows(2) {
+                if (seg[0].y - seg[1].y).abs() < TOL {
+                    // Horizontal segment at row seg[0].y, x span:
+                    let (x0, x1) = (seg[0].x.min(seg[1].x), seg[0].x.max(seg[1].x));
+                    let Ok(yi) = ys.binary_search_by(|g| g.total_cmp(&seg[0].y)) else {
+                        continue; // the row is not a grid line — no crossing on it
+                    };
+                    for (xi, &x) in xs.iter().enumerate() {
+                        if x0 <= x && x <= x1 {
+                            set.insert((xi, yi));
+                        }
+                    }
+                } else if (seg[0].x - seg[1].x).abs() < TOL {
+                    // Vertical segment at column seg[0].x, y span:
+                    let (y0, y1) = (seg[0].y.min(seg[1].y), seg[0].y.max(seg[1].y));
+                    let Ok(xi) = xs.binary_search_by(|g| g.total_cmp(&seg[0].x)) else {
+                        continue;
+                    };
+                    for (yi, &y) in ys.iter().enumerate() {
+                        if y0 <= y && y <= y1 {
+                            set.insert((xi, yi));
+                        }
+                    }
+                }
+            }
+            set
+        })
+        .collect();
+    for i in 0..touched.len() {
+        for j in (i + 1)..touched.len() {
+            assert!(
+                touched[i].is_disjoint(&touched[j]),
+                "lines {} and {} meet on a grid crossing: {} shared crossing(s)",
+                lines[i].id,
+                lines[j].id,
+                touched[i].intersection(&touched[j]).count()
+            );
+        }
+    }
 }
 
 #[test]
-fn line_endpoints_connect_at_90_degrees() {
+fn connection_points_land_on_the_facing_edges() {
     // b to the right of a (dominant x) → a's right-edge midpoint to
-    // b's left-edge midpoint (at each rect's center y):
+    // b's left-edge midpoint (at each rect's center y); the connection
+    // points share a row, so the route is the direct segment:
     let a = rect_at(1, 60.0, 60.0, 20.0, 20.0); // x 50..70
     let b = rect_at(2, 100.0, 60.0, 20.0, 20.0); // x 90..110
     assert_eq!(
-        single_line_endpoints(a, b),
-        (egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0))
+        points_of(&[a, b], &[line(1, 1, 2)], 1),
+        vec![egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)]
     );
-    // reversed — the endpoints stay on the two rectangles' facing edges (a's left / b's
-    // right):
+    // reversed — the connection points stay on the two rectangles'
+    // facing edges (a's left / b's right):
     assert_eq!(
-        single_line_endpoints(b, a),
-        (egui::pos2(90.0, 60.0), egui::pos2(70.0, 60.0))
+        points_of(&[b, a], &[line(1, 2, 1)], 1),
+        vec![egui::pos2(90.0, 60.0), egui::pos2(70.0, 60.0)]
     );
     // b below a (dominant y) → a's bottom-edge midpoint to b's
     // top-edge midpoint (at each rect's center x):
     let a = rect_at(1, 80.0, 60.0, 20.0, 20.0); // y 50..70
     let b = rect_at(2, 80.0, 100.0, 20.0, 20.0); // y 90..110
     assert_eq!(
-        single_line_endpoints(a, b),
-        (egui::pos2(80.0, 70.0), egui::pos2(80.0, 90.0))
+        points_of(&[a, b], &[line(1, 1, 2)], 1),
+        vec![egui::pos2(80.0, 70.0), egui::pos2(80.0, 90.0)]
     );
     // reversed (b's bottom / a's top):
     assert_eq!(
-        single_line_endpoints(b, a),
-        (egui::pos2(80.0, 90.0), egui::pos2(80.0, 70.0))
+        points_of(&[b, a], &[line(1, 2, 1)], 1),
+        vec![egui::pos2(80.0, 90.0), egui::pos2(80.0, 70.0)]
     );
-    // a tie (|dx| == |dy|) goes to the left/right pair for the `from`
-    // edge — the `to` rect gets the other axis's edge (its top):
+    // a tie (|dx| == |dy|) goes to the left/right pair — the connection
+    // points sit at the rects' center y / center x respectively:
     let a = rect_at(1, 80.0, 80.0, 20.0, 20.0);
     let b = rect_at(2, 120.0, 120.0, 20.0, 20.0);
-    assert_eq!(
-        single_line_endpoints(a, b),
-        (egui::pos2(90.0, 80.0), egui::pos2(120.0, 110.0))
-    );
-    // the dominant axis wins over a small offset on the other one —
-    // but the single bend's corner would land on the `to` rect's top
-    // edge (a nearly-aligned pair) → the two-bend fallback: the facing
-    // edges' midpoints (b's left), bent around the midpoint between
-    // the edges:
+    let pts = points_of(&[a, b], &[line(1, 1, 2)], 1);
+    assert!((pts[0].x - 90.0).abs() < TOL && (pts[0].y - 80.0).abs() < TOL);
+    assert!((pts[pts.len() - 1].x - 110.0).abs() < TOL && (pts[pts.len() - 1].y - 120.0).abs() < TOL);
+    // the dominant axis wins over a small offset on the other one — the
+    // facing edges are still the left/right pair:
     let a = rect_at(1, 80.0, 80.0, 20.0, 20.0); // y 70..90
     let b = rect_at(2, 120.0, 90.0, 20.0, 20.0); // y 80..100
-    assert_eq!(
-        single_line_endpoints(a, b),
-        (egui::pos2(90.0, 80.0), egui::pos2(110.0, 90.0))
-    );
-    // a wide rectangle — the endpoints sit on its edges' midpoints
-    // (center y), not on its center:
+    let pts = points_of(&[a, b], &[line(1, 1, 2)], 1);
+    assert!((pts[0].x - 90.0).abs() < TOL && (pts[0].y - 80.0).abs() < TOL);
+    assert!((pts[pts.len() - 1].x - 110.0).abs() < TOL && (pts[pts.len() - 1].y - 90.0).abs() < TOL);
+    // a wide rectangle — the connection point sits on its right edge's
+    // midpoint (center y), not on its center:
     let a = rect_at(1, 40.0, 80.0, 30.0, 20.0); // x 25..55
     let b = rect_at(2, 100.0, 80.0, 20.0, 20.0);
     assert_eq!(
-        single_line_endpoints(a, b),
-        (egui::pos2(55.0, 80.0), egui::pos2(90.0, 80.0))
+        points_of(&[a, b], &[line(1, 1, 2)], 1),
+        vec![egui::pos2(55.0, 80.0), egui::pos2(90.0, 80.0)]
     );
 }
 
 #[test]
-fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
+fn lines_sharing_an_edge_are_spaced_evenly() {
     // b and c to the right of a (dominant x) — both lines land on a's
     // right edge (x = 70, y 45..75, length 30): with two lines on the
     // edge the slots are 1/3 and 2/3 of the way along it, ordered by
-    // the other endpoint's position along the edge (b, the higher one,
-    // first) — so a's endpoints are 10 units (30 / (2 + 1)) apart:
+    // the other endpoint's center coordinate along the edge (b, the
+    // higher one, first) — so a's connection points are 10 units
+    // (30 / (2 + 1)) apart:
     let a = rect_at(1, 60.0, 60.0, 20.0, 30.0); // x 50..70, y 45..75
     let b = rect_at(2, 100.0, 50.0, 20.0, 20.0);
     let c = rect_at(3, 100.0, 70.0, 20.0, 20.0);
-    let squares = [a, b, c];
-    let ab = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let ac = Line {
-        id: 2,
-        from: a.id,
-        to: c.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [ab, ac];
-    let endpoints = LineRouter::new(&squares, &lines);
-    // b and c are each alone on their edge (b's and c's left edges —
-    // the two-bend fallback: a's center y sits on b's bottom edge and
-    // on c's top edge) — still the midpoint:
-    assert_eq!(
-        endpoints.endpoints_of(&ab),
-        Some((egui::pos2(70.0, 55.0), egui::pos2(90.0, 50.0)))
-    );
-    assert_eq!(
-        endpoints.endpoints_of(&ac),
-        Some((egui::pos2(70.0, 65.0), egui::pos2(90.0, 70.0)))
-    );
-    // three lines on the same edge (length 20) → slots at 1/4, 2/4
-    // and 3/4 — 5 units (20 / (3 + 1)) apart:
-    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0); // x 50..70, y 50..70
-    let b = rect_at(2, 100.0, 55.0, 20.0, 20.0);
-    let c = rect_at(3, 100.0, 60.0, 20.0, 20.0);
-    let d = rect_at(4, 100.0, 65.0, 20.0, 20.0);
-    let squares = [a, b, c, d];
-    let ab = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let ac = Line {
-        id: 2,
-        from: a.id,
-        to: c.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let ad = Line {
-        id: 3,
-        from: a.id,
-        to: d.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [ab, ac, ad];
-    let endpoints = LineRouter::new(&squares, &lines);
-    // b, c and d are each alone on their edge (b's and d's left edges
-    // — the two-bend fallback: a's center y sits on b's bottom edge
-    // and on d's top edge — and c's left edge, the straight case) —
-    // each still the midpoint of its edge:
-    assert_eq!(
-        endpoints.endpoints_of(&ab),
-        Some((egui::pos2(70.0, 55.0), egui::pos2(90.0, 55.0)))
-    );
-    assert_eq!(
-        endpoints.endpoints_of(&ac),
-        Some((egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)))
-    );
-    assert_eq!(
-        endpoints.endpoints_of(&ad),
-        Some((egui::pos2(70.0, 65.0), egui::pos2(90.0, 65.0)))
-    );
-    // lines on different edges of a do not share spacing — a line
-    // alone on its edge stays in the middle (b on a's right edge, c on
-    // its top edge):
+    let pts_ab = points_of(&[a, b, c], &[line(1, 1, 2), line(2, 1, 3)], 1);
+    let pts_ac = points_of(&[a, b, c], &[line(1, 1, 2), line(2, 1, 3)], 2);
+    assert!((pts_ab[0].y - 55.0).abs() < TOL); // 45 + 30 / 3
+    assert!((pts_ac[0].y - 65.0).abs() < TOL); // 45 + 2 * 30 / 3
+    assert!((pts_ab[0].x - 70.0).abs() < TOL && (pts_ac[0].x - 70.0).abs() < TOL);
+
+    // three lines on the edge → 1/4, 2/4 and 3/4 of the way along it,
+    // still ordered by the other endpoint's center coordinate:
+    let d = rect_at(4, 100.0, 90.0, 20.0, 20.0);
+    let lines = [line(1, 1, 2), line(2, 1, 3), line(3, 1, 4)];
+    assert!((points_of(&[a, b, c, d], &lines, 1)[0].y - 52.5).abs() < TOL);
+    assert!((points_of(&[a, b, c, d], &lines, 2)[0].y - 60.0).abs() < TOL);
+    assert!((points_of(&[a, b, c, d], &lines, 3)[0].y - 67.5).abs() < TOL);
+
+    // a tie in the ordering key (both other endpoints at the same center
+    // coordinate along the edge) breaks on the line id — the line with
+    // the *smaller* id gets the slot nearer the edge's start, no matter
+    // the order the lines sit in:
+    let e = rect_at(5, 100.0, 50.0, 20.0, 20.0); // same center y as b
+    let lines = [line(5, 1, 2), line(2, 1, 5)];
+    assert!((points_of(&[a, b, e], &lines, 2)[0].y - 55.0).abs() < TOL); // id 2 → 1/3
+    assert!((points_of(&[a, b, e], &lines, 5)[0].y - 65.0).abs() < TOL); // id 5 → 2/3
+
+    // lines on *different* edges of the same rectangle are spaced
+    // independently — each edge's lines see only their own:
+    let f = rect_at(6, 60.0, 20.0, 20.0, 20.0); // above a
+    let lines = [line(1, 1, 2), line(2, 1, 3), line(4, 1, 6)];
+    // a's right edge carries lines 1 and 2 (1/3, 2/3 → y 55, 65), a's
+    // top edge carries line 4 alone (1/2 — the edge's midpoint):
+    assert!((points_of(&[a, b, c, f], &lines, 1)[0].y - 55.0).abs() < TOL);
+    assert!((points_of(&[a, b, c, f], &lines, 2)[0].y - 65.0).abs() < TOL);
+    let top = points_of(&[a, b, c, f], &lines, 4);
+    assert!((top[0].x - 60.0).abs() < TOL && (top[0].y - 45.0).abs() < TOL);
+}
+
+#[test]
+fn the_direct_case_is_the_plain_two_point_segment() {
+    // The connection points share a row (b right of a, same center y)
+    // → the route is exactly the segment between them:
     let a = rect_at(1, 60.0, 60.0, 20.0, 20.0);
     let b = rect_at(2, 100.0, 60.0, 20.0, 20.0);
-    let c = rect_at(3, 60.0, 20.0, 20.0, 20.0);
-    let squares = [a, b, c];
-    let ab = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let ac = Line {
-        id: 2,
-        from: a.id,
-        to: c.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [ab, ac];
-    let endpoints = LineRouter::new(&squares, &lines);
     assert_eq!(
-        endpoints.endpoints_of(&ab),
-        Some((egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)))
+        points_of(&[a, b], &[line(1, 1, 2)], 1),
+        vec![egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)]
     );
+    // …and share a column (b below a, same center x):
+    let a = rect_at(1, 80.0, 60.0, 20.0, 20.0);
+    let b = rect_at(2, 80.0, 100.0, 20.0, 20.0);
     assert_eq!(
-        endpoints.endpoints_of(&ac),
-        Some((egui::pos2(60.0, 50.0), egui::pos2(60.0, 30.0)))
+        points_of(&[a, b], &[line(1, 1, 2)], 1),
+        vec![egui::pos2(80.0, 70.0), egui::pos2(80.0, 90.0)]
     );
 }
 
-/// The crossing swap: two lines on a shared edge that would cross
-/// each other (one line's segment passing through the other's) take
-/// each other's slot — the spacing along the edge is the same, only
-/// which line gets which slot changes:
 #[test]
-fn two_crossing_lines_on_a_shared_edge_swap_their_slots() {
-    // a's right edge (x = 115, y 85..115, length 30) holds both lines —
-    // slots at 1/3 (y = 95) and 2/3 (y = 105), key order b (center y
-    // 60) then c (center y 75). In that order the lines cross: a→b's
-    // horizontal segment (y = 95, x 115..300) passes through a→c's
-    // vertical segment (x = 130, y 75..105) — so the slots are
-    // swapped (a→b takes the lower slot, a→c the upper one).
-    // a→c now routes as Bend2 (a's and c's y spans overlap, so the
-    // single-bend corner would land inside c): it leaves a's upper slot
-    // (y = 95), bends through the channel x = 130, and lands on c's left
-    // edge midpoint (145, 75):
-    let a = rect_at(1, 100.0, 100.0, 30.0, 30.0); // x 85..115, y 85..115
-    let b = rect_at(2, 300.0, 60.0, 40.0, 40.0); // x 280..320, y 40..80
-    let c = rect_at(3, 160.0, 75.0, 30.0, 30.0); // x 145..175, y 60..90
-    let squares = [a, b, c];
-    let ab = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let ac = Line {
-        id: 2,
-        from: a.id,
-        to: c.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [ab, ac];
-    let layout = LineRouter::new(&squares, &lines);
-    // the `from` slots follow the swap (a→b lower, a→c upper); b's bottom
-    // edge midpoint is unchanged, while a→c lands on c's left-edge
-    // midpoint (Bend2):
-    assert_eq!(
-        layout.endpoints_of(&ab),
-        Some((egui::pos2(115.0, 105.0), egui::pos2(300.0, 80.0)))
-    );
-    assert_eq!(
-        layout.endpoints_of(&ac),
-        Some((egui::pos2(115.0, 95.0), egui::pos2(145.0, 75.0)))
-    );
-    // the bends follow the swapped endpoints — a→b still bends at the
-    // single-bend corner (to.x, from.y); a→c uses the two-bend channel at
-    // the midpoint between the facing edges (x = 130):
-    assert_eq!(
-        layout.shape_of(&ab).expect("both rectangles exist").bends,
-        [Some(egui::pos2(300.0, 105.0)), None]
-    );
-    assert_eq!(
-        layout.shape_of(&ac).expect("both rectangles exist").bends,
-        [Some(egui::pos2(130.0, 95.0)), Some(egui::pos2(130.0, 75.0))]
-    );
-}
+fn the_route_follows_the_grid() {
+    // b is right of a but offset downward (tie → x dominant): the
+    // connection points (93, 82) and (115, 124) do not share a row or
+    // column, so the route must bend — every bend shares a coordinate
+    // with a connection point, and the travel leaves / approaches the
+    // edges perpendicularly:
+    let a = rect_at(1, 83.0, 82.0, 20.0, 20.0); // x 73..93, y 72..92
+    let b = rect_at(2, 125.0, 124.0, 20.0, 20.0); // x 115..135
+    let pts = points_of(&[a, b], &[line(1, 1, 2)], 1);
+    assert!((pts[0].x - 93.0).abs() < TOL && (pts[0].y - 82.0).abs() < TOL);
+    assert!((pts[pts.len() - 1].x - 115.0).abs() < TOL && (pts[pts.len() - 1].y - 124.0).abs() < TOL);
+    assert_follows_grid(&pts);
+    assert_axis_aligned(&pts);
+    // the turn line sits at the midpoint of the gap between the facing
+    // edges (x = (93 + 115) / 2 = 104) — the travel leaves a's right
+    // edge perpendicular to it, along the row through the connection
+    // point:
+    assert!((pts[1].x - 104.0).abs() < TOL && (pts[1].y - 82.0).abs() < TOL);
+    // the arrival stub approaches b's left edge from outside (x < 115),
+    // perpendicular to it:
+    let last = pts[pts.len() - 1];
+    let stub = pts[pts.len() - 2];
+    assert!((stub.y - last.y).abs() < TOL);
+    assert!(stub.x < last.x - TOL);
 
-/// …but two lines on a shared edge that do not cross keep the key
-/// order (the swap is applied only when it strictly reduces the
-/// crossing count):
-#[test]
-fn two_non_crossing_lines_on_a_shared_edge_keep_the_key_order() {
-    // both lines land on a's right edge (x = 115, y 85..115) — b's
-    // center y (50) sorts before c's (150): a→b at 1/3 (y = 95), a→c
-    // at 2/3 (y = 105). In the key order the lines do not cross (the
-    // two vertical segments, both on x = 200, are disjoint: y 70..95
-    // and y 105..130) — the key order is kept:
-    let a = rect_at(1, 100.0, 100.0, 30.0, 30.0); // x 85..115, y 85..115
-    let b = rect_at(2, 200.0, 50.0, 40.0, 40.0); // x 180..220, y 30..70
-    let c = rect_at(3, 200.0, 150.0, 40.0, 40.0); // x 180..220, y 130..170
-    let squares = [a, b, c];
-    let ab = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let ac = Line {
-        id: 2,
-        from: a.id,
-        to: c.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [ab, ac];
-    let layout = LineRouter::new(&squares, &lines);
-    assert_eq!(
-        layout.endpoints_of(&ab),
-        Some((egui::pos2(115.0, 95.0), egui::pos2(200.0, 70.0)))
-    );
-    assert_eq!(
-        layout.endpoints_of(&ac),
-        Some((egui::pos2(115.0, 105.0), egui::pos2(200.0, 130.0)))
-    );
-    assert_eq!(
-        layout.shape_of(&ab).expect("both rectangles exist").bends,
-        [Some(egui::pos2(200.0, 95.0)), None]
-    );
-    assert_eq!(
-        layout.shape_of(&ac).expect("both rectangles exist").bends,
-        [Some(egui::pos2(200.0, 105.0)), None]
-    );
-}
+    // the same for a line arriving at a *bottom* edge: the arrival stub
+    // approaches from below (y greater than the edge's):
+    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0);
+    let b = rect_at(2, 100.0, 100.0, 20.0, 20.0); // b right of a, offset down
+    let pts = points_of(&[a, b], &[line(1, 1, 2)], 1);
+    assert_follows_grid(&pts);
+    assert_axis_aligned(&pts);
+    // a's right edge (x = 70) → the departure stub is horizontal at
+    // y = 60; b's left edge (x = 90) → the arrival stub is horizontal
+    // at y = 100 — but the connection points do not share a row here
+    // (a's center y = 60, b's center y = 100), so the route bends:
+    assert!((pts[0].y - 60.0).abs() < TOL);
+    assert!((pts[pts.len() - 1].y - 100.0).abs() < TOL);
 
-/// Two lines between the *same pair* of rectangles share **both**
-/// endpoint edges — the slots then have to be chosen over both edges
-/// together: exactly one of the two edges is swapped (swapping both
-/// would recreate the crossing, which a per-edge comparison against the
-/// unswapped state misses):
-#[test]
-fn two_lines_between_the_same_pair_of_rectangles_come_out_crossing_free() {
-    // a's left edge (x = 85, y 75..105) and b's bottom edge (y = 45,
-    // x 25..55) each hold both lines — |dx| == |dy| (the tie goes to x)
-    // and the bend corner (40, 90) lies outside both rectangles →
-    // Bend1. Key order (both lines tie on the other endpoint and sort
-    // by line id on both edges): line 1 (85, 85) → (35, 45), line 2
-    // (85, 95) → (45, 45) — the two lines cross (line 1's horizontal
-    // segment, y = 85, passes through line 2's vertical segment,
-    // x = 45, at (45, 85)). The pass swaps a's left edge — the first
-    // two-line edge in the fixed order — removing the crossing:
-    let a = rect_at(1, 100.0, 90.0, 30.0, 30.0); // x 85..115, y 75..105
-    let b = rect_at(2, 40.0, 30.0, 30.0, 30.0); // x 25..55, y 15..45
-    let squares = [a, b];
-    let l1 = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let l2 = Line {
-        id: 2,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [l1, l2];
-    let layout = LineRouter::new(&squares, &lines);
-    assert_eq!(
-        layout.endpoints_of(&l1),
-        Some((egui::pos2(85.0, 95.0), egui::pos2(35.0, 45.0)))
-    );
-    assert_eq!(
-        layout.endpoints_of(&l2),
-        Some((egui::pos2(85.0, 85.0), egui::pos2(45.0, 45.0)))
-    );
-    // the bends follow the swapped endpoints (each line bends at the
-    // single-bend corner (to.x, from.y)):
-    assert_eq!(
-        layout.shape_of(&l1).expect("both rectangles exist").bends,
-        [Some(egui::pos2(35.0, 95.0)), None]
-    );
-    assert_eq!(
-        layout.shape_of(&l2).expect("both rectangles exist").bends,
-        [Some(egui::pos2(45.0, 85.0)), None]
-    );
-}
-
-/// The two-bend fallback ([`LineMode::Bend2`]): for a nearly-aligned
-/// pair — the single bend's corner would land on (or inside) one of
-/// the rectangles — the line connects at the facing edges' midpoints,
-/// the two corners on the midpoint between the edges. The boundary is
-/// included (a corner exactly on the edge is the degenerate 180°
-/// junction the fallback exists to avoid):
-#[test]
-fn the_two_bend_fallback_bends_around_the_midpoint() {
-    // a's center y (80) sits on b's top edge (y = 80) — the single
-    // bend's corner (120, 80) would land on b's edge → the fallback:
+    // a tie case where the departure and arrival grid lines coincide
+    // (both connection points sit on grid lines): the route still
+    // follows the grid and the stubs stay perpendicular:
     let a = rect_at(1, 80.0, 80.0, 20.0, 20.0); // x 70..90, y 70..90
-    let b = rect_at(2, 120.0, 90.0, 20.0, 20.0); // x 110..130, y 80..100
-    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
-    assert_eq!(line_mode(&b, &a), LineMode::Bend2); // symmetric trigger
-    let line = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let shape = LineRouter::new(&[a, b], &[line])
-        .shape_of(&line)
-        .expect("both rectangles exist");
-    // both endpoints on the facing (left/right) edges' midpoints …
-    assert_eq!(shape.from, egui::pos2(90.0, 80.0));
-    assert_eq!(shape.to, egui::pos2(110.0, 90.0));
-    // … the two corners on the midpoint between the edges (x = 100):
-    assert_eq!(
-        shape.bends,
-        [Some(egui::pos2(100.0, 80.0)), Some(egui::pos2(100.0, 90.0))]
-    );
-    // reversed — the endpoints swap, the two corners follow the from/to
-    // order:
-    let line = Line {
-        id: 1,
-        from: b.id,
-        to: a.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let shape = LineRouter::new(&[a, b], &[line])
-        .shape_of(&line)
-        .expect("both rectangles exist");
-    assert_eq!(shape.from, egui::pos2(110.0, 90.0));
-    assert_eq!(shape.to, egui::pos2(90.0, 80.0));
-    assert_eq!(
-        shape.bends,
-        [Some(egui::pos2(100.0, 90.0)), Some(egui::pos2(100.0, 80.0))]
-    );
+    let b = rect_at(2, 120.0, 120.0, 20.0, 20.0); // x 110..130
+    let pts = points_of(&[a, b], &[line(1, 1, 2)], 1);
+    assert!((pts[0].x - 90.0).abs() < TOL && (pts[0].y - 80.0).abs() < TOL);
+    assert!((pts[pts.len() - 1].x - 110.0).abs() < TOL && (pts[pts.len() - 1].y - 120.0).abs() < TOL);
+    assert_follows_grid(&pts);
+    assert_axis_aligned(&pts);
+    // the departure stub leaves a's right edge (x = 90) toward +x, the
+    // arrival stub approaches b's left edge (x = 110) from outside:
+    assert!((pts[1].y - 80.0).abs() < TOL && pts[1].x > 90.0 + TOL);
+    let last = pts[pts.len() - 1];
+    let stub = pts[pts.len() - 2];
+    assert!((stub.y - last.y).abs() < TOL && stub.x < last.x - TOL);
 }
 
-/// Two-bend lines sharing a channel — the same pair of endpoint
-/// rectangles, hence the same two facing edges — stagger their bends
-/// onto evenly-spaced positions between the edges instead of piling on
-/// the midpoint, so their middle segments do not overlap (the user's
-/// `squares.svg` repro: a line in each direction between two
-/// nearly-aligned rectangles):
 #[test]
-fn two_bend_lines_sharing_a_channel_stagger_their_bends() {
-    // The pair is nearly-aligned in both directions (Bend2): a's center
-    // y sits inside b's y span and vice versa — so both lines connect
-    // the same two facing (left/right) edges, x = 56 and x = 97:
-    let a = rect_at(1, 48.0, 92.0, 16.0, 46.0); // x 40..56, y 69..115
-    let b = rect_at(2, 105.0, 71.0, 16.0, 52.0); // x 97..113, y 45..97
-    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
-    assert_eq!(line_mode(&b, &a), LineMode::Bend2); // both directions
-    let l1 = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let l2 = Line {
-        id: 2,
-        from: b.id,
-        to: a.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [l1, l2];
-    let squares = [a, b];
-    let layout = LineRouter::new(&squares, &lines);
-    let s1 = layout.shape_of(&l1).expect("both rectangles exist");
-    let s2 = layout.shape_of(&l2).expect("both rectangles exist");
-    // Both bends sit on the dominant (x) axis, at the two staggered
-    // coordinates — 1/3 and 2/3 of the way between the facing edges
-    // (x = 56 and x = 97) — instead of both on the midpoint (x = 76.5):
-    let lo = 56.0_f32;
-    let hi = 97.0_f32;
-    let expected = [lo + (hi - lo) / 3.0, lo + 2.0 * (hi - lo) / 3.0];
-    let got = [s1.bends[0].unwrap().x, s2.bends[0].unwrap().x];
-    let sorted = [got[0].min(got[1]), got[0].max(got[1])];
-    assert!(
-        (sorted[0] - expected[0]).abs() < 1e-3,
-        "first bend {} !~ {}",
-        sorted[0],
-        expected[0]
-    );
-    assert!(
-        (sorted[1] - expected[1]).abs() < 1e-3,
-        "second bend {} !~ {}",
-        sorted[1],
-        expected[1]
-    );
-    // … and the stagger removes the overlap: the two lines come out
-    // crossing-free (the old midpoint rule overlapped their verticals):
-    assert_eq!(crossing_count(&s1, &s2), 0);
-    assert_eq!(layout.total_crossings(&lines), 0);
-    // … and the bend stagger picked the well-separated side: the two
-    // lines are as far apart as the two slots allow (not the near-miss
-    // the key-order assignment would leave) — the objective the descent
-    // maximizes:
-    let sep = line_distance(&s1, &s2);
-    assert!(
-        sep > 1.0_f32,
-        "lines nearly touch (separation {sep}) — the bends landed on the wrong side"
-    );
-}
+fn the_squares_svg_repro_routes_without_overlap_or_crossing() {
+    // The geometry of the user's `squares.svg` repro: three ~16-unit
+    // rectangles and five lines (2→4, 3→2, 2→3, 3→4, 4→2) — with two
+    // lines on rectangle 2's right edge, two on its top edge, two on
+    // rectangle 3's left edge and three on rectangle 4's bottom edge.
+    // The router must resolve the connection points and route every
+    // line on the grid without any two lines sharing a location or
+    // crossing:
+    let r2 = rect_at(2, 53.785, 97.245, 16.03, 16.03); // x 45.77..61.80, y 89.23..105.26
+    let r3 = rect_at(3, 118.21, 96.01, 16.08, 16.08); // x 110.17..126.25, y 87.97..104.05
+    let r4 = rect_at(4, 106.985, 32.125, 16.09, 16.09); // x 98.94..115.03, y 24.08..40.17
+    let lines = [
+        line(1, 2, 4),
+        line(2, 3, 2),
+        line(3, 2, 3),
+        line(4, 3, 4),
+        line(5, 4, 2),
+    ];
+    let squares = [r2, r3, r4];
 
-/// The user's `squares.svg` repro — two two-bend lines between the
-/// same nearly-aligned pair, both drawn in the **same** direction
-/// (1→2). Both bend assignments are crossing-free, so the old
-/// crossing-minimizing objective could not tell them apart and kept the
-/// key order — which leaves the two lines ~0.2 px apart in the middle
-/// (a near-miss). Maximizing the channel separation instead picks the
-/// other side, keeping the lines ~5 px apart throughout:
-#[test]
-fn same_direction_two_bend_lines_do_not_near_miss() {
-    // squares.svg: rect 1 (right, lower), rect 2 (left, higher):
-    let a = rect_at(1, 96.3, 66.1, 16.05, 16.05);
-    let b = rect_at(2, 37.7, 60.9, 16.03, 16.03);
-    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
-    let l1 = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let l2 = Line {
-        id: 2,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [l1, l2];
-    let squares = [a, b];
-    let layout = LineRouter::new(&squares, &lines);
-    let s1 = layout.shape_of(&l1).expect("both rectangles exist");
-    let s2 = layout.shape_of(&l2).expect("both rectangles exist");
-    // crossing-free …
-    assert_eq!(crossing_count(&s1, &s2), 0);
-    // … and no near-miss: the well-separated assignment keeps the two
-    // lines ~5 px apart; the key-order one leaves them ~0.2 px apart.
-    // `1.0` sits cleanly between the two, so it pins the good side:
-    let sep = line_distance(&s1, &s2);
-    assert!(
-        sep > 1.0_f32,
-        "lines nearly touch (separation {sep}) — the bends landed on the wrong side"
-    );
-}
-
-/// The fallback is mode-specific — a pair whose single bend's corner
-/// stays outside both rectangles keeps the one-bend rule (the `to`
-/// rect's other-axis edge):
-#[test]
-fn the_single_bend_mode_keeps_the_other_axis_to_edge() {
-    // a and b offset equally (|dx| == |dy|) — the dominant axis is x
-    // (the tie goes to it), and the corner (120, 80) lies outside
-    // both rectangles → Bend1, not the fallback:
-    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0); // x 70..90, y 70..90
-    let b = rect_at(2, 120.0, 120.0, 20.0, 20.0); // x 110..130, y 110..130
-    assert_eq!(line_mode(&a, &b), LineMode::Bend1);
-    let line = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let shape = LineRouter::new(&[a, b], &[line])
-        .shape_of(&line)
-        .expect("both rectangles exist");
-    // from on a's right-edge midpoint, to on b's top-edge midpoint —
-    // one corner at (120, 80):
-    assert_eq!(shape.from, egui::pos2(90.0, 80.0));
-    assert_eq!(shape.to, egui::pos2(120.0, 110.0));
-    assert_eq!(shape.bends, [Some(egui::pos2(120.0, 80.0)), None]);
-}
-
-/// The permutation enumerator behind the exhaustive bend search yields
-/// every permutation of `0..n` exactly once, in lexicographic order:
-#[test]
-fn next_permutation_enumerates_every_permutation_in_lexicographic_order() {
-    for n in [0usize, 1, 2, 3, 4] {
-        let mut perm: Vec<usize> = (0..n).collect();
-        let mut yielded: Vec<Vec<usize>> = vec![perm.clone()];
-        while next_permutation(&mut perm) {
-            yielded.push(perm.clone());
-        }
-        let mut expected: Vec<Vec<usize>> = Vec::new();
-        lex_permutations(Vec::new(), (0..n).collect(), &mut expected);
-        assert_eq!(yielded, expected, "n = {n}");
-    }
-}
-
-/// The expected lexicographic permutation list the enumerator is
-/// checked against — built recursively (smallest first at every
-/// position):
-fn lex_permutations(prefix: Vec<usize>, rest: Vec<usize>, acc: &mut Vec<Vec<usize>>) {
-    if rest.is_empty() {
-        acc.push(prefix);
-        return;
-    }
-    for i in 0..rest.len() {
-        let mut new_rest = rest.clone();
-        let x = new_rest.remove(i);
-        let mut new_prefix = prefix.clone();
-        new_prefix.push(x);
-        lex_permutations(new_prefix, new_rest, acc);
-    }
-}
-
-/// Three lines on one shared edge — the crossing pass generalises from
-/// the two-line case to any number of lines: the identity (key) order is
-/// not always crossing-free for three or more lines, and the pass
-/// permutes the edge's slots until the total crossing count is as low as
-/// the transpositions reach:
-#[test]
-fn three_lines_on_a_shared_edge_come_out_crossing_free() {
-    // a's right edge (x = 115, y 85..115, length 30) holds all three
-    // lines — the key order b (center y 60), c (center y 75), e (center
-    // y 140) puts them at the edge's 1/4, 1/2 and 3/4 (y = 92.5, 100,
-    // 107.5). In that order line 1 (a→b) crosses line 2 (a→c): line 1's
-    // horizontal segment (y = 92.5, x 115..300) passes through line 2's
-    // vertical segment (x = 130, y 75..100) — the pass swaps line 1 and
-    // line 2's slots (line 1 takes the lower slot, line 2 the upper
-    // one), removing the crossing.
-    // a→c now routes as Bend2 (a's and c's y spans overlap, so the
-    // single-bend corner would land inside c): it lands on c's left-edge
-    // midpoint (145, 75) via the channel x = 130:
-    let a = rect_at(1, 100.0, 100.0, 30.0, 30.0); // x 85..115, y 85..115
-    let b = rect_at(2, 300.0, 60.0, 40.0, 40.0); // x 280..320, y 40..80
-    let c = rect_at(3, 160.0, 75.0, 30.0, 30.0); // x 145..175, y 60..90
-    let e = rect_at(4, 150.0, 140.0, 30.0, 30.0); // x 135..165, y 125..155
-    let squares = [a, b, c, e];
-    let lines: Vec<Line> = [(1, b.id), (2, c.id), (3, e.id)]
-        .into_iter()
-        .map(|(id, to)| Line { id, from: a.id, to, color: egui::Color32::from_rgb(214, 214, 214) })
-        .collect();
-    let layout = LineRouter::new(&squares, &lines);
-    // line 1 and line 2 exchanged their slots on a's right edge (line 3
-    // keeps the bottom-most slot); each line's other endpoint is alone on
-    // its edge and lands in the middle (a→c on c's left edge, Bend2):
-    assert_eq!(
-        layout.endpoints_of(&lines[0]),
-        Some((egui::pos2(115.0, 100.0), egui::pos2(300.0, 80.0)))
-    );
-    assert_eq!(
-        layout.endpoints_of(&lines[1]),
-        Some((egui::pos2(115.0, 92.5), egui::pos2(145.0, 75.0)))
-    );
-    assert_eq!(
-        layout.endpoints_of(&lines[2]),
-        Some((egui::pos2(115.0, 107.5), egui::pos2(150.0, 125.0)))
-    );
-    // … and the three lines come out crossing-free:
-    assert_eq!(layout.total_crossings(&lines), 0);
-}
-
-/// Three lines between the **same pair** of rectangles — the user's
-/// `squares.svg` repro (three lines, 1→2, nearly-aligned pair → all
-/// three are [`LineMode::Bend2`]). The slot y-order of the two facing
-/// edges interleaves (each line's to-endpoint sits ~0.16 px above the
-/// next line's from-endpoint), so any bend assignment that keeps the
-/// line-id order leaves a pair of lines ~0.17 px apart (a visible
-/// overlap) — and the greedy transposition descent **cannot fix it**: the
-/// separation-maximizing assignment is a 3-cycle away from the key order,
-/// unreachable by any single strictly-improving swap. The exhaustive
-/// search finds it — the bends in reverse line-id order, every pair of
-/// lines ≥ 4 px apart:
-#[test]
-fn three_lines_between_the_same_pair_come_out_crossing_free() {
-    // The user's squares.svg geometry: rect 1 (right, lower), rect 2
-    // (left, higher) — a nearly-aligned pair (Bend2 in both directions):
-    let a = rect_at(1, 132.355, 68.145, 16.01, 16.01); // x 124.35..140.36
-    let b = rect_at(2, 56.785, 64.295, 16.09, 16.09); // x 48.74..64.83
-    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
-    let lines: Vec<Line> = (1..=3)
-        .map(|id| Line { id, from: a.id, to: b.id, color: egui::Color32::from_rgb(214, 214, 214) })
-        .collect();
-    let squares = [a, b];
-    let layout = LineRouter::new(&squares, &lines);
-    // The bends sit in reverse line-id order — line 1 on the right-most
-    // coordinate, line 3 on the left-most — the evenly-spaced positions
-    // between the facing edges (x = 64.83 and x = 124.35) at 1/4, 1/2
-    // and 3/4 of the way:
-    let lo = 64.83_f32;
-    let hi = 124.35_f32;
-    let expected = [hi - (hi - lo) / 4.0, lo + (hi - lo) / 2.0, lo + (hi - lo) / 4.0];
-    let got: Vec<f32> = lines
-        .iter()
-        .map(|l| layout.shape_of(l).expect("both rectangles exist").bends[0].expect("bent").x)
-        .collect();
-    for (g, e) in got.iter().zip(expected.iter()) {
+    // The connection points — the edge occupant lists order the lines by
+    // (the other endpoint's center coordinate along the edge, line id):
+    // - r2's top edge: lines 1 and 5 (tie on the key → by id), 1/3, 2/3;
+    // - r2's right edge: lines 2 and 3, 1/3, 2/3;
+    // - r3's left edge: lines 2 and 3, 1/3, 2/3;
+    // - r3's top edge: line 4 alone, 1/2;
+    // - r4's bottom edge: lines 1, 5 and 4 (1 and 5 tie on the key →
+    //   by id), 1/4, 2/4, 3/4.
+    let expect = [
+        // (line id, from point, to point):
+        (1u32, egui::pos2(45.77 + 16.03 / 3.0, 89.23), egui::pos2(98.94 + 16.09 / 4.0, 40.17)),
+        (2, egui::pos2(110.17, 87.97 + 16.08 / 3.0), egui::pos2(61.80, 89.23 + 16.03 / 3.0)),
+        (3, egui::pos2(61.80, 89.23 + 2.0 * 16.03 / 3.0), egui::pos2(110.17, 87.97 + 2.0 * 16.08 / 3.0)),
+        (4, egui::pos2(118.21, 87.97), egui::pos2(98.94 + 3.0 * 16.09 / 4.0, 40.17)),
+        (5, egui::pos2(98.94 + 16.09 / 2.0, 40.17), egui::pos2(45.77 + 2.0 * 16.03 / 3.0, 89.23)),
+    ];
+    for (id, from, to) in expect {
+        let pts = points_of(&squares, &lines, id);
         assert!(
-            (g - e).abs() < 1e-3,
-            "bend {g} !~ {e} — the exhaustive search did not pick the reverse order"
+            (pts[0].x - from.x).abs() < TOL && (pts[0].y - from.y).abs() < TOL,
+            "line {id}: from point {:?}, expected {from:?}",
+            pts[0]
         );
+        let last = *pts.last().expect("the route has a last point");
+        assert!(
+            (last.x - to.x).abs() < TOL && (last.y - to.y).abs() < TOL,
+            "line {id}: to point {last:?}, expected {to:?}"
+        );
+        assert_follows_grid(&pts);
+        assert_axis_aligned(&pts);
     }
-    // … and the three lines come out crossing-free, every pair at least
-    // 1 px apart (the ~0.17 px near-miss the descent leaves is gone):
-    assert_eq!(layout.total_crossings(&lines), 0);
-    let shapes: Vec<LineShape> = lines
-        .iter()
-        .map(|l| layout.shape_of(l).expect("both rectangles exist"))
-        .collect();
-    for i in 0..shapes.len() {
-        for j in (i + 1)..shapes.len() {
-            let sep = line_distance(&shapes[i], &shapes[j]);
+
+    assert_no_overlap_or_crossing(&squares, &lines);
+}
+
+#[test]
+fn the_two_rect_squares_svg_repro_routes_without_overlap_or_crossing() {
+    // The geometry of the user's `squares.svg` repro (the two-rectangle
+    // version): two lines between two rectangles — both lines land on
+    // the facing edges (each edge carries both lines; the key ties → the
+    // lines order by id: 1 at the 1/3 slot, 2 at the 2/3 slot). The
+    // lines' spans overlap partially (the connection points order 1, 2
+    // along *both* facing edges), so the turn lines must come out in the
+    // orientation's crossing-free order (the router's per-pair ordering
+    // rule — see the module docs of `src/routing.rs`): the line whose connection
+    // point sits at the smaller departure coordinate turns at the
+    // coordinate closer to the arrival edge — with the departure edge at
+    // coordinate D and the arrival edge at R, D < R (the travel runs
+    // toward the larger coordinates) makes the turns descend along the
+    // routing order, D > R makes them ascend. The user's file was saved
+    // in both orientations, so the test covers both:
+    //
+    // - rectangle 1 *above* rectangle 2 (D < R — turns descend);
+    // - rectangle 1 *below* rectangle 2 (D > R — turns ascend).
+    let lines = [line(1, 1, 2), line(2, 1, 2)];
+    for (squares, turns_descend) in [
+        // Rectangle 1 above rectangle 2 — the user's current geometry
+        // (D = 34.43 < R = 57.84):
+        (
+            [rect_at(1, 70.545, 26.415, 16.03, 16.03), rect_at(2, 87.095, 65.865, 16.05, 16.05)],
+            true,
+        ),
+        // Rectangle 1 below rectangle 2 — the mirrored geometry
+        // (D = 88.05 > R = 73.89):
+        (
+            [rect_at(1, 62.195, 96.065, 16.03, 16.03), rect_at(2, 87.095, 65.865, 16.05, 16.05)],
+            false,
+        ),
+    ] {
+        // The connection points: the facing edges carry lines 1 and 2
+        // (tie on the key → by id) at 1/3 and 2/3. The lines route in id
+        // order, so the turn rows must come out ordered like the
+        // connection points *in the travel direction* — descending when
+        // D < R, ascending when D > R:
+        let (r1, r2) = (squares[0], squares[1]);
+        let (ra, rb) = (r1.rect(), r2.rect());
+        let from_y = if r2.center.y > r1.center.y { ra.max.y } else { ra.min.y };
+        let to_y = if r1.center.y < r2.center.y { rb.min.y } else { rb.max.y };
+        let expect = [
+            // (line id, from point, to point):
+            (
+                1u32,
+                egui::pos2(ra.min.x + ra.width() / 3.0, from_y),
+                egui::pos2(rb.min.x + rb.width() / 3.0, to_y),
+            ),
+            (
+                2,
+                egui::pos2(ra.min.x + 2.0 * ra.width() / 3.0, from_y),
+                egui::pos2(rb.min.x + 2.0 * rb.width() / 3.0, to_y),
+            ),
+        ];
+        let mut turn_ys = Vec::new();
+        for (id, from, to) in expect {
+            let pts = points_of(&squares, &lines, id);
             assert!(
-                sep > 1.0_f32,
-                "lines {i}/{j} nearly touch (separation {sep}) — the bends overlapped"
+                (pts[0].x - from.x).abs() < TOL && (pts[0].y - from.y).abs() < TOL,
+                "line {id}: from point {:?}, expected {from:?}",
+                pts[0]
+            );
+            let last = *pts.last().expect("the route has a last point");
+            assert!(
+                (last.x - to.x).abs() < TOL && (last.y - to.y).abs() < TOL,
+                "line {id}: to point {last:?}, expected {to:?}",
+            );
+            assert_follows_grid(&pts);
+            assert_axis_aligned(&pts);
+            // The route bends twice (H→H): its turn row is the y of the
+            // middle points:
+            assert_eq!(pts.len(), 4, "line {id}: the route bends twice");
+            assert!((pts[1].y - pts[2].y).abs() < TOL, "line {id}: the turn row is flat");
+            turn_ys.push(pts[1].y);
+        }
+        if turns_descend {
+            assert!(
+                turn_ys[0] > turn_ys[1],
+                "D < R: the turns must descend along the routing order: {:?}",
+                turn_ys
+            );
+        } else {
+            assert!(
+                turn_ys[0] < turn_ys[1],
+                "D > R: the turns must ascend along the routing order: {:?}",
+                turn_ys
             );
         }
+
+        // No two lines share a location (a stretch of positive length)
+        // and no two lines properly cross:
+        assert_no_overlap_or_crossing(&squares, &lines);
     }
 }
 
-/// The user's `squares.svg` repro for the "a 90° bend lands inside a
-/// rectangle" bug (saved with v0.2.12): two nearly-aligned rectangles
-/// whose x spans overlap (x 66.95..74.18) while their y spans are
-/// disjoint. The old center-based Bend2 trigger missed this pair, so the
-/// line was routed as a single bend whose corner (e.g. (70.96, 21.57))
-/// landed *inside* the target rectangle. Under the span-overlap trigger
-/// the pair is Bend2, and no resolved line may enter either rectangle's
-/// interior:
 #[test]
-fn the_span_overlap_repro_routes_bend2_without_entering_a_rectangle() {
-    // rect 1 (upper) and rect 2 (lower) — x spans overlap, y spans
-    // disjoint (exactly the squares.svg repro geometry):
-    let a = rect_at(1, 66.16, 17.56, 16.04, 16.04); // x 58.14..74.18, y 9.54..25.58
-    let b = rect_at(2, 74.96, 70.00, 16.02, 16.02); // x 66.95..82.97, y 61.98..78.00
-    // The span overlap is the Bend2 trigger — symmetric, so it holds in
-    // both line directions:
-    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
-    assert_eq!(line_mode(&b, &a), LineMode::Bend2);
+fn the_user_squares_svg_repro_routes_without_overlap_or_crossing() {
+    // The geometry of the user's `squares.svg` repro file as saved by
+    // the current app: three ~16-unit rectangles — 1 top-left, 2 bottom-
+    // right, 3 bottom-left — and four lines: two 1→2 lines and an
+    // antiparallel 2→3 / 3→2 pair. The two 1→2 lines are the ddaa
+    // arrangement of their pair (the turns must descend along the
+    // routing order: the lower-id line's turn row is the larger one);
+    // the antiparallel pair is aadd (its turns descend too — the
+    // per-pair ordering rule). The {1,2} pair is H→H (the facing edges
+    // are horizontal — rect 1's bottom edge to rect 2's top edge), the
+    // {2,3} pair V→V (rect 2's left edge to rect 3's right edge). The
+    // lines of the two pairs travel through the same corridor: the
+    // router must keep every pair's turns ordered and place them so no
+    // two lines cross, overlap, or meet on a grid crossing — the user's
+    // report was that two lines met on the grid crossing (77.25,
+    // 71.96): at most one line may touch a grid crossing (the module
+    // docs of src/routing.rs, *One line per grid crossing*):
+    let r1 = rect_at(1, 79.925, 51.235, 16.01, 16.01); // x 71.92..87.93, y 43.23..59.24
+    let r2 = rect_at(2, 107.37, 94.54, 16.02, 16.02); // x 99.36..115.38, y 86.53..102.55
+    let r3 = rect_at(3, 36.33, 74.64, 16.06, 16.06); // x 28.30..44.36, y 66.61..82.67
+    let lines = [line(1, 1, 2), line(2, 1, 2), line(3, 2, 3), line(4, 3, 2)];
+    let squares = [r1, r2, r3];
 
-    // The five saved lines (three 2→1, two 1→2):
-    let lines: Vec<Line> = [(1u32, b.id, a.id), (2, b.id, a.id), (3, a.id, b.id),
-                           (4, b.id, a.id), (5, a.id, b.id)]
-        .into_iter()
-        .map(|(id, from, to)| Line { id, from, to, color: egui::Color32::from_rgb(214, 214, 214) })
-        .collect();
-    let rects = [a.rect(), b.rect()];
-    let squares = [a, b];
-    let layout = LineRouter::new(&squares, &lines);
-
-    // An axis-aligned segment enters a rectangle's interior when its
-    // constant coordinate is strictly inside that axis's span and its
-    // extent strictly overlaps the other axis's span (a point merely on
-    // an edge does not count):
-    let segment_enters = |p: egui::Pos2, q: egui::Pos2, r: egui::Rect| {
-        if (p.x - q.x).abs() < 1e-9 {
-            let x = p.x;
-            let (ylo, yhi) = (p.y.min(q.y), p.y.max(q.y));
-            x > r.min.x && x < r.max.x && ylo < r.max.y && r.min.y < yhi
+    // The connection points — the edge occupant lists order the lines by
+    // (the other endpoint's center coordinate along the edge, line id);
+    // every edge here carries two lines with tied keys, so the ids break
+    // the tie — lines 1 / 2 (or 3 / 4) at 1/3, 2/3:
+    // - r1's bottom edge: lines 1 and 2 (the other endpoint is r2);
+    // - r2's top edge: lines 1 and 2 (the other endpoint is r1);
+    // - r2's left edge: lines 3 and 4 (the other endpoint is r3);
+    // - r3's right edge: lines 3 and 4 (the other endpoint is r2).
+    let expect = [
+        // (line id, from point, to point):
+        (
+            1u32,
+            egui::pos2(71.92 + 16.01 / 3.0, 59.24),
+            egui::pos2(99.36 + 16.02 / 3.0, 86.53),
+        ),
+        (
+            2,
+            egui::pos2(71.92 + 2.0 * 16.01 / 3.0, 59.24),
+            egui::pos2(99.36 + 2.0 * 16.02 / 3.0, 86.53),
+        ),
+        (
+            3,
+            egui::pos2(99.36, 86.53 + 16.02 / 3.0),
+            egui::pos2(44.36, 66.61 + 16.06 / 3.0),
+        ),
+        (
+            4,
+            egui::pos2(44.36, 66.61 + 2.0 * 16.06 / 3.0),
+            egui::pos2(99.36, 86.53 + 2.0 * 16.02 / 3.0),
+        ),
+    ];
+    let mut turn_coords = Vec::new();
+    for (id, from, to) in expect {
+        let pts = points_of(&squares, &lines, id);
+        assert!(
+            (pts[0].x - from.x).abs() < TOL && (pts[0].y - from.y).abs() < TOL,
+            "line {id}: from point {:?}, expected {from:?}",
+            pts[0]
+        );
+        let last = *pts.last().expect("the route has a last point");
+        assert!(
+            (last.x - to.x).abs() < TOL && (last.y - to.y).abs() < TOL,
+            "line {id}: to point {last:?}, expected {to:?}"
+        );
+        assert_follows_grid(&pts);
+        assert_axis_aligned(&pts);
+        // Every line bends twice; the {1,2} pair is H→H (its turn is a
+        // row — pts[1] / pts[2] share its y), the {2,3} pair V→V (its
+        // turn is a column — pts[1] / pts[2] share its x):
+        assert_eq!(pts.len(), 4, "line {id}: the route bends twice");
+        let turn = if id <= 2 {
+            assert!(
+                (pts[1].y - pts[2].y).abs() < TOL,
+                "line {id}: the turn row is straight"
+            );
+            pts[1].y
         } else {
-            let y = p.y;
-            let (xlo, xhi) = (p.x.min(q.x), p.x.max(q.x));
-            y > r.min.y && y < r.max.y && xlo < r.max.x && r.min.x < xhi
-        }
-    };
-    for line in &lines {
-        let shape = layout.shape_of(line).expect("both rectangles exist");
-        let mut pts = vec![shape.from];
-        pts.extend(shape.bends.iter().flatten().copied());
-        pts.push(shape.to);
-        for seg in pts.windows(2) {
-            for r in &rects {
-                assert!(
-                    !segment_enters(seg[0], seg[1], *r),
-                    "line {} segment ({:.2}, {:.2})..({:.2}, {:.2}) entered a rectangle's interior",
-                    line.id, seg[0].x, seg[0].y, seg[1].x, seg[1].y
-                );
+            assert!(
+                (pts[1].x - pts[2].x).abs() < TOL,
+                "line {id}: the turn column is straight"
+            );
+            pts[1].x
+        };
+        turn_coords.push((id, turn));
+    }
+
+    // The per-pair ordering rule: within a pair the turns come out
+    // ordered — the lower-id line's turn coordinate is the larger one
+    // (both pairs' rule: sign(T_i - T_j) = orient * s_ij = +1 for
+    // i < j):
+    let t = |id: u32| turn_coords.iter().find(|&&(i, _)| i == id).map(|&(_, t)| t).expect("the line routed");
+    assert!(
+        t(1) > t(2),
+        "the pair {{1,2}}'s turns must order T1 > T2 along the routing order: {:?}",
+        turn_coords
+    );
+    assert!(
+        t(3) > t(4),
+        "the pair {{2,3}}'s turns must order T3 > T4 along the routing order: {:?}",
+        turn_coords
+    );
+
+    // No two lines share a location (a stretch of positive length),
+    // properly cross, or meet on a grid crossing:
+    assert_no_overlap_or_crossing(&squares, &lines);
+}
+
+#[test]
+fn the_minimum_stub_rule_keeps_the_first_bend_5_away_from_the_edges() {
+    // The minimum-stub rule (the module docs of `src/routing.rs`): the
+    // travel from each connection point to the line's first 90° bend is
+    // at least `MIN_STUB` (5) — the turn coordinate stays in the stub
+    // band `[lo + 5, hi - 5]` (the facing edges' coordinates along the
+    // turn axis). Both edge families, two lines per pair:
+    //
+    // - V→V: rectangle 1 at (60, 60), rectangle 2 at (120, 90) — the
+    //   facing edges (x 70 / 110) leave a gap of 40, the band is
+    //   [75, 105];
+    // - H→H: rectangle 1 at (80, 40), rectangle 2 at (60, 100) — the
+    //   facing edges (y 50 / 90) leave a gap of 40, the band is
+    //   [55, 85].
+    let lines = [line(1, 1, 2), line(2, 1, 2)];
+    // V→V family (the facing edges are vertical — the turns are columns):
+    let squares = [rect_at(1, 60.0, 60.0, 20.0, 20.0), rect_at(2, 120.0, 90.0, 20.0, 20.0)];
+    let t1 = turn_coord_of(&squares, &lines, 1, true);
+    let t2 = turn_coord_of(&squares, &lines, 2, true);
+    for t in [t1, t2] {
+        assert!(
+            t - 70.0 >= 5.0 - TOL,
+            "the departure stub must be >= 5: turn {t}"
+        );
+        assert!(
+            110.0 - t >= 5.0 - TOL,
+            "the arrival stub must be >= 5: turn {t}"
+        );
+    }
+    assert_no_overlap_or_crossing(&squares, &lines);
+    // H→H family (the mirror image — the turns are rows):
+    let squares = [rect_at(1, 80.0, 40.0, 20.0, 20.0), rect_at(2, 60.0, 100.0, 20.0, 20.0)];
+    let t1 = turn_coord_of(&squares, &lines, 1, false);
+    let t2 = turn_coord_of(&squares, &lines, 2, false);
+    for t in [t1, t2] {
+        assert!(
+            t - 50.0 >= 5.0 - TOL,
+            "the departure stub must be >= 5: turn {t}"
+        );
+        assert!(
+            90.0 - t >= 5.0 - TOL,
+            "the arrival stub must be >= 5: turn {t}"
+        );
+    }
+    assert_no_overlap_or_crossing(&squares, &lines);
+}
+
+#[test]
+fn a_pair_with_a_gap_narrower_than_the_stub_falls_back_to_the_dashed_line() {
+    // The dashed fallback (the module docs of `src/routing.rs`, *Minimum
+    // stub, dashed fallback*): when the gap between the facing edges is
+    // narrower than `2 * MIN_STUB` (10), no turn position can keep both
+    // ends' stubs at least `MIN_STUB` — grid routing is impossible, and
+    // the line is the straight segment between its two connection points
+    // (`LineShape::dashed`, no bends). The gap is a property of the rect
+    // pair (every line between the same two facing edges sees the same
+    // gap), so all of the pair's lines fall back together. Both edge
+    // families:
+    //
+    // - V→V: rectangle 1 at (60, 60), rectangle 2 at (88, 88) — the
+    //   facing edges (x 70 / 78) leave a gap of 8 < 10;
+    // - H→H: rectangle 1 at (60, 60), rectangle 2 at (70, 86) — the
+    //   facing edges (y 70 / 76) leave a gap of 6 < 10.
+    let lines = [line(1, 1, 2), line(2, 1, 2)];
+    // V→V family:
+    let squares = [rect_at(1, 60.0, 60.0, 20.0, 20.0), rect_at(2, 88.0, 88.0, 20.0, 20.0)];
+    let router = LineRouter::new(&squares, &lines);
+    for l in &lines {
+        let shape = router.shape_of(l).expect("both endpoint rectangles exist");
+        assert!(shape.dashed, "line {}: the narrow-gap pair must fall back", l.id);
+        // The straight segment between the two connection points — no
+        // bends (the connection points sit on the facing edges: rect 1's
+        // right edge x = 70, rect 2's left edge x = 78; the two lines
+        // share each edge at the 1/3 and 2/3 slots):
+        assert_eq!(shape.points.len(), 2, "line {}: the fallback is straight", l.id);
+        let pts = &shape.points;
+        assert!((pts[0].x - 70.0).abs() < TOL, "line {}: dep on rect 1's edge", l.id);
+        assert!((pts[1].x - 78.0).abs() < TOL, "line {}: arr on rect 2's edge", l.id);
+    }
+    // H→H family (the mirror image):
+    let squares = [rect_at(1, 60.0, 60.0, 20.0, 20.0), rect_at(2, 70.0, 86.0, 20.0, 20.0)];
+    let router = LineRouter::new(&squares, &lines);
+    for l in &lines {
+        let shape = router.shape_of(l).expect("both endpoint rectangles exist");
+        assert!(shape.dashed, "line {}: the narrow-gap pair must fall back", l.id);
+        assert_eq!(shape.points.len(), 2, "line {}: the fallback is straight", l.id);
+        let pts = &shape.points;
+        assert!((pts[0].y - 70.0).abs() < TOL, "line {}: dep on rect 1's edge", l.id);
+        assert!((pts[1].y - 76.0).abs() < TOL, "line {}: arr on rect 2's edge", l.id);
+    }
+    // A pair with a wide enough gap still routes on the grid (solid):
+    let squares = [rect_at(1, 60.0, 60.0, 20.0, 20.0), rect_at(2, 120.0, 90.0, 20.0, 20.0)];
+    let router = LineRouter::new(&squares, &lines);
+    for l in &lines {
+        let shape = router.shape_of(l).expect("both endpoint rectangles exist");
+        assert!(!shape.dashed, "line {}: the wide-gap pair routes on the grid", l.id);
+        assert_eq!(shape.points.len(), 4, "line {}: the grid route bends twice", l.id);
+    }
+}
+
+#[test]
+fn the_insert_path_places_no_line_when_the_key_excludes_every_sub_gap() {
+    // `insert_turn_coord` restricts the new grid line to the sub-gaps
+    // whose midpoint sits on the side of the pair key *opposite* its
+    // travel direction (the module docs' *No overlap, no crossing*):
+    // when the key excludes every sub-gap midpoint, no placement
+    // qualifies and the call returns `None` — the caller falls back to
+    // the dashed segment (the module docs' *Minimum stub, dashed
+    // fallback*). Driven at the `Grid` level, the state the full
+    // routing builds up to that point is hand-seeded here:
+    let mut grid = Grid::new();
+    // A vertical grid line at 58 inside the stub band [55, 65] — the
+    // sub-gaps [55, 58] (mid 56.5) and [58, 65] (mid 61.5):
+    Grid::insert_sorted(&mut grid.xs, 58.0);
+    // The key 56 with travel direction +1 demands midpoints <= 56 —
+    // both sub-gaps' midpoints are above it → no placement:
+    assert!(grid
+        .insert_turn_coord(0, 55.0, 65.0, (0.0, 10.0), Some((56.0, 1.0)))
+        .is_none());
+    // Without the key the widest sub-gap carries the placement —
+    // [58, 65], midpoint 61.5 — inserted as a fresh grid line:
+    let placed = grid.insert_turn_coord(0, 55.0, 65.0, (0.0, 10.0), None);
+    assert_eq!(placed, Some(61.5));
+    assert!(grid.xs.contains(&61.5));
+}
+
+#[test]
+fn occupancy_and_touches_key_at_the_cluster_representative() {
+    // The occupancy and the touched-crossing sets key at the grid-line
+    // cluster representative (`grid_coord`): a stretch recorded at a
+    // connection-point coordinate that deduped into a cluster (within
+    // `EPS` of an existing grid line, but not exactly it) must be
+    // visible to the lookups at the cluster's grid line — or the two
+    // near-duplicate coordinates would hide each other's bookkeeping.
+    let mut grid = Grid::new();
+    // Two horizontal grid lines within `EPS` of each other: they
+    // cluster into the one at 100.0 (`insert_sorted` keeps the first):
+    Grid::insert_sorted(&mut grid.ys, 100.0);
+    Grid::insert_sorted(&mut grid.ys, 100.0 + EPS / 2.0);
+    assert_eq!(grid.ys.len(), 1, "the two coordinates must cluster");
+    // A vertical grid line for the crossing bookkeeping:
+    Grid::insert_sorted(&mut grid.xs, 30.0);
+
+    // A stretch recorded at the clustered coordinate (100.0 + EPS/2)
+    // is keyed at the representative (100.0)…
+    grid.occupy_stretch(1, 100.0 + EPS / 2.0, 0.0, 50.0);
+    // …so a lookup at the grid line sees it:
+    assert!(!grid.stretch_free(1, 100.0, 10.0, 20.0));
+    // …and a perpendicular travel crossing the grid line at the
+    // representative is rejected too:
+    assert!(grid.crosses_occupied(0, 30.0, (90.0, 110.0)));
+
+    // The same canonicalization applies to the touched crossings: a
+    // segment at the clustered row records its crossing with the
+    // vertical grid line at the *representative* row:
+    grid.record_touches(&[
+        egui::pos2(0.0, 100.0 + EPS / 2.0),
+        egui::pos2(40.0, 100.0 + EPS / 2.0),
+    ]);
+    assert!(grid
+        .touched_crossings
+        .contains(&(30.0_f32.to_bits(), 100.0_f32.to_bits())));
+    // …so a later line's travel whose connection point sits at the
+    // clustered coordinate finds the owned crossing:
+    assert!(grid.travel_touches_owned(
+        0,
+        60.0,
+        egui::pos2(20.0, 100.0 + EPS / 2.0),
+        egui::pos2(80.0, 150.0),
+    ));
+}
+
+#[test]
+fn a_line_with_a_missing_endpoint_is_skipped() {
+    // A line whose `to` rectangle is missing from the snapshot has no
+    // route — `shape_of` returns `None`:
+    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0);
+    let b = rect_at(2, 100.0, 60.0, 20.0, 20.0);
+    let squares = [a];
+    let lines = [line(1, 1, 2)]; // the `to` rectangle (id 2) is missing
+    assert!(LineRouter::new(&squares, &lines).shape_of(&lines[0]).is_none());
+    // …and a line whose `from` rectangle is missing is skipped too:
+    let lines = [line(1, 2, 1)]; // the `from` rectangle (id 2) is missing
+    assert!(LineRouter::new(&squares, &lines).shape_of(&lines[0]).is_none());
+    // A valid line between two present rectangles still routes:
+    let squares = [a, b];
+    assert!(LineRouter::new(&squares, &lines).shape_of(&lines[0]).is_some());
+}
+
+#[test]
+fn the_preview_candidate_counts_itself_in_the_edge_spacing() {
+    // The Line tool's preview appends its candidate (id `u32::MAX`) to
+    // a copy of the placed lines before building — the candidate counts
+    // itself in the edge spacing and shows the slot the line will have
+    // once placed:
+    let a = rect_at(1, 60.0, 60.0, 20.0, 30.0); // x 50..70, y 45..75
+    let b = rect_at(2, 100.0, 50.0, 20.0, 20.0);
+    let c = rect_at(3, 100.0, 70.0, 20.0, 20.0);
+    let d = rect_at(4, 100.0, 60.0, 20.0, 20.0); // the candidate's target
+    let placed = [line(1, 1, 2), line(2, 1, 3)];
+    let candidate = line(u32::MAX, 1, 4);
+
+    // Without the candidate, a's right edge carries two lines (1/3, 2/3
+    // → y 55, 65); with it, three lines share the edge (1/4, 2/4, 3/4
+    // → y 52.5, 60, 67.5), ordered by the other endpoint's center y
+    // (b 50, d 60, c 70):
+    let mut lines = placed.to_vec();
+    lines.push(candidate);
+    assert!((points_of(&[a, b, c, d], &lines, 1)[0].y - 52.5).abs() < TOL);
+    assert!((points_of(&[a, b, c, d], &lines, u32::MAX)[0].y - 60.0).abs() < TOL);
+    assert!((points_of(&[a, b, c, d], &lines, 2)[0].y - 67.5).abs() < TOL);
+
+    // The candidate's own route resolves like any placed line — its
+    // connection points sit on the facing edges (a's right edge at the
+    // 2/4 slot, d's left edge at its midpoint):
+    let pts = points_of(&[a, b, c, d], &lines, u32::MAX);
+    assert!((pts[0].x - 70.0).abs() < TOL && (pts[0].y - 60.0).abs() < TOL);
+    assert!((pts[pts.len() - 1].x - 90.0).abs() < TOL && (pts[pts.len() - 1].y - 60.0).abs() < TOL);
+    assert_follows_grid(&pts);
+    assert_axis_aligned(&pts);
+}
+
+/// The turn coordinate of a line's route — the bend coordinate along
+/// the turn axis (the x of a V→V line's two middle points, the y of an
+/// H→H one's): the lines of one rect pair turn on grid lines ordered by
+/// the pair's rule (see the module docs of `src/routing.rs`):
+fn turn_coord_of(squares: &[Rectangle], lines: &[Line], target_id: u32, vertical_family: bool) -> f32 {
+    let pts = points_of(squares, lines, target_id);
+    assert_eq!(pts.len(), 4, "line {target_id}: the route bends twice");
+    if vertical_family {
+        pts[1].x
+    } else {
+        pts[1].y
+    }
+}
+
+#[test]
+fn the_aadd_arrangement_orders_the_turns_crossing_free() {
+    // The arrangement the old per-axis turn key got backwards ("aadd" —
+    // the arrival block first): the higher-id rectangle's facing edge
+    // sits *before* the lower-id one's along the turn axis, so the
+    // pair's connection points order pB_2 < pA_1 — the rule
+    // `sign(T_i - T_j) = orient * s_ij` with `s = -1` asks the turns to
+    // *ascend* along the routing order (T_1 < T_2), the opposite of what
+    // ordering by the travel direction produced. Both edge families:
+    //
+    // - V→V: rectangle 1 at (60, 100), rectangle 2 at (140, 60) — the
+    //   facing edges (x 70 / 130) carry the two lines' connection
+    //   points at y 96.7/103.3 (rectangle 1) and 56.7/63.3 (rectangle
+    //   2): pB_2 = 63.3 < pA_1 = 96.7 → aadd; the turns ascend;
+    // - H→H: rectangle 1 at (80, 40), rectangle 2 at (60, 100) — the
+    //   facing edges (y 50 / 90) carry the connection points at
+    //   x 76.7/83.3 and 56.7/63.3: pB_2 = 63.3 < pA_1 = 76.7 → aadd;
+    //   the turns ascend.
+    let lines = [line(1, 1, 2), line(2, 1, 2)];
+    // V→V family:
+    let squares = [rect_at(1, 60.0, 100.0, 20.0, 20.0), rect_at(2, 140.0, 60.0, 20.0, 20.0)];
+    let t1 = turn_coord_of(&squares, &lines, 1, true);
+    let t2 = turn_coord_of(&squares, &lines, 2, true);
+    assert!(
+        t1 < t2,
+        "aadd (V→V): the turns must ascend along the routing order: {t1}, {t2}"
+    );
+    assert_no_overlap_or_crossing(&squares, &lines);
+    // H→H family (the mirror image):
+    let squares = [rect_at(1, 80.0, 40.0, 20.0, 20.0), rect_at(2, 60.0, 100.0, 20.0, 20.0)];
+    let t1 = turn_coord_of(&squares, &lines, 1, false);
+    let t2 = turn_coord_of(&squares, &lines, 2, false);
+    assert!(
+        t1 < t2,
+        "aadd (H→H): the turns must ascend along the routing order: {t1}, {t2}"
+    );
+    assert_no_overlap_or_crossing(&squares, &lines);
+}
+
+#[test]
+fn antiparallel_lines_of_one_pair_never_cross() {
+    // Two lines of one rect pair running in *opposite* directions (1→2
+    // and 2→1): the pair's rule orders their turns by the connection
+    // points' arrangement, not by the lines' travel directions — the
+    // old per-axis key (which ordered by the travel direction) crossed
+    // them whenever the arrangement was "aadd". Both arrangements:
+    //
+    // - "ddaa" (rectangle 2 below rectangle 1): pA_2 < pB_1 → the
+    //   turns descend along the routing order (T_1 > T_2);
+    // - "aadd" (rectangle 2 above rectangle 1): pB_2 < pA_1 → the
+    //   turns ascend (T_1 < T_2).
+    //
+    // The connection points order by id on both facing edges in either
+    // case (the occupant keys tie within a pair → id order):
+    let ddaa = [rect_at(1, 60.0, 60.0, 20.0, 20.0), rect_at(2, 140.0, 100.0, 20.0, 20.0)];
+    let lines = [line(1, 1, 2), line(2, 2, 1)];
+    let t1 = turn_coord_of(&ddaa, &lines, 1, true);
+    let t2 = turn_coord_of(&ddaa, &lines, 2, true);
+    assert!(
+        t1 > t2,
+        "ddaa antiparallel: the turns must descend along the routing order: {t1}, {t2}"
+    );
+    assert_no_overlap_or_crossing(&ddaa, &lines);
+    let aadd = [rect_at(1, 60.0, 100.0, 20.0, 20.0), rect_at(2, 140.0, 60.0, 20.0, 20.0)];
+    let t1 = turn_coord_of(&aadd, &lines, 1, true);
+    let t2 = turn_coord_of(&aadd, &lines, 2, true);
+    assert!(
+        t1 < t2,
+        "aadd antiparallel: the turns must ascend along the routing order: {t1}, {t2}"
+    );
+    assert_no_overlap_or_crossing(&aadd, &lines);
+}
+
+#[test]
+fn interleaved_connection_points_leave_the_order_free() {
+    // The two rectangles' facing-edge y ranges overlap so the pair's
+    // connection points interleave (pA_1 < pB_1 < pA_2 < pB_2 is
+    // *not* the case here — rather neither pA_2 < pB_1 nor pB_2 <
+    // pA_1 holds): the arrangement sign `s` is 0, the turn order is
+    // free, and no two lines cross however the turns come out. The two
+    // lines still turn on *distinct* grid lines — the turn coordinates
+    // are exclusive even when the order is free (a shared turn coordinate
+    // would collapse the pair's ordering room):
+    let squares = [rect_at(1, 60.0, 15.0, 20.0, 30.0), rect_at(2, 140.0, 20.0, 20.0, 30.0)];
+    let lines = [line(1, 1, 2), line(2, 1, 2)];
+    let t1 = turn_coord_of(&squares, &lines, 1, true);
+    let t2 = turn_coord_of(&squares, &lines, 2, true);
+    assert!(
+        (t1 - t2).abs() > TOL,
+        "the turn coordinates must be exclusive: {t1}, {t2}"
+    );
+    assert_no_overlap_or_crossing(&squares, &lines);
+    // …and the same with three lines (the middle line's connection
+    // points interleave the outer ones'):
+    let lines = [line(1, 1, 2), line(2, 1, 2), line(3, 1, 2)];
+    assert_no_overlap_or_crossing(&squares, &lines);
+}
+
+#[test]
+fn a_mixed_group_of_one_rect_pair_stays_ordered() {
+    // Three lines of one rect pair in mixed directions (1→2, 1→2, 2→1)
+    // with the "aadd" arrangement: the pair's rule orders *every* pair
+    // of the group's lines (sign(T_i - T_j) = orient * s_ij for all
+    // i < j) — the adjacent-rule enforcement chains transitively, so
+    // the turns come out strictly ascending along the routing order and
+    // no two lines cross:
+    let squares = [rect_at(1, 60.0, 100.0, 20.0, 20.0), rect_at(2, 140.0, 60.0, 20.0, 20.0)];
+    let lines = [line(1, 1, 2), line(2, 1, 2), line(3, 2, 1)];
+    let t1 = turn_coord_of(&squares, &lines, 1, true);
+    let t2 = turn_coord_of(&squares, &lines, 2, true);
+    let t3 = turn_coord_of(&squares, &lines, 3, true);
+    assert!(
+        t1 < t2 && t2 < t3,
+        "aadd group: the turns must ascend strictly along the routing order: {t1}, {t2}, {t3}"
+    );
+    assert_no_overlap_or_crossing(&squares, &lines);
+    // The H→H mirror image (the facing edges are horizontal — the turns
+    // are rows, ordered the same way):
+    let squares = [rect_at(1, 80.0, 40.0, 20.0, 20.0), rect_at(2, 60.0, 100.0, 20.0, 20.0)];
+    let t1 = turn_coord_of(&squares, &lines, 1, false);
+    let t2 = turn_coord_of(&squares, &lines, 2, false);
+    let t3 = turn_coord_of(&squares, &lines, 3, false);
+    assert!(
+        t1 < t2 && t2 < t3,
+        "aadd group (H→H): the turns must ascend strictly along the routing order: {t1}, {t2}, {t3}"
+    );
+    assert_no_overlap_or_crossing(&squares, &lines);
+}
+
+/// A tiny deterministic RNG for the sweep test (xorshift64*, the same
+/// family the app's `AddState` uses — no dependency):
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn next_f32(&mut self) -> f32 {
+        // 24 random bits → uniform in [0, 1):
+        (self.next_u64() >> 40) as f32 / (1u32 << 24) as f32
+    }
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.next_f32()
+    }
+}
+
+#[test]
+fn random_documents_have_no_same_pair_crossings() {
+    // The invariant the per-pair ordering rule guarantees (the bug it
+    // fixes): over many random documents, no two lines of the *same*
+    // rect pair properly cross. (Lines of *different* pairs may cross —
+    // some crossings between different pairs are topologically forced —
+    // but a rect pair's own lines never do.) The configuration shapes
+    // mirror the sweep that found the bug: 2–4 rectangles at random
+    // centers/sizes, 1–6 lines between random pairs:
+    let mut rng = Rng(0x05DE_F491_4F6C_DD1D);
+    let mut configs = 0u32;
+    let mut crossings = 0u32;
+    for seed in [0x1234_5678, 0x9E37_79B9, 0xC0FF_EE00] {
+        rng.0 = seed;
+        for _ in 0..2000 {
+            let n_rects = 2 + (rng.next_u64() % 3);
+            let n_lines = 1 + (rng.next_u64() % 6);
+            let mut squares: Vec<Rectangle> = Vec::new();
+            for id in 1..=n_rects {
+                let cx = rng.range(20.0, 140.0);
+                let cy = rng.range(20.0, 140.0);
+                let w = rng.range(8.0, 24.0);
+                let h = rng.range(8.0, 24.0);
+                squares.push(rect_at(id as u32, cx, cy, w, h));
+            }
+            let mut lines: Vec<Line> = Vec::new();
+            for lid in 1..=n_lines {
+                let from = 1 + (rng.next_u64() % n_rects);
+                let mut to = 1 + (rng.next_u64() % n_rects);
+                while to == from {
+                    to = 1 + (rng.next_u64() % n_rects);
+                }
+                lines.push(line(lid as u32, from as u32, to as u32));
+            }
+            configs += 1;
+            // Count the properly-crossing line pairs of the same rect
+            // pair:
+            let routes: Vec<Vec<egui::Pos2>> =
+                lines.iter().map(|l| points_of(&squares, &lines, l.id)).collect();
+            for i in 0..routes.len() {
+                for j in (i + 1)..routes.len() {
+                    if lines[i].from.min(lines[i].to) != lines[j].from.min(lines[j].to)
+                        || lines[i].from.max(lines[i].to) != lines[j].from.max(lines[j].to)
+                    {
+                        continue; // a different rect pair — not the invariant
+                    }
+                    let (a, b) = (&routes[i], &routes[j]);
+                    let cross = a.windows(2).any(|seg_a| {
+                        b.windows(2).any(|seg_b| {
+                            segments_properly_cross(seg_a[0], seg_a[1], seg_b[0], seg_b[1])
+                        })
+                    });
+                    if cross {
+                        crossings += 1;
+                    }
+                }
             }
         }
     }
-}
-
-/// The user's `squares.svg` repro for the "the two placement passes
-/// optimize under inconsistent geometry" bug (saved with v0.2.13):
-/// three rectangles with four lines between pair (1, 2) — the Bend2
-/// channel, two in each direction — and four lines between pair (2, 3)
-/// — the Bend1 channel, two in each direction. Rect 2's top edge is
-/// shared by six of the eight lines (all four of the 1↔2 channel plus
-/// the two 2→3 lines), so the slot permutation on that edge and the
-/// Bend2 channel's bend staggering are coupled: the old code ran the
-/// crossing pass first (while every bend still sat at the midpoint), so
-/// it minimized a different objective than the staggered render actually
-/// uses, and the layout came out with five crossings. The joint fixpoint
-/// pass ([`LineRouter::finalize`]) must now route it crossing-free:
-#[test]
-fn the_shared_edge_repro_comes_out_crossing_free() {
-    let a = rect_at(1, 67.755, 59.845, 16.03, 16.03);
-    let b = rect_at(2, 52.265, 91.805, 16.07, 16.07);
-    let c = rect_at(3, 112.11, 31.12, 16.06, 16.06);
-    let squares = [a, b, c];
-    let lines: Vec<Line> = [
-        (1u32, 2u32, 1u32),
-        (2, 1, 2),
-        (3, 2, 1),
-        (4, 1, 2),
-        (5, 2, 3),
-        (6, 3, 2),
-        (7, 2, 3),
-        (8, 3, 2),
-    ]
-    .into_iter()
-    .map(|(id, from, to)| Line { id, from, to, color: egui::Color32::from_rgb(214, 214, 214) })
-    .collect();
-    let layout = LineRouter::new(&squares, &lines);
     assert_eq!(
-        layout.total_crossings(&lines),
-        0,
-        "the shared-edge repro must route crossing-free"
+        crossings, 0,
+        "{crossings} same-rect-pair crossings in {configs} random documents"
     );
 }
+

@@ -61,16 +61,17 @@ impl Rectangle {
 }
 
 /// A line drawn between two rectangles: it connects at a 90° angle to
-/// each of the rectangles with ids `from` and `to`, on the edges the
-/// rule assigns to each end (spaced evenly along the edge when several
-/// lines share it — the two lines on an edge that would cross each
-/// other swap their slots — see [`crate::routing::LineRouter`]). The endpoints are
-/// resolved at render time from the current rectangle positions — moving
-/// or deleting an endpoint rectangle moves or removes the line. The line
-/// runs only horizontally or vertically — straight, one 90° bend, or
-/// the two-bend fallback for span-overlapping pairs ([`crate::routing::LineShape`]) —
-/// and is drawn inside the SVG (below the rectangles)
-/// in its own color
+/// each of the rectangles with ids `from` and `to`, on the edge each
+/// end's facing rule assigns to it (lines sharing one rectangle's edge
+/// are spaced evenly along it — see [`crate::routing::LineRouter`]).
+/// The endpoints are resolved at render time from the current rectangle
+/// positions — moving or deleting an endpoint rectangle moves or removes
+/// the line. The travel between the two connection points follows the
+/// routing grid derived from the connection points (see the module docs
+/// of [`crate::routing`]) — a straight segment when the connection
+/// points share a row or column, otherwise a path with 90° bends
+/// ([`crate::routing::LineShape`]) — and is drawn
+/// inside the SVG (below the rectangles) in its own color
 /// ([`color`]), is never an egui widget, and is saved with the document
 /// (the `<metadata>` JSON carries the two endpoint ids and the color,
 /// see `file_io::svg_metadata`).
@@ -208,10 +209,11 @@ pub(crate) enum Tool {
     /// Draw lines between rectangles (add-only — removing a line is the
     /// Delete tool's job): a left click on one rectangle starts the line,
     /// a second click on another rectangle connects the two rectangles —
-    /// each at a 90° angle, spaced evenly along the edge when several
-    /// lines share it (the two lines on an edge that would cross each
-    /// other swap their slots — see `LineRouter`) — a click on
-    /// the first rectangle or on empty image space cancels.
+    /// each end connecting at a 90° angle on its facing edge, the travel
+    /// following the routing grid derived from the connection points,
+    /// lines sharing one edge spaced evenly
+    /// along it (see `LineRouter`) — a click on the first rectangle or
+    /// on empty image space cancels.
     Line,
     /// Recolor rectangles and lines: a left click on a rectangle or on
     /// a placed line in empty image space sets it to the currently

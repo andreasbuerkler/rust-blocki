@@ -183,7 +183,7 @@ impl eframe::App for App {
                 // last, on top of everything (see `Tooltips`).
                 let mut tips = Tooltips::new(panel.width());
                 self.buttons.tool_buttons(ui, rows, &mut tips);
-                // The Color button's 12-color dropdown (while open): the
+                // The Color button's dropdown (while open): the
                 // swatch claims register after the canvas claim, so a
                 // swatch over the image wins the click; a press outside
                 // the menu and the Color button closes it (see

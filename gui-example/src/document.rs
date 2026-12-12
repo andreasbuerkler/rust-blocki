@@ -92,14 +92,14 @@ pub(crate) struct Document {
     pub(crate) squares: Vec<Rectangle>,
     /// Lines between the squares (each a [`Line`] whose endpoints are
     /// the **ids** of the two rectangles it connects — resolved at
-    /// render time to points on each rectangle's 90° edge (straight,
-    /// one-bend, or the two-bend span-overlap fallback — see
-    /// [`crate::routing::LineMode`]; spaced evenly along the edge when
-    /// several lines share it — two lines on an edge that would cross
-    /// each other swap their slots instead, which removes the
-    /// crossing) and rendered axis-aligned (straight, or
-    /// with one or two 90° bends — [`crate::routing::LineShape`]), so
-    /// moving a rectangle later moves its lines). Empty at startup.
+    /// render time to points on each rectangle's facing edge, the travel
+    /// between the connection points following the routing grid derived
+    /// from the connection points (see the module docs of
+    /// [`crate::routing`]; the resolved polyline is a
+    /// [`crate::routing::LineShape`]). Lines sharing one rectangle's
+    /// edge are spaced evenly along it — see
+    /// [`crate::routing::LineRouter`]). Moving a rectangle later moves
+    /// its lines. Empty at startup.
     pub(crate) lines: Vec<Line>,
     /// Current visible viewBox of the SVG: top-left `min` + size, in
     /// SVG units. The view always keeps the image area's aspect ratio
@@ -159,12 +159,11 @@ impl Document {
     /// Connect the two rectangles `from` and `to` (their **ids**) with
     /// a new line colored `color` (the **Line** tool passes the **Color**
     /// tool's currently selected color — the same one new squares get):
-    /// its endpoints lie on the two rectangles' 90° edges (straight,
-    /// one-bend, or the two-bend span-overlap fallback — see
-    /// `crate::routing::LineMode`; spaced evenly along the edge when
-    /// several lines share it — two lines on an edge that would cross
-    /// each other swap their slots instead, which removes the
-    /// crossing),
+    /// its endpoints lie on the two rectangles' facing edges (the travel
+    /// between the connection points follows the routing grid derived
+    /// from the connection points —
+    /// see `crate::routing::LineRouter`; lines sharing one edge are
+    /// spaced evenly along it),
     /// resolved at render time — moving a rectangle later moves its
     /// lines. Several lines between the same pair are allowed; each
     /// gets its own slot on the shared edges (see `LineRouter`).

@@ -475,7 +475,7 @@ pub struct Buttons {
     /// Color button's dropdown (one of [`COLOR_CHOICES`]), default
     /// [`DEFAULT_COLOR`] (Platinum).
     color: egui::Color32,
-    /// The Color button's 12-color dropdown is open (toggled by the
+    /// The Color button's dropdown is open (toggled by the
     /// Color button, closed by a swatch pick, by re-clicking the Color
     /// button, or by a press outside it — see `color_menu`).
     color_menu_open: bool,
@@ -502,7 +502,7 @@ impl Buttons {
         self.color
     }
 
-    /// The Color button's 12-color dropdown is open (the app shell
+    /// The Color button's dropdown is open (the app shell
     /// threads the menu rect into `update_color` while it is).
     pub fn color_menu_open(&self) -> bool {
         self.color_menu_open
@@ -511,7 +511,7 @@ impl Buttons {
     /// The Add / Line / Color / Select / Delete tool buttons (row 2,
     /// between Load and the row end): each selects its tool — the
     /// active one renders in the "selected" state (the `active` flag of
-    /// `round_button`). The Color button also toggles the 12-color
+    /// `round_button`). The Color button also toggles the
     /// dropdown (`color_menu`). `rows` is the two-row layout
     /// ([`ButtonRects`]) — this method uses the five tool rects (the
     /// other buttons take theirs in their own methods).
@@ -570,7 +570,7 @@ impl Buttons {
         tips.add(rows.line, "Connect two rectangles");
 
         // "Color" tool button (row 2, between Line and Select): selects
-        // the Color tool and toggles the 12-color dropdown (see
+        // the Color tool and toggles the dropdown (see
         // `color_menu`) — the palette icon is drawn in the selected
         // color while the Color tool is active (the button previews
         // what a click will paint) and in the button foreground

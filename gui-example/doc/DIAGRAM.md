@@ -82,33 +82,38 @@ classDiagram
         +failure(time: f64, detail: impl Into~String~) Self
         +label(feedback: &Option~Feedback~, now: f64, success_label: &str, default_hover: &str) (Option~String~
     }
-    class LineRouter~'a~ {
-        -by_id: Vec~&'a Rectangle~
-        -edges: Vec~[Vec<(f32, u32)>; 4]~
-        -slot_order: Vec~[Vec<usize>; 4]~
-        -bend: Vec~(u32, f32)~
-        +new(squares: &'a [Rectangle], lines: &'a [Line]) Self
-        +finalize(lines: &'a [Line]) void
-        +global_separation(lines: &'a [Line]) f32
-        +channels_of(lines: &'a [Line]) Vec~(u32, u32, Vec<u32>)~
-        +endpoints_of(line: &Line) Option~(egui::Pos2, egui::Pos2)~
+    class LineRouter {
+        -routes: Vec~(u32, LineShape)~
+        +new(squares: &[Rectangle], lines: &[Line]) Self
         +shape_of(line: &Line) Option~LineShape~
-        +bend_coord_of(line_id: u32) Option~f32~
-        +mode_of(line: &Line) Option~(LineMode, bool)~
-        +endpoint_on(a_idx: usize, b_idx: usize, is_from: bool, line: &Line) Pos2
-        +index_of(id: u32) Option~usize~
-        +total_crossings(lines: &'a [Line]) usize
-        +channel_separation(lines: &'a [Line], line_ids: &[u32]) f32
-        +swap_crossing_pairs(lines: &'a [Line]) void
-        +assign_bends(lines: &'a [Line]) void
-        +assign_bends_exhaustive(lines: &'a [Line], line_ids: &[u32], coords: &[f32]) void
-        +assign_bends_descent(lines: &'a [Line], line_ids: &[u32], coords: &[f32]) void
-        +set_channel_bends(lines: &'a [Line], ids: &[u32], coords: &[f32]) f32
+        +preview_shape(squares: &[Rectangle], lines: &[Line], from: u32, to: u32) Option~LineShape~
+    }
+    class Grid {
+        -xs: Vec~f32~
+        -ys: Vec~f32~
+        -stretches: HashMap~(u8, u32), Vec<(f32, f32)>~
+        -pair_state: HashMap~(u32, u32), (f32, f32, f32)~
+        -turn_coords: HashSet~(u8, u32)~
+        -touched_crossings: HashSet~(u32, u32)~
+        +new() Self
+        +seed_connection_point(edge: usize, p: Pos2) void
+        +insert_sorted(coords: &mut Vec~f32~, v: f32) void
+        +grid_lines(axis: u8) &[f32]
+        +grid_coord(axis: u8, v: f32) f32
+        +stretch_free(axis: u8, coord: f32, a: f32, b: f32) bool
+        +crosses_occupied(axis: u8, coord: f32, span: (f32, f32)) bool
+        +occupy_stretch(axis: u8, coord: f32, a: f32, b: f32) void
+        +travel_touches_owned(axis: u8, c: f32, from: Pos2, to: Pos2) bool
+        +record_touches(points: Pos2]) void
+        +route(from: Pos2, to: Pos2, from_edge: usize, to_edge: usize, pair: (u32, u32), orient: f32, p_a: f32, p_b: f32) (Vec~egui::Pos2~
+        +pair_order_key(pair: (u32, u32), orient: f32, p_a: f32, p_b: f32) Option~(f32, f32)~
+        +turn_coord(axis: u8, band_lo: f32, band_hi: f32, span: (f32, f32), key: Option~(f32, f32)~, from: Pos2, to: Pos2) Option~f32~
+        +key_rank(c: f32, k: f32, kd: f32) u8
+        +insert_turn_coord(axis: u8, band_lo: f32, band_hi: f32, span: (f32, f32), key: Option~(f32, f32)~) Option~f32~
     }
     class LineShape {
-        -from: Pos2
-        -to: Pos2
-        -bends: [Option~egui::Pos2~
+        -points: Vec~egui::Pos2~
+        -dashed: bool
     }
     class Rectangle {
         -id: u32
@@ -283,6 +288,7 @@ classDiagram
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
+    LineRouter ..> LineShape
     LineRouter ..> LineShape
     RectangleHint --> Edges
     DragState ..> RectangleHint
