@@ -78,8 +78,10 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     selected color while the tool is active): a left click on the
     image places a
     new square **centered at the cursor position** (the cursor point
-    converted to SVG units at the current view), with a random side
-    (16–42 SVG units) and the **Color** tool's selected color (the same
+    converted to SVG units at the current view), snapped to the
+    **5-unit routing grid** (the min corner lands on a grid crossing),
+    always with the **fixed 25×25 side** (`INITIAL_SIDE` — new objects
+    are squares of one set size) and the **Color** tool's selected color (the same
     9-color dropdown the Color button offers). The square
     appears as a new `<rect>` inside the re-rasterized image (one resvg
     pass), never as an egui widget or painter shape. While Add is active,
@@ -95,7 +97,7 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     to it); while no square is under the pointer, a placed line in empty
     image space (within 3 px of it) is highlighted the same shared way as
     the square (a 50%-opaque `#808080` stroke hugging the line's shape
-    — its segments, straight or bent 90° — 5 px past its endpoints —
+    — its routed segments — 5 px past its endpoints —
     the same screen aid) and a click on it
     removes it: the only way to delete a line; a click
     in space that hits neither does nothing, and the hint is cleared
@@ -107,31 +109,52 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     to set the *pending endpoint* — filled with the pending-endpoint
     highlight (`FILL_PENDING`) — then, while hovering a *different*
     rectangle, a dashed
-    preview line from the pending rectangle's 90° edge to that
-    rectangle's 90° edge (dominant axis at the pending/`from` end and
-    the other axis at the hovered/`to` end — unless it is a
-    nearly-aligned pair, where both ends keep the facing edges —; a
-    lone line on an edge lands in
-    its midpoint; with several lines sharing one edge, they are spaced
-    evenly along it: `edge length / (n + 1)` apart, ordered by the
-    other endpoint's position along the edge); a click on it commits
+    preview line showing **the very route the commit will produce**:
+    the grid-routed path between the two rectangles' connection
+    points (the `router` module — see the routing rules below; the
+    candidate line counts itself in the connection-point spacing and
+    the rectangle extension, so the preview also shows a resize); a click on it commits
     the line (its endpoints are the
     two rectangles themselves — moving either one later moves the line,
-    and it stays at 90° on both rectangles' edges); clicking the pending rectangle
+    and the route is recomputed); clicking the pending rectangle
     again or
     on empty space cancels. Several lines between the same pair are
-    allowed — each gets its own slot on the shared edges (the spacing
-    rule above). The tool only *adds* lines — removing a placed line is the Delete
+    allowed — each gets its own slot on the shared edges. The tool only *adds* lines — removing a placed line is the Delete
     tool's job. A new line gets the **Color** tool's currently selected
 color, and the dashed preview shows it (at 50% opacity) before the
-commit. Placed lines are drawn as `<path>` elements below the squares
-in their own color, axis-aligned — straight when the two endpoints
-already share a row or column, otherwise one 90° bend (the
-segment at the `from` endpoint runs along the dominant axis), or two
-90° bends for a nearly-aligned pair (both ends on the facing edges,
-the corners on the midpoint between them) — and are saved with the
-file (the line's color is part of the saved metadata; the bend(s) are
-render-time rules and are not stored). While Line is active, the cursor over the
+commit. **Routing rules** (the `router` module): lines follow a
+**5-unit routing grid** over the placeable region and are drawn as
+`<path>` elements below the squares in their own color — every line is
+connected between the two **facing edges** of its rectangles (the edge
+each faces along the dominant axis of the center-to-center direction);
+they never cross or overlap another line (two lines never touch the
+same grid crossing), never overlap a rectangle and keep **5 units of
+distance** from it (the only exemption is the connection stub); the
+route has **as few bends as possible** (an A\* search — least bends,
+then the route hugging the line's **corridor line** — the lines
+between a pair **stay the same distance apart along their whole
+paths**: their corridor lines form a stack at the **connection
+spacing**, **centered in the facing edges' gap** (a lone line on the
+gap's snapped middle), so the distance between two lines is the same
+between their bend legs as in their stub sections and the legs sit at
+the center of the gap; which line takes which line of the stack is
+chosen by simulation so every line lands on its corridor line — then
+shortest, deterministic; a route only bends off its corridor line
+when that line is blocked or taken by an earlier line); the line **leaves
+each rectangle edge perpendicular** (a one-step stub) and its bends
+sit at least 5 units from the edge; the connection points are
+**equally spaced on an edge** — with several lines, all the gaps are
+equal: between the lines *and* between the lines and the edge ends,
+each gap a multiple of the grid step (one line → the middle); an edge
+that cannot provide the equal spacing extends the rectangle
+**auto-resizing in one direction only** (that axis to the smallest
+multiple of `5·(n+1)` at or above its length — the user-selected size
+is kept, the extension reverts when no longer needed); when no valid grid route
+exists the line is drawn **dashed**, connecting the two rectangles in
+the shortest way (the Z-shape's bends on the corridor line), not
+following the grid. Lines are saved
+with the file (the line's color is part of the saved metadata; the
+route is derived at render time and not stored). While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
   - **Color** (between Line and Select; icon: an artist palette — a
     round body with four paint dabs (two at the top, two at the sides)
@@ -163,12 +186,17 @@ render-time rules and are not stored). While Line is active, the cursor over the
     squares and new Line-tool lines get. While Color is active, the cursor over the image is a
     crosshair (as with Add, Delete and Line).
 - **Move & resize squares (Select tool):** left-drag a square's
-  **center** to move it; left-drag its **outline** (a 6 px band around the
+  **center** to move it — the drag accumulates the pointer position and
+  the square always sits snapped to the **5-unit routing grid** (a slow
+  drag steps the square once the accumulation crosses a grid boundary —
+  sub-step movements add up, they are never dropped); left-drag its **outline** (a 6 px band around the
   edge, per axis capped
   at a quarter of its on-screen size) to **resize** it — width and height
   change **independently** (a square becomes a rectangle and back),
   anchored at the side(s) opposite the grab point, growing or shrinking
-  toward the pointer (minimum width/height 4 SVG units). A press grabs
+  toward the pointer (minimum side 5 SVG units — `MIN_SIDE`; every side
+  length stays a multiple of 5, the resize result quantized to the
+  grid). A press grabs
   the frontmost square under the pointer and the grab follows the pointer
   for as long as the button is held (even if the pointer leaves the square
   or the image); release drops it. **Move and resize are limited to the
@@ -218,7 +246,7 @@ render-time rules and are not stored). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.2.6`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.3.0`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -458,13 +486,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.2.6"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.3.0"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.2.6"`); otherwise the file name
+  fresh session reads `"not saved — 0.3.0"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -475,11 +503,16 @@ a button.
   measured in the label font — and is truncated with an ellipsis
   (`truncate_to_width`), so it can never collide with the controls at
   narrow widths.
-- **Squares (SVG-only):** `struct Rectangle { id, center, size, color }` in
-  SVG units (the canvas is `0..160`; the visible view can extend beyond
-  it — zoom/pan — and squares may live anywhere in the visible image);
-  `size` is the (width, height) pair — new objects start as equal-sized
-  squares inside the canvas. `build_screen_svg` emits one
+- **Squares (SVG-only):** `struct Rectangle { id, center, size,
+  route_size, color }` in SVG units (the canvas is `0..160`; the visible
+  view can extend beyond it — zoom/pan — and squares may live anywhere
+  in the visible image); `size` is the user-selected (base) (width,
+  height) pair and `route_size` the router-given one (the automatic
+  extension — `base_rect()` derives the base geometry at `center ± size
+  / 2`, `rect()` the rendered one at `center ± route_size / 2`, min
+  corner anchored); new objects are fixed **25×25** (`INITIAL_SIDE`)
+  and snap to the 5-unit routing grid (`snap_to_grid`), every side a
+  multiple of 5 with a minimum of 5 (`MIN_SIDE`). `build_screen_svg` emits one
   `<rect x y width height rx="3" fill="#rrggbb" stroke="#rrggbb"
   stroke-width="0.8"/>` per square after the grid background (render only
   — see the grid note below; later squares paint over earlier ones — SVG
@@ -492,27 +525,24 @@ a button.
   and the saved-file metadata all carry the same fill-derived outline
   (a hovered square keeps its own fill — the shared hover highlight is
   drawn on top of it). Placed lines are emitted as `<path>` elements
-  between the grid and the squares — below them — from the midpoint of
-  each endpoint rectangle's 90° edge to the other's (dominant axis at
-  the `from` end and the other axis at the `to` end — unless it is a
-  nearly-aligned pair, where both ends keep the facing edges; a lone
-  line on an edge lands in its midpoint; several lines sharing one edge
-  are spaced evenly along it — `edge length / (n + 1)` apart, ordered
-  by the other endpoint's position along the edge), axis-aligned —
-  straight when the midpoints already share a row or column, otherwise
-  one 90° bend (the segment at the `from` endpoint runs along the
-  dominant axis), or two 90° bends for a nearly-aligned pair (both
-  ends on the facing edges, the corners on the midpoint between them)
-  — in the line's own color @ `LINE_WIDTH`; a line with a
-  missing endpoint is skipped. With the Line tool active, the pending
+  between the grid and the squares — below them — as the polyline
+  `route_all` (the `router` module) produces: the least-bend grid route
+  between the two rectangles' equally spaced connection points on
+  their facing edges (perpendicular one-step stubs at the edges, 5
+  units of clearance from every rectangle, no shared grid crossing
+  between lines, the lines keeping their connection spacing between
+  their bend legs, dashed corridor-Z fallback when
+  unroutable — see the
+  Line-tool bullet), compressed to its corners, in the line's own
+  color @ `LINE_WIDTH`; a line with a missing endpoint is skipped. With the Line tool active, the pending
   rectangle gets the pending-endpoint fill (`FILL_PENDING`) and a dashed
   preview line from it
   to the rectangle under the cursor is drawn on top — both screen aids,
   never saved. With the Add tool active, a placement preview is
   emitted after the squares — on top: a 50%-opacity (`PREVIEW_OPACITY`)
-  dashed ghost `<rect>` (side `next_square_side` — the exact size the
-  click will place: pre-rolled, consumed and re-rolled by
-  `add_square_at`) in the exact color the click will place, guiding where the
+  dashed ghost `<rect>` (side `INITIAL_SIDE` — the exact size the
+  click will place: `add_square_at` places the same fixed side) in the
+  exact color the click will place, guiding where the
   click will land before it happens — a screen aid only, never saved
   (see the Add-tool bullet below). The square's *screen* rect is computed as
   `img_rect.min + (sq.rect().min − view.min) × (img_width / view.width())` and
@@ -520,8 +550,9 @@ a button.
   `interact_pos()` — center vs. a 6 px edge band, returning the edge(s)
   the pointer is near — no egui claim, no pixels, no layout space).
 - **Grid background (screen aid only):** the "empty" canvas is graph paper
-  generated by `grid_line_d` — minor lines every 10 SVG units (stroke
-  `#334155`, w 0.35), major every 50 (stroke `#475569`, w 0.75) — as two
+  generated by `grid_line_d` — minor lines every 5 SVG units (the
+  routing grid step, stroke `#334155`, w 0.35), major every 50 (stroke
+  `#475569`, w 0.75) — as two
   plain `<path>`s. The lines are aligned to the canvas grid (multiples of
   the step in SVG space) and span the full current view, so the pattern
   stays put and stays visible no matter where the view pans (negative view
@@ -529,14 +560,39 @@ a button.
   transparent and the panel shows through. The grid is emitted only for the
   on-screen render (`build_screen_svg`); the saved file is built by
   `build_save_svg` (squares and lines).
-- **Randomness:** a tiny xorshift64* RNG seeded from `SystemTime` (no
-  dependency; the state and the roll methods live in `AddState`, the
-  Add-roll part of the `document` module);
-  `Document::add_square_at(center, color)` picks a random side 16–42 (new
-  objects are squares) — the color is the **Color** tool's selected
-  color (passed in, not rolled) and the **position is the cursor
-  position** (Add tool click, converted to SVG units at the current view),
-  not random.
+- **Routing (`router` module):** the line-routing engine — a
+  `RoutingGrid` over the placeable region `[-240, 400]²` at
+  `GRID_STEP = 5` (129×129 crossings) held in **byte arrays**: one byte
+  per unit grid-line segment (`lines`: unroutable when either crossing
+  lies inside a rectangle inflated by `CLEARANCE = 5` — the rectangle
+  and its required spacing) and one per crossing (`crossings`: occupied
+  by a routed line — the "no shared crossing" rule). `route_all` runs
+  the whole pipeline per SVG build (also every line hit test and Line
+  preview): facing-edge assignment on the base geometry → the effective
+  sizes (several lines on one edge are equally spaced — all gaps
+  equal, line-to-line *and* line-to-edge, each a grid multiple — so an
+  edge with `n ≥ 2` lines extends to the smallest multiple of
+  `5·(n+1)` at or above its length; a lone line keeps the middle
+  placement under the capacity rule: an edge of length `L` offers
+  `L/5 − 1` interior connection points, overflow extends that axis to
+  `5·(n+1)` — right/bottom edges extend the height, top/bottom the
+  width) → the equally spaced, grid-snapped connection points → the
+  **corridor lines** (`corridor_targets` — the lines between one
+  rectangle pair stacked at the connection spacing `L/(n+1)` of the
+  shorter facing edge, **centered in the gap**; a lone line on the
+  snapped gap middle; the stack direction chosen by a per-group
+  simulation so every line lands on its corridor line) → one
+  A\* per line in id order (state
+  `(crossing, direction)`, cost `bends × 10_000_000_000 + off-line
+  steps × 100_000 + steps` — least bends including the stub turns,
+  then the route hugging the line's corridor line — every step off it
+  pays `OFF_STEP_PENALTY`), Manhattan heuristic,
+  deterministic `(f, node, dir)` tie-break), each routed line marking
+  its crossings occupied; a line without a valid route (blocked/occupied stub or no
+  path) gets the dashed `fallback_points` shape (the straight segment
+  when the connection points align, otherwise the Z with both bends on
+  the corridor line). `Document::reroute` runs the plan on every
+  `show_svg` — the routes are derived state, never stored.
 - **Top button rows:** two rows — `button_rows(width)` (see
   *Buttons* above): row 1 (y 10–38, top right) is Minimize x 400–428
   (28×28), Fullscreen x 435–463 (28×28), Close x 470–498 (28×28) with
@@ -672,9 +728,16 @@ a button.
   sets the `InteractionState`'s `drag_state: Option<DragState>` (`Move { id }` or
   `Resize { id, edges, anchor, dir }`):
   - **center → move:** while the grab is held and the pointer moved,
-    `sq.center += pointer.delta() / scale` (per axis kept inside the
-    visible image — the current view; if the square is larger than the
-    view on an axis it stays flush with that view edge);
+    the drag accumulates the **un-snapped** min corner in
+    `DragState::Move::min` (`min += pointer.delta() / scale`, per axis
+    kept inside the visible image — the current view; if the square is
+    larger than the view on an axis it stays flush with that view
+    edge), and the stored square is that accumulator snapped onto the
+    routing grid (`snap_to_grid` — the min corner lands on a grid
+    crossing). The accumulator (not the already-snapped square) is what
+    the next frame extends — re-reading the square would drop every
+    sub-grid-step movement, so a slow drag would never move it
+    (regression-tested);
   - **outline band → resize:** at grab time `anchor_and_dir` picks the
     anchor per axis (the side opposite the grab half) and `dir` the sign
     toward the grab side; each held frame `resize_square` rebuilds the
@@ -682,7 +745,8 @@ a button.
     through the pointer (left/right edge: width = |dx|, top/bottom
     edge: height = |dy|, corner: both), the inactive axis untouched,
     each clamped to
-    `[MIN_SIDE = 4, view limit]` — the view limit is how far the anchor
+    `[MIN_SIDE = 5, view limit]` and quantized to the 5-unit grid
+    (`resize_square`) — the view limit is how far the anchor
     reaches toward the grab side within the current view — a square
     becomes a rectangle (or back), width and height independent.
   `primary_released()` drops the grab (after applying that frame's final
@@ -723,10 +787,10 @@ a button.
   also run every frame while their tool is active)
   from the placed line under the cursor
   (the shared `hit_line` test): `build_screen_svg` draws the same shared
-  hover highlight (see the `HOVER_HIGHLIGHT` consts) around that line's
-  bounding box — a `#808080` rect at 50% opacity, expanded 5 screen px,
-  with 5-px rounded corners, after (on top of) the squares, since the
-  lines render below them —
+  hover highlight (see the `HOVER_HIGHLIGHT` consts) hugging that line's
+  routed shape — a `#808080` stroke at 50% opacity, the line's width
+  plus 5 screen px on each side (square caps and miter joins), after (on
+  top of) the squares, since the lines render below them —
   while the hovered line keeps its own color @ 0.8 and so do the other
   lines. The square hint wins
   (squares are hit-tested first), and the re-raster happens only when
@@ -747,10 +811,10 @@ a button.
   color, passed with the per-frame `ToolFrame`). Before the click,
   while the pointer is over the image and no button is held,
   the `InteractionState`'s `preview` holds the ghost of
-  the square the click would place — centered on the cursor, side
-  `next_square_side`, the selected color (the same one the click will
-  apply): `add_square_at` places exactly
-  `next_square_side` and rolls a fresh one; `build_screen_svg` draws it as a
+  the square the click would place — centered on the cursor, snapped to
+  the routing grid, side `INITIAL_SIDE` (the exact size the click will
+  place), the selected color (the same one the click will
+  apply); `build_screen_svg` draws it as a
   50%-opacity dashed `<rect>` *inside the SVG*, after the squares (on
   top) — nothing is drawn with egui, and `build_save_svg` takes no
   preview, so it is never saved. A preview change sets `content_dirty`
@@ -791,7 +855,10 @@ a button.
   metadata** (a `<metadata>` element right after the `<svg>` tag
   holding the JSON document from
   `svg_metadata` — `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/
-  `stroke`/`stroke-width` per rectangle, `from`/`to` rectangle ids and
+  `stroke`/`stroke-width` per rectangle (the **base** geometry —
+  `base_rect()`, the user-selected size at `center ± size / 2`; the
+  router extension in `route_size` is derived on load, not saved),
+  `from`/`to` rectangle ids and
   `color` per line, plus the format `version` (`FILE_FORMAT_VERSION` as
   `major.minor.patch` — bump it with every change: the patch component
   on every change that does not warrant a major or minor bump),

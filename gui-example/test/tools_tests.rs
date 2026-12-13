@@ -22,7 +22,7 @@ use super::*;
 use crate::model::Edges;
 
 fn image() -> ImageView {
-    ImageView::from_seed(0x9E37_79B9_7F4A_7C15_u64)
+    ImageView::new()
 }
 
 /// The Delete tool's line-removal hit test (`ImageView::hit_line`): the
@@ -39,12 +39,14 @@ fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
         id: 1,
         center: egui::pos2(60.0, 60.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
     image.doc.squares.push(Rectangle {
         id: 2,
         center: egui::pos2(100.0, 60.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
     image
@@ -60,71 +62,86 @@ fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
 
 /// The hit test follows the line's on-screen shape — the axis-aligned
 /// polyline, not a straight chord: with the (80, 80) → (120, 120) tie
-/// (left/right pair on the `from` side, endpoints (90, 80) and
-/// (120, 110)) the line bends 90° at (120, 80), so both segments are
-/// hit-testable while the chord's midpoint — off the polyline — misses:
+/// (the facing left/right edges, endpoints (90, 80) and (110, 120)) the
+/// line bends on the corridor line of the gap (the column x = 100), so
+/// both segments are hit-testable while a point off the polyline misses:
 #[test]
-fn the_line_hit_test_follows_the_90_degree_bend() {
+fn the_line_hit_test_follows_the_corridor_line_bends() {
     let mut image = image();
     image.doc.squares.push(Rectangle {
         id: 1,
         center: egui::pos2(80.0, 80.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
     image.doc.squares.push(Rectangle {
         id: 2,
         center: egui::pos2(120.0, 120.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
     image
         .doc
-        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, bends at (120, 80)
+        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, bends at (100, 80) and (100, 120)
     let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    // on the horizontal segment (90, 80)–(120, 80) …
-    assert_eq!(image.hit_line(egui::pos2(100.0, 80.0), img_rect), Some(1));
-    // …and on the vertical segment (120, 80)–(120, 110) …
-    assert_eq!(image.hit_line(egui::pos2(120.0, 100.0), img_rect), Some(1));
-    // …but the straight chord's midpoint (100, 100) is 20 px from both
-    // segments — beyond `LINE_HIT_PX` (3 px) — so it misses:
-    assert_eq!(image.hit_line(egui::pos2(100.0, 100.0), img_rect), None);
+    // on the first horizontal segment (90, 80)–(100, 80) …
+    assert_eq!(image.hit_line(egui::pos2(95.0, 80.0), img_rect), Some(1));
+    // …and on the vertical segment (100, 80)–(100, 120) (the center
+    // line) …
+    assert_eq!(image.hit_line(egui::pos2(100.0, 100.0), img_rect), Some(1));
+    // …but (110, 80) — 10 px from the nearest segment, beyond
+    // `LINE_HIT_PX` (3 px) — misses:
+    assert_eq!(image.hit_line(egui::pos2(110.0, 80.0), img_rect), None);
 }
 
-/// The hit test follows the two-bend fallback shape too — the
-/// (80, 80) → (120, 90) nearly-aligned pair (the single bend's corner
-/// would land on the `to` rect's edge) connects at (90, 80) and
-/// (110, 90), the two corners on the midpoint between the facing edges
-/// (100, 80) and (100, 90), so all three segments are hit-testable
-/// while a point near the straight chord misses:
+/// The hit test follows the **dashed fallback** shape too — the
+/// (80, 80) → (120, 90) nearly-aligned pair, with a rectangle c
+/// (95..110 × 85..100) covering the `to` connection's stub crossing:
+/// no grid route starts, so the line connects its two connection
+/// points (90, 80) and (110, 90) with the single-bend mode's corner
+/// (110, 80) — both segments are hit-testable while a point off the
+/// polyline misses:
 #[test]
-fn the_line_hit_test_follows_the_two_bend_fallback() {
+fn the_line_hit_test_follows_the_dashed_fallback_shape() {
     let mut image = image();
     image.doc.squares.push(Rectangle {
         id: 1,
         center: egui::pos2(80.0, 80.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
     image.doc.squares.push(Rectangle {
         id: 2,
         center: egui::pos2(120.0, 90.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    // c covers the `to` stub crossing (105, 90) plus its keep-out:
+    image.doc.squares.push(Rectangle {
+        id: 3,
+        center: egui::pos2(102.5, 92.5),
+        size: egui::vec2(15.0, 15.0),
+        route_size: egui::vec2(15.0, 15.0),
+        color: egui::Color32::from_rgb(94, 225, 145),
     });
     image
         .doc
-        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, bends at (100, 80) and (100, 90)
+        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, dashed fallback
     let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    // on the first segment (90, 80)–(100, 80) …
+    // The fallback shape is the Z with both bends on the **center
+    // line** — the middle of the facing edges' gap (the column x = 100
+    // between the edges x = 90 and x = 110): (90, 80)–(100, 80)–
+    // (100, 90)–(110, 90). On the first segment …
     assert_eq!(image.hit_line(egui::pos2(95.0, 80.0), img_rect), Some(1));
-    // …on the middle segment (100, 80)–(100, 90) …
-    assert_eq!(image.hit_line(egui::pos2(100.0, 85.0), img_rect), Some(1));
     // …and on the last segment (100, 90)–(110, 90) …
     assert_eq!(image.hit_line(egui::pos2(105.0, 90.0), img_rect), Some(1));
-    // …but (95, 85) — 5 px from every segment, beyond `LINE_HIT_PX`
-    // (3 px) — misses:
-    assert_eq!(image.hit_line(egui::pos2(95.0, 85.0), img_rect), None);
+    // …but (105, 80) — 5 px from the nearest segment, beyond
+    // `LINE_HIT_PX` (3 px) — misses:
+    assert_eq!(image.hit_line(egui::pos2(105.0, 80.0), img_rect), None);
 }
 
 #[test]
@@ -142,12 +159,14 @@ fn the_non_select_cleanup_keeps_the_line_tool_aids() {
         id: 1,
         center: egui::pos2(50.0, 50.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
     image.doc.squares.push(Rectangle {
         id: 2,
         center: egui::pos2(110.0, 110.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
     // The state after the Line tool's first click (the pending
@@ -156,7 +175,10 @@ fn the_non_select_cleanup_keeps_the_line_tool_aids() {
     image.interaction.line_preview = Some((1, 2, egui::Color32::from_rgb(214, 214, 214)));
     // …plus a stale Select-tool grab and hover hint from before the
     // tool switch:
-    image.interaction.drag_state = Some(DragState::Move { id: 1 });
+    image.interaction.drag_state = Some(DragState::Move {
+        id: 1,
+        min: egui::pos2(40.0, 40.0),
+    });
     image.interaction.hint = Some(RectangleHint {
         id: 1,
         edges: Edges::default(),
@@ -358,12 +380,14 @@ fn two_rects_and_a_line(image: &mut ImageView) {
         id: 1,
         center: egui::pos2(60.0, 60.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
     image.doc.squares.push(Rectangle {
         id: 2,
         center: egui::pos2(100.0, 60.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
     image
@@ -502,6 +526,7 @@ fn the_color_tool_prefers_the_rectangle_over_the_line() {
         id: 3,
         center: egui::pos2(80.0, 55.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     });
     let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
@@ -563,4 +588,89 @@ fn the_color_tool_ignores_a_press_over_the_open_dropdown() {
     );
     assert_eq!(image.interaction.hint, None);
     assert_eq!(image.interaction.line_hint, None);
+}
+
+/// Regression: a **slow** move drag (less than half a routing-grid step
+/// per frame — the norm at the app's zoom levels, where one grid step is
+/// more than ten screen px) must still move the square: the drag
+/// accumulates its un-snapped position in `DragState::Move::min` and the
+/// stored square is the accumulator snapped to the grid, so sub-step
+/// movements add up until they cross a grid boundary. Re-deriving the
+/// position from the stored (already snapped) square every frame dropped
+/// every sub-step delta — slow drags moved nothing at all.
+#[test]
+fn a_slow_move_drag_accumulates_until_the_square_crosses_a_grid_step() {
+    // A panned/zoomed, grid-misaligned view — scale ≈ 4.8 px per SVG
+    // unit, so a 6 px-per-frame drag is ≈ 1.25 units: well below the
+    // 2.5-unit half-step.
+    let mut image = ImageView::new();
+    image.doc.view = egui::Rect::from_min_size(egui::pos2(13.7, 27.3), egui::vec2(101.5, 78.25));
+    image.doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(62.5, 67.5),
+        size: egui::vec2(25.0, 25.0),
+        route_size: egui::vec2(25.0, 25.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(488.0, 370.0));
+    let ctx = egui::Context::default();
+    let scale = img_rect.width() / image.doc.view.width();
+    let press_at = |image: &ImageView| {
+        img_rect.min
+            + (image.doc.squares[0].rect().min + image.doc.squares[0].rect().size() / 2.0
+                - image.doc.view.min)
+                * scale
+    };
+    // Press on the square's center:
+    let mut input = egui::RawInput::default();
+    let start = press_at(&image);
+    input.events.push(egui::Event::PointerMoved(start));
+    input.events.push(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            image.update_square_drag(ui, img_rect, Tool::Select);
+        });
+    });
+    assert_eq!(
+        image.interaction.drag_state,
+        Some(DragState::Move {
+            id: 1,
+            min: egui::pos2(50.0, 55.0),
+        }),
+        "the press grabs the square for a move, accumulating from its min corner"
+    );
+    // Drag right slowly (6 px per frame ≈ 1.25 SVG units): the square
+    // stays put until the accumulated position crosses a grid boundary,
+    // then steps — and every stored position stays on the grid.
+    let mut moved_at = None;
+    for i in 1..=8 {
+        let mut input = egui::RawInput::default();
+        input.events
+            .push(egui::Event::PointerMoved(start + egui::vec2(6.0 * i as f32, 0.0)));
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                image.update_square_drag(ui, img_rect, Tool::Select);
+            });
+        });
+        let min = image.doc.squares[0].rect().min;
+        assert!(
+            (min.x / 5.0).fract() == 0.0 && (min.y / 5.0).fract() == 0.0,
+            "the square stays on the routing grid: min = {min:?}"
+        );
+        if min.x > 50.0 {
+            moved_at = Some(i);
+            break;
+        }
+    }
+    let moved_at = moved_at.expect("the slow drag moves the square");
+    assert!(
+        (2..=5).contains(&moved_at),
+        "the square steps once the accumulation crosses the boundary (frame {moved_at})"
+    );
+    assert_eq!(image.doc.squares[0].rect().min, egui::pos2(55.0, 55.0));
 }

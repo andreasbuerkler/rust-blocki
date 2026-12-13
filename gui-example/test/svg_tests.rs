@@ -22,7 +22,8 @@ fn empty_svg_render_has_grid_only() {
     assert!(svg.starts_with(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"1280\" viewBox=\"0.00 0.00 160.00 160.00\">"
     ));
-    // grid lines: minor every 10 units, major every 50 units:
+    // grid lines: minor every 5 units (the routing grid step), major
+    // every 50 units:
     assert!(svg.contains("M10.00 0.00L10.00 160.00"));
     assert!(svg.contains("M50.00 0.00L50.00 160.00"));
     assert!(!svg.contains("ff7a59")); // no square colors yet
@@ -47,6 +48,7 @@ fn svg_hint_highlights_the_hovered_square() {
             id: 2,
             center: egui::pos2(120.0, 120.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(255, 122, 89),
         },
     ];
@@ -151,14 +153,15 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     // The ghost of the square a click would place: centered at
     // (40, 60), side 24.0 (any concrete side — the ghost draws exactly
-    // the side it is given; the app passes the pre-rolled
-    // `next_square_side`, the same size the click will place), in the
-    // color the click will get:
+    // the side it is given; the app passes the fixed `INITIAL_SIDE`,
+    // the same size the click will place), in the color the click will
+    // get:
     let side: f32 = 24.0;
     let preview = Rectangle {
         id: 0,
         center: egui::pos2(40.0, 60.0),
         size: egui::vec2(side, side),
+        route_size: egui::vec2(side, side),
         color: egui::Color32::from_rgb(125, 185, 255),
     };
     let svg = build_screen_svg(
@@ -209,6 +212,7 @@ fn placed_lines_connect_the_90_degree_edges_below_the_squares() {
             id: 2,
             center: egui::pos2(120.0, 120.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(94, 225, 145),
         },
     ];
@@ -227,13 +231,13 @@ fn placed_lines_connect_the_90_degree_edges_below_the_squares() {
         ScreenAids::default(),
     );
     // the centers are equally offset in both axes — a tie goes to the
-    // left/right pair on the `from` side: sq1's right-edge midpoint —
-    // and the `to` rectangle gets the other axis's edge, sq2's
-    // top-edge midpoint. The endpoints do not share a row, so the line
-    // runs horizontally first and bends 90° at (120, 80) — never
+    // x axis: the two **facing edges** (sq1's right, sq2's left). The
+    // endpoints do not share a row, so the line runs horizontally,
+    // bends 90° on the **corridor line** of the facing edges' gap (x 90..110,
+    // its middle 100), bends again into sq2's edge — the Z, never
     // diagonally — in the line color at its width:
     assert!(svg.contains(
-        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 80.00L100.00 80.00L100.00 120.00L110.00 120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     // below the squares: the line comes before the first <rect> (the
     // grid's <path>s come first, so match the line's own d= string):
@@ -247,21 +251,26 @@ fn placed_lines_connect_the_90_degree_edges_below_the_squares() {
 fn lines_sharing_a_square_edge_render_spaced_along_it() {
     // sq1 at (80, 80) — x 70..90, y 70..90 — with sq2 (120, 70) and
     // sq3 (120, 90) to its right: both lines land on sq1's right edge
-    // (x = 90, length 20). Two lines on the edge → slots at 1/3 and
-    // 2/3 of its length (spacing 20 / (2 + 1)), ordered by the other
-    // endpoint's position along the edge (sq2, the higher one, first):
+    // (x = 90). Two lines on an edge are **equally spaced** — the edge
+    // extends to 5·(2+1)·2 = 30 (y 70..100, down from the base min
+    // corner) so the three gaps (edge → line, line → line, line →
+    // edge) are all exactly 10: the slots at y = 80 and y = 90,
+    // ordered by the other endpoint's position along the edge (sq2,
+    // the higher one, first):
     let squares = [
         sample_rectangle(1),
         Rectangle {
             id: 2,
             center: egui::pos2(120.0, 70.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(94, 225, 145),
         },
         Rectangle {
             id: 3,
             center: egui::pos2(120.0, 90.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(125, 185, 255),
         },
     ];
@@ -287,18 +296,12 @@ fn lines_sharing_a_square_edge_render_spaced_along_it() {
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
     );
-    // 70 + 20/3 = 76.67 and 70 + 40/3 = 83.33 — not stacked on the
-    // midpoint (80.00). sq1's center y (80) sits on sq2's bottom edge
-    // and on sq3's top edge — nearly-aligned pairs, so the
-    // two-bend fallback applies: the `to` endpoints on the left edges'
-    // midpoints (x = 110.00, at each rectangle's center y), the two
-    // corners on the midpoint between the facing edges (x = 100.00):
-    assert!(svg.contains(
-        r##"<path d="M90.00 76.67L100.00 76.67L100.00 70.00L110.00 70.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
-    ));
-    assert!(svg.contains(
-        r##"<path d="M90.00 83.33L100.00 83.33L100.00 90.00L110.00 90.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
-    ));
+    // the connection points sit at the equal-spacing slots — y = 80
+    // and y = 90 on sq1's right edge: the three gaps (edge → line,
+    // line → line, line → edge) are all exactly 10 (the edge extended
+    // to 30 so the equal spacing lands on the grid):
+    assert!(svg.contains(r##"d="M90.00 80.00"##));
+    assert!(svg.contains(r##"d="M90.00 90.00"##));
 }
 
 #[test]
@@ -311,12 +314,14 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
             id: 2,
             center: egui::pos2(120.0, 120.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(94, 225, 145),
         },
         Rectangle {
             id: 3,
             center: egui::pos2(40.0, 120.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(125, 185, 255),
         },
     ];
@@ -339,13 +344,13 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     // oversample) — the 5-px highlight margin is 2.5 SVG units (the
     // line highlight is a stroke: the line's 0.8 width plus the margin
     // on each side → 5.80):
-    let hl = r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="5.80" stroke-linejoin="miter" stroke-linecap="square"/>"##;
+    let hl = r##"<path d="M90.00 80.00L100.00 80.00L100.00 120.00L110.00 120.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="5.80" stroke-linejoin="miter" stroke-linecap="square"/>"##;
     // no hint → both lines at the default stroke and width (both pairs
-    // are ties — |dx| == |dy| — so both take the left/right pair on the
-    // `from` side: line 1 from sq1's right-edge midpoint to sq2's
-    // top-edge midpoint, line 2 from sq1's left-edge midpoint to sq3's
-    // top-edge midpoint — and both bend 90°, the endpoints not sharing
-    // a row), no highlight:
+    // are ties — |dx| == |dy| — so both take the x axis's **facing
+    // edges**: line 1 from sq1's right edge to sq2's left edge, line 2
+    // from sq1's left edge to sq3's right edge — and both bend on the
+    // corridor line of their gap, the endpoints not sharing a row), no
+    // highlight:
     let svg = build_screen_svg(
         &squares,
         &lines,
@@ -354,10 +359,10 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         ScreenAids::default(),
     );
     assert!(svg.contains(
-        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 80.00L100.00 80.00L100.00 120.00L110.00 120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<path d="M70.00 80.00L40.00 80.00L40.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M70.00 80.00L60.00 80.00L60.00 120.00L50.00 120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(!svg.contains(hl));
     // a hint on line 1 → the line keeps its own color and width — the
@@ -374,10 +379,10 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         },
     );
     assert!(svg.contains(
-        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 80.00L100.00 80.00L100.00 120.00L110.00 120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<path d="M70.00 80.00L40.00 80.00L40.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M70.00 80.00L60.00 80.00L60.00 120.00L50.00 120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(hl));
     // on top of every square: the highlight path comes after the last
@@ -398,7 +403,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     // the saved file never carries the line hint (a screen aid):
     let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
     assert!(saved.contains(
-        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 80.00L100.00 80.00L100.00 120.00L110.00 120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(!saved.contains("808080"));
 }
@@ -414,6 +419,7 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
             id: 2,
             center: egui::pos2(120.0, 120.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(94, 225, 145),
         },
     ];
@@ -428,11 +434,11 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
     // oversample) — the 5-px highlight margin is 2.5 SVG units (the
     // line highlight is a stroke: the line's 0.8 width plus the margin
     // on each side → 5.80):
-    let hl = r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="5.80" stroke-linejoin="miter" stroke-linecap="square"/>"##;
-    // the tie → left/right pair on the `from` side (top edge on the
-    // `to` side); the endpoints do not share a row → horizontal first,
-    // then the 90° bend at (120, 80):
-    let line = r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#50c8dc" stroke-width="0.8"/>"##;
+    let hl = r##"<path d="M90.00 80.00L100.00 80.00L100.00 120.00L110.00 120.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="5.80" stroke-linejoin="miter" stroke-linecap="square"/>"##;
+    // the tie → the facing left/right edges; the endpoints do not share
+    // a row → horizontal first, then the bends on the corridor line of
+    // the gap (the column x = 100):
+    let line = r##"<path d="M90.00 80.00L100.00 80.00L100.00 120.00L110.00 120.00" fill="none" stroke="#50c8dc" stroke-width="0.8"/>"##;
     // the line renders in its own color at the default width, no
     // highlight:
     let svg = build_screen_svg(
@@ -499,6 +505,7 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
             id: 2,
             center: egui::pos2(120.0, 120.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(94, 225, 145),
         }, // center (120, 120)
     ];
@@ -515,11 +522,12 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
             ..Default::default()
         },
     );
-    // the dashed 50%-opacity preview line — the same 90°-connection
-    // rule as the placed lines (tie → left/right pair on the `from`
-    // side; no shared row → horizontal first, 90° bend at (120, 80)):
+    // the dashed 50%-opacity preview line — routed by the same
+    // pipeline as the placed lines (tie → the facing left/right edges;
+    // the least-bend grid route bends on the corridor line of the gap,
+    // the column x = 100):
     assert!(svg.contains(
-        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#d6d6d6" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
+        r##"<path d="M90.00 80.00L100.00 80.00L100.00 120.00L110.00 120.00" fill="none" stroke="#d6d6d6" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
     ));
     // on top of everything: the (only) preview path comes after the
     // last <rect> (this test has no Add preview, so the dasharray
@@ -541,18 +549,20 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
 }
 
 #[test]
-fn the_line_runs_axis_aligned_with_one_90_degree_bend() {
+fn the_line_runs_axis_aligned_with_bends_on_the_corridor_line() {
     // sq1 at (80, 80), sq2 at (100, 120): |dy| = 40 > |dx| = 20 →
-    // the `from` rectangle keeps the dominant axis's edge (sq1's
-    // bottom) and the `to` rectangle gets the other axis's edge (sq2's
-    // left): the line first runs vertically — perpendicular to its
-    // edge — and bends 90° into the second endpoint. Never a diagonal:
+    // the **facing edges** on the dominant axis (sq1's bottom, sq2's
+    // top): the line first runs vertically — perpendicular to its
+    // edge — then bends on the corridor line of the gap (the row y = 100
+    // between the edges y 90 and 110) and bends into sq2's edge. Never
+    // a diagonal:
     let squares = [
         sample_rectangle(1),
         Rectangle {
             id: 2,
             center: egui::pos2(100.0, 120.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(94, 225, 145),
         },
     ];
@@ -571,7 +581,7 @@ fn the_line_runs_axis_aligned_with_one_90_degree_bend() {
         ScreenAids::default(),
     );
     assert!(svg.contains(
-        r##"<path d="M80.00 90.00L80.00 120.00L90.00 120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<path d="M80.00 90.00L80.00 100.00L100.00 100.00L100.00 110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     // and straight when the pair already shares a column:
     let squares = [
@@ -580,6 +590,7 @@ fn the_line_runs_axis_aligned_with_one_90_degree_bend() {
             id: 2,
             center: egui::pos2(80.0, 120.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(94, 225, 145),
         },
     ];
@@ -596,17 +607,18 @@ fn the_line_runs_axis_aligned_with_one_90_degree_bend() {
 }
 
 #[test]
-fn the_bend_corner_depends_on_the_line_direction() {
-    // Same two squares (the (80, 80) → (120, 120) tie → left/right
-    // pair on the `from` side), opposite from/to order: the segment at
-    // the `from` endpoint runs along the dominant axis, so the bend
-    // corner flips with the line's direction:
+fn the_corridor_line_z_mirrors_with_the_line_direction() {
+    // Same two squares (the (80, 80) → (120, 120) tie → the facing
+    // left/right edges), opposite from/to order: the segment at the
+    // `from` endpoint runs along the dominant axis, so the corridor
+    // Z mirrors with the line's direction:
     let squares = [
         sample_rectangle(1),
         Rectangle {
             id: 2,
             center: egui::pos2(120.0, 120.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(94, 225, 145),
         },
     ];
@@ -624,7 +636,7 @@ fn the_bend_corner_depends_on_the_line_direction() {
         ScreenAids::default(),
     );
     assert!(svg.contains(
-        r##"<path d="M90.00 80.00L120.00 80.00L120.00 110.00" fill="none" stroke="#ffffff" stroke-width="0.8"/>"##
+        r##"<path d="M90.00 80.00L100.00 80.00L100.00 120.00L110.00 120.00" fill="none" stroke="#ffffff" stroke-width="0.8"/>"##
     ));
     let svg = build_screen_svg(
         &squares,
@@ -639,7 +651,7 @@ fn the_bend_corner_depends_on_the_line_direction() {
         ScreenAids::default(),
     );
     assert!(svg.contains(
-        r##"<path d="M110.00 120.00L80.00 120.00L80.00 90.00" fill="none" stroke="#ffffff" stroke-width="0.8"/>"##
+        r##"<path d="M110.00 120.00L100.00 120.00L100.00 80.00L90.00 80.00" fill="none" stroke="#ffffff" stroke-width="0.8"/>"##
     ));
 }
 
@@ -679,4 +691,56 @@ fn outline_color_is_30_percent_darker_or_lighter() {
             "the outline must be visible against its fill"
         );
     }
+}
+
+
+#[test]
+fn a_fallback_line_renders_dashed() {
+    // The unroutable pair of the router's blocked-stub scenario: a
+    // (0..25 × 0..25) and b (35..60 × 0..25) exactly 10 apart, with
+    // c (25..35 × 15..25) — fitted into the gap — marking the stubs'
+    // shared crossing (30, 15) unroutable. The placed line falls back
+    // to the dashed direct connection between its two connection
+    // points: dashed, in its own color at the default width, not
+    // following the grid:
+    let squares = [
+        Rectangle {
+            id: 1,
+            center: egui::pos2(12.5, 12.5),
+            size: egui::vec2(25.0, 25.0),
+            route_size: egui::vec2(25.0, 25.0),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        },
+        Rectangle {
+            id: 2,
+            center: egui::pos2(47.5, 12.5),
+            size: egui::vec2(25.0, 25.0),
+            route_size: egui::vec2(25.0, 25.0),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        },
+        Rectangle {
+            id: 3,
+            center: egui::pos2(30.0, 20.0),
+            size: egui::vec2(10.0, 10.0),
+            route_size: egui::vec2(10.0, 10.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+    ];
+    let lines = [Line {
+        id: 1,
+        from: 1,
+        to: 2,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    }];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
+    assert!(svg.contains(
+        r##"<path d="M25.00 15.00L35.00 15.00" fill="none" stroke="#d6d6d6" stroke-width="0.8" stroke-dasharray="4 3"/>"##
+    ));
 }

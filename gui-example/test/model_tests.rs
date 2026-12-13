@@ -13,282 +13,9 @@ pub(crate) fn sample_rectangle(id: u32) -> Rectangle {
         id,
         center: egui::pos2(80.0, 80.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     }
-}
-
-/// A rectangle of the given id, center and (width, height) — the
-/// `line_endpoints` tests need distinct centers and, for the wide-rect
-/// case, an independent width.
-fn rect_at(id: u32, x: f32, y: f32, w: f32, h: f32) -> Rectangle {
-    Rectangle {
-        id,
-        center: egui::pos2(x, y),
-        size: egui::vec2(w, h),
-        color: egui::Color32::from_rgb(255, 122, 89),
-    }
-}
-
-/// The endpoints of the single line between `a` and `b` (direction as
-/// given) — a one-line document, so each line is alone on its edge and
-/// lands in the middle:
-fn single_line_endpoints(a: Rectangle, b: Rectangle) -> (egui::Pos2, egui::Pos2) {
-    let squares = [a, b];
-    let line = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [line];
-    LineEndpointLayout::new(&squares, &lines)
-        .endpoints_of(&line)
-        .expect("both rectangles exist")
-}
-
-#[test]
-fn line_endpoints_connect_at_90_degrees() {
-    // b to the right of a (dominant x) → a's right-edge midpoint to
-    // b's left-edge midpoint (at each rect's center y):
-    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0); // x 50..70
-    let b = rect_at(2, 100.0, 60.0, 20.0, 20.0); // x 90..110
-    assert_eq!(
-        single_line_endpoints(a, b),
-        (egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0))
-    );
-    // reversed — the endpoints stay on the two rectangles' facing edges (a's left / b's
-    // right):
-    assert_eq!(
-        single_line_endpoints(b, a),
-        (egui::pos2(90.0, 60.0), egui::pos2(70.0, 60.0))
-    );
-    // b below a (dominant y) → a's bottom-edge midpoint to b's
-    // top-edge midpoint (at each rect's center x):
-    let a = rect_at(1, 80.0, 60.0, 20.0, 20.0); // y 50..70
-    let b = rect_at(2, 80.0, 100.0, 20.0, 20.0); // y 90..110
-    assert_eq!(
-        single_line_endpoints(a, b),
-        (egui::pos2(80.0, 70.0), egui::pos2(80.0, 90.0))
-    );
-    // reversed (b's bottom / a's top):
-    assert_eq!(
-        single_line_endpoints(b, a),
-        (egui::pos2(80.0, 90.0), egui::pos2(80.0, 70.0))
-    );
-    // a tie (|dx| == |dy|) goes to the left/right pair for the `from`
-    // edge — the `to` rect gets the other axis's edge (its top):
-    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0);
-    let b = rect_at(2, 120.0, 120.0, 20.0, 20.0);
-    assert_eq!(
-        single_line_endpoints(a, b),
-        (egui::pos2(90.0, 80.0), egui::pos2(120.0, 110.0))
-    );
-    // the dominant axis wins over a small offset on the other one —
-    // but the single bend's corner would land on the `to` rect's top
-    // edge (a nearly-aligned pair) → the two-bend fallback: the facing
-    // edges' midpoints (b's left), bent around the midpoint between
-    // the edges:
-    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0); // y 70..90
-    let b = rect_at(2, 120.0, 90.0, 20.0, 20.0); // y 80..100
-    assert_eq!(
-        single_line_endpoints(a, b),
-        (egui::pos2(90.0, 80.0), egui::pos2(110.0, 90.0))
-    );
-    // a wide rectangle — the endpoints sit on its edges' midpoints
-    // (center y), not on its center:
-    let a = rect_at(1, 40.0, 80.0, 30.0, 20.0); // x 25..55
-    let b = rect_at(2, 100.0, 80.0, 20.0, 20.0);
-    assert_eq!(
-        single_line_endpoints(a, b),
-        (egui::pos2(55.0, 80.0), egui::pos2(90.0, 80.0))
-    );
-}
-
-#[test]
-fn line_endpoints_space_lines_evenly_along_a_shared_edge() {
-    // b and c to the right of a (dominant x) — both lines land on a's
-    // right edge (x = 70, y 45..75, length 30): with two lines on the
-    // edge the slots are 1/3 and 2/3 of the way along it, ordered by
-    // the other endpoint's position along the edge (b, the higher one,
-    // first) — so a's endpoints are 10 units (30 / (2 + 1)) apart:
-    let a = rect_at(1, 60.0, 60.0, 20.0, 30.0); // x 50..70, y 45..75
-    let b = rect_at(2, 100.0, 50.0, 20.0, 20.0);
-    let c = rect_at(3, 100.0, 70.0, 20.0, 20.0);
-    let squares = [a, b, c];
-    let ab = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let ac = Line {
-        id: 2,
-        from: a.id,
-        to: c.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [ab, ac];
-    let endpoints = LineEndpointLayout::new(&squares, &lines);
-    // b and c are each alone on their edge (b's and c's left edges —
-    // the two-bend fallback: a's center y sits on b's bottom edge and
-    // on c's top edge) — still the midpoint:
-    assert_eq!(
-        endpoints.endpoints_of(&ab),
-        Some((egui::pos2(70.0, 55.0), egui::pos2(90.0, 50.0)))
-    );
-    assert_eq!(
-        endpoints.endpoints_of(&ac),
-        Some((egui::pos2(70.0, 65.0), egui::pos2(90.0, 70.0)))
-    );
-    // three lines on the same edge (length 20) → slots at 1/4, 2/4
-    // and 3/4 — 5 units (20 / (3 + 1)) apart:
-    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0); // x 50..70, y 50..70
-    let b = rect_at(2, 100.0, 55.0, 20.0, 20.0);
-    let c = rect_at(3, 100.0, 60.0, 20.0, 20.0);
-    let d = rect_at(4, 100.0, 65.0, 20.0, 20.0);
-    let squares = [a, b, c, d];
-    let ab = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let ac = Line {
-        id: 2,
-        from: a.id,
-        to: c.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let ad = Line {
-        id: 3,
-        from: a.id,
-        to: d.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [ab, ac, ad];
-    let endpoints = LineEndpointLayout::new(&squares, &lines);
-    // b, c and d are each alone on their edge (b's and d's left edges
-    // — the two-bend fallback: a's center y sits on b's bottom edge
-    // and on d's top edge — and c's left edge, the straight case) —
-    // each still the midpoint of its edge:
-    assert_eq!(
-        endpoints.endpoints_of(&ab),
-        Some((egui::pos2(70.0, 55.0), egui::pos2(90.0, 55.0)))
-    );
-    assert_eq!(
-        endpoints.endpoints_of(&ac),
-        Some((egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)))
-    );
-    assert_eq!(
-        endpoints.endpoints_of(&ad),
-        Some((egui::pos2(70.0, 65.0), egui::pos2(90.0, 65.0)))
-    );
-    // lines on different edges of a do not share spacing — a line
-    // alone on its edge stays in the middle (b on a's right edge, c on
-    // its top edge):
-    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0);
-    let b = rect_at(2, 100.0, 60.0, 20.0, 20.0);
-    let c = rect_at(3, 60.0, 20.0, 20.0, 20.0);
-    let squares = [a, b, c];
-    let ab = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let ac = Line {
-        id: 2,
-        from: a.id,
-        to: c.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let lines = [ab, ac];
-    let endpoints = LineEndpointLayout::new(&squares, &lines);
-    assert_eq!(
-        endpoints.endpoints_of(&ab),
-        Some((egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)))
-    );
-    assert_eq!(
-        endpoints.endpoints_of(&ac),
-        Some((egui::pos2(60.0, 50.0), egui::pos2(60.0, 30.0)))
-    );
-}
-
-/// The two-bend fallback ([`LineMode::Bend2`]): for a nearly-aligned
-/// pair — the single bend's corner would land on (or inside) one of
-/// the rectangles — the line connects at the facing edges' midpoints,
-/// the two corners on the midpoint between the edges. The boundary is
-/// included (a corner exactly on the edge is the degenerate 180°
-/// junction the fallback exists to avoid):
-#[test]
-fn the_two_bend_fallback_bends_around_the_midpoint() {
-    // a's center y (80) sits on b's top edge (y = 80) — the single
-    // bend's corner (120, 80) would land on b's edge → the fallback:
-    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0); // x 70..90, y 70..90
-    let b = rect_at(2, 120.0, 90.0, 20.0, 20.0); // x 110..130, y 80..100
-    assert_eq!(line_mode(&a, &b), LineMode::Bend2);
-    assert_eq!(line_mode(&b, &a), LineMode::Bend2); // symmetric trigger
-    let line = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let shape = LineEndpointLayout::new(&[a, b], &[line])
-        .shape_of(&line)
-        .expect("both rectangles exist");
-    // both endpoints on the facing (left/right) edges' midpoints …
-    assert_eq!(shape.from, egui::pos2(90.0, 80.0));
-    assert_eq!(shape.to, egui::pos2(110.0, 90.0));
-    // … the two corners on the midpoint between the edges (x = 100):
-    assert_eq!(
-        shape.bends,
-        [Some(egui::pos2(100.0, 80.0)), Some(egui::pos2(100.0, 90.0))]
-    );
-    // reversed — the endpoints swap, the two corners follow the from/to
-    // order:
-    let line = Line {
-        id: 1,
-        from: b.id,
-        to: a.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let shape = LineEndpointLayout::new(&[a, b], &[line])
-        .shape_of(&line)
-        .expect("both rectangles exist");
-    assert_eq!(shape.from, egui::pos2(110.0, 90.0));
-    assert_eq!(shape.to, egui::pos2(90.0, 80.0));
-    assert_eq!(
-        shape.bends,
-        [Some(egui::pos2(100.0, 90.0)), Some(egui::pos2(100.0, 80.0))]
-    );
-}
-
-/// The fallback is mode-specific — a pair whose single bend's corner
-/// stays outside both rectangles keeps the one-bend rule (the `to`
-/// rect's other-axis edge):
-#[test]
-fn the_single_bend_mode_keeps_the_other_axis_to_edge() {
-    // a and b offset equally (|dx| == |dy|) — the dominant axis is x
-    // (the tie goes to it), and the corner (120, 80) lies outside
-    // both rectangles → Bend1, not the fallback:
-    let a = rect_at(1, 80.0, 80.0, 20.0, 20.0); // x 70..90, y 70..90
-    let b = rect_at(2, 120.0, 120.0, 20.0, 20.0); // x 110..130, y 110..130
-    assert_eq!(line_mode(&a, &b), LineMode::Bend1);
-    let line = Line {
-        id: 1,
-        from: a.id,
-        to: b.id,
-        color: egui::Color32::from_rgb(214, 214, 214),
-    };
-    let shape = LineEndpointLayout::new(&[a, b], &[line])
-        .shape_of(&line)
-        .expect("both rectangles exist");
-    // from on a's right-edge midpoint, to on b's top-edge midpoint —
-    // one corner at (120, 80):
-    assert_eq!(shape.from, egui::pos2(90.0, 80.0));
-    assert_eq!(shape.to, egui::pos2(120.0, 110.0));
-    assert_eq!(shape.bends, [Some(egui::pos2(120.0, 80.0)), None]);
 }
 
 #[test]
@@ -471,6 +198,7 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
         id: 2,
         center: egui::pos2(40.0, 40.0),
         size: egui::vec2(8.0, 8.0),
+        route_size: egui::vec2(8.0, 8.0),
         color: egui::Color32::from_rgb(94, 225, 145),
     };
     assert_eq!(
@@ -498,6 +226,7 @@ fn frontmost_hit_picks_the_topmost_square_and_edges() {
         id: 3,
         center: egui::pos2(90.0, 90.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(125, 185, 255),
     };
     let both = [sq1, sq3];
@@ -546,6 +275,7 @@ fn frontmost_hit_ignores_positions_outside_the_image_rect() {
         id: 1,
         center: egui::pos2(0.0, 0.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     };
     // (15, 30): over the button-row band, inside the square's
@@ -639,6 +369,29 @@ fn anchor_and_dir_pick() {
 }
 
 #[test]
+fn snap_to_grid_snaps_the_min_corner_onto_the_routing_grid() {
+    // The min corner (center − size/2) rounds to the nearest multiple
+    // of GRID_STEP; the size is kept (the center shifts by the snap):
+    // an off-grid 25×25 ghost (center (12.3, 47.9)) → min (−0.2,
+    // 35.4) → snapped min (0, 35) → center (12.5, 47.5):
+    assert_eq!(
+        snap_to_grid(egui::pos2(12.3, 47.9), egui::vec2(25.0, 25.0)),
+        egui::pos2(12.5, 47.5)
+    );
+    // already on the grid → unchanged:
+    let on = snap_to_grid(egui::pos2(87.5, 52.5), egui::vec2(25.0, 25.0)); // min (75, 40)
+    assert_eq!(on, egui::pos2(87.5, 52.5));
+    // halves round away from zero (min −2.5 → −5):
+    let neg = snap_to_grid(egui::pos2(10.0, 10.0), egui::vec2(25.0, 25.0)); // min (−2.5, −2.5)
+    assert_eq!(neg, egui::pos2(7.5, 7.5));
+    // and the snapped min corner is a multiple of the step:
+    let r = egui::Rect::from_center_size(neg, egui::vec2(25.0, 25.0));
+    for c in [r.min.x, r.min.y] {
+        assert!((c / GRID_STEP).round() * GRID_STEP == c, "{c} not on the grid");
+    }
+}
+
+#[test]
 fn resize_square_edge_and_corner() {
     let mut sq = sample_rectangle(1); // center (80,80), 20×20 → x 70..90, y 70..90
     // left edge (the right side x=90 stays fixed, dir −1), grow to x=50:
@@ -657,7 +410,8 @@ fn resize_square_edge_and_corner() {
     assert_eq!(sq.center, egui::pos2(70.0, 80.0));
     assert_eq!(sq.size, egui::vec2(40.0, 20.0));
     // shrinking is clamped to MIN_SIDE (width only — an edge drag
-    // leaves the other axis untouched):
+    // leaves the other axis untouched): the grabbed extent (|88 − 90|
+    // = 2) quantizes to 0 and clamps up to the minimum:
     resize_square(
         &mut sq,
         egui::pos2(90.0, 70.0),
@@ -669,7 +423,7 @@ fn resize_square_edge_and_corner() {
         egui::pos2(88.0, 80.0),
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
     );
-    assert_eq!(sq.center, egui::pos2(88.0, 80.0));
+    assert_eq!(sq.center, egui::pos2(87.5, 80.0));
     assert_eq!(sq.size, egui::vec2(MIN_SIDE, 20.0));
     // top edge of a fresh square (the bottom side y=90 stays fixed,
     // dir −1), grow upward to y=40: the height becomes 50, the width
@@ -712,6 +466,7 @@ fn resize_square_edge_and_corner() {
         id: 4,
         center: egui::pos2(80.0, 100.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     };
     resize_square(
@@ -733,6 +488,7 @@ fn resize_square_edge_and_corner() {
         id: 5,
         center: egui::pos2(90.0, 80.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     };
     resize_square(
@@ -757,6 +513,7 @@ fn resize_square_edge_and_corner() {
         id: 6,
         center: egui::pos2(300.0, 300.0),
         size: egui::vec2(20.0, 20.0),
+        route_size: egui::vec2(20.0, 20.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     };
     resize_square(
@@ -792,24 +549,26 @@ fn resize_square_edge_and_corner() {
 
 #[test]
 fn resize_keeps_min_side_when_the_view_edge_is_closer() {
-    // Reachable state: a MIN_SIDE×MIN_SIDE square whose top-left
-    // corner (10, 70) sits just outside the view's top-left corner
-    // (11, 71) — the view was panned/zoomed past the square. A
-    // corner grab from inside the view (11, 71) then has both
-    // limits below MIN_SIDE (14 − 11 = 3, 74 − 71 = 3): the old
-    // code let both sides shrink to 3, below MIN_SIDE. A side must
-    // never end up under the minimum — the square keeps its
-    // MIN_SIDE×MIN_SIDE size, anchored at the opposite corner (14, 74).
+    // Reachable state: a MIN_SIDE×MIN_SIDE square (5×5, on the grid)
+    // whose top-left corner (10, 70) sits just outside the view's
+    // top-left corner (11, 71) — the view was panned/zoomed past the
+    // square. A corner grab from inside the view (11, 71) then has
+    // both limits below MIN_SIDE (15 − 11 = 4, quantized down to 0):
+    // the limit floor keeps the sides at MIN_SIDE (and the grabbed
+    // extent, 4, quantizes to 5 — the grid step). A side must never
+    // end up under the minimum — the square keeps its MIN_SIDE×MIN_SIDE
+    // size, anchored at the opposite corner (15, 75).
     let mut sq = Rectangle {
         id: 1,
-        center: egui::pos2(12.0, 72.0),
-        size: egui::vec2(4.0, 4.0),
+        center: egui::pos2(12.5, 72.5),
+        size: egui::vec2(5.0, 5.0),
+        route_size: egui::vec2(5.0, 5.0),
         color: egui::Color32::from_rgb(255, 122, 89),
     };
     // the grab (11, 71) is in the top-left quadrant of the square →
     // anchor at the bottom-right corner, dir (−1, −1):
     let (anchor, dir) = anchor_and_dir(&sq, egui::pos2(11.0, 71.0));
-    assert_eq!(anchor, egui::pos2(14.0, 74.0));
+    assert_eq!(anchor, egui::pos2(15.0, 75.0));
     assert_eq!(dir, egui::vec2(-1.0, -1.0));
     resize_square(
         &mut sq,
@@ -825,7 +584,7 @@ fn resize_keeps_min_side_when_the_view_edge_is_closer() {
     );
     assert_eq!(sq.size, egui::vec2(MIN_SIDE, MIN_SIDE));
     // the anchored (bottom-right) corner stays put:
-    assert_eq!(sq.rect().max, egui::pos2(14.0, 74.0));
+    assert_eq!(sq.rect().max, egui::pos2(15.0, 75.0));
 }
 
 #[test]

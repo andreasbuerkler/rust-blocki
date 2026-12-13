@@ -6,7 +6,7 @@
 //! the end of `src/image_view/mod.rs`, so `use super::*;` below still
 //! reaches the module's private items.
 //!
-//! (The document's tests — the pre-rolled placement side and the line
+//! (The document's tests — the fixed initial square and the line
 //! bookkeeping — live in [document_tests.rs](document_tests.rs), next
 //! to the `document` module they test. The `image_view::tools`
 //! submodule's tests — the Delete tool's line hit test and the
@@ -25,7 +25,7 @@
 use super::*;
 
 fn image() -> ImageView {
-    ImageView::from_seed(0x9E37_79B9_7F4A_7C15_u64)
+    ImageView::new()
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn apply_load_after_a_partial_load_keeps_ids_unique() {
     // Delete would have removed both.)
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.2.6",
+        "version": "0.3.0",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},

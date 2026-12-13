@@ -51,8 +51,12 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
             id: 2,
             center: egui::pos2(30.0, 50.0),
             size: egui::vec2(40.0, 10.0),
+            // the router extension (40 × 30 — extended downward for
+            // connection points) is **not** saved: the metadata carries
+            // the base (user-selected) geometry only:
+            route_size: egui::vec2(40.0, 30.0),
             color: egui::Color32::from_rgb(255, 122, 89),
-        }, // rect (10, 45, 40, 10)
+        }, // base rect (10, 45, 40, 10)
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
@@ -73,7 +77,7 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
     // <rect> elements:
     let json: serde_json::Value = serde_json::from_str(metadata_text(&saved).unwrap()).unwrap();
     // the format version gate is stamped in (the current version):
-    assert_eq!(json["version"], serde_json::json!("0.2.6"));
+    assert_eq!(json["version"], serde_json::json!("0.3.0"));
     assert_eq!(json["viewBox"], serde_json::json!([0.0, 0.0, 160.0, 160.0]));
     assert_eq!(
         json["canvas"],
@@ -82,7 +86,10 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
     let rects = json["rectangles"].as_array().expect("rectangles list");
     assert_eq!(rects.len(), squares.len());
     for (rect, sq) in rects.iter().zip(squares) {
-        let r = sq.rect();
+        // the **base** geometry (the user-selected size at
+        // `center ± size / 2`) — the router extension in `route_size`
+        // is derived on load, not saved:
+        let r = sq.base_rect();
         assert_eq!(rect["x"], serde_json::json!(r.min.x as f64));
         assert_eq!(rect["y"], serde_json::json!(r.min.y as f64));
         assert_eq!(rect["width"], serde_json::json!(r.width() as f64));
@@ -116,6 +123,7 @@ fn saved_svg_metadata_numbers_use_at_most_two_decimals() {
             id: 1,
             center: egui::pos2(10.1267, 20.4567),
             size: egui::vec2(30.5, 15.25),
+            route_size: egui::vec2(30.5, 15.25),
             color: egui::Color32::from_rgb(255, 122, 89),
         }, // rect (-5.1233, 12.8317, 30.5, 15.25)
     ];
@@ -158,6 +166,7 @@ fn load_roundtrip_restores_squares_and_view() {
             id: 2,
             center: egui::pos2(30.0, 50.0),
             size: egui::vec2(40.0, 10.0),
+            route_size: egui::vec2(40.0, 10.0),
             color: egui::Color32::from_rgb(94, 225, 145),
         }, // rect (10, 45, 40, 10), #5ee191
     ];
@@ -206,7 +215,7 @@ fn load_rejects_an_unparseable_fill_color() {
     // `#rrggbb`):
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.2.6",
+        "version": "0.3.0",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -241,14 +250,14 @@ fn load_empty_metadata_yields_no_squares() {
 
 #[test]
 fn load_clamps_an_out_of_range_saved_view() {
-    let svg = r#"<svg><metadata>{"format":"squares-svg","version":"0.2.6","generator":"gui-example","viewBox":[500,500,100,100],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#;
+    let svg = r#"<svg><metadata>{"format":"squares-svg","version":"0.3.0","generator":"gui-example","viewBox":[500,500,100,100],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#;
     let (_, _lines, view) = parse_saved_svg(svg).unwrap();
     // kept inside the placeable region [-240, 400]²:
     assert_eq!(
         view,
         egui::Rect::from_min_size(egui::pos2(300.0, 300.0), egui::vec2(100.0, 100.0))
     );
-    let svg = r#"<svg><metadata>{"format":"squares-svg","version":"0.2.6","generator":"gui-example","viewBox":[0,0,2000,2000],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#;
+    let svg = r#"<svg><metadata>{"format":"squares-svg","version":"0.3.0","generator":"gui-example","viewBox":[0,0,2000,2000],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#;
     let (_, _lines, view) = parse_saved_svg(svg).unwrap();
     // the zoom limits apply to a saved view too:
     assert_eq!(view.width(), MAX_VIEW);
@@ -260,7 +269,7 @@ fn file_format_version_pins_the_current_one() {
     // Pins the current format version: bump `FILE_FORMAT_VERSION` with
     // every change (the patch component when no major or minor bump is
     // warranted) — and update this test.
-    assert_eq!(file_format_version_string(), "0.2.6");
+    assert_eq!(file_format_version_string(), "0.3.0");
 }
 
 #[test]
@@ -276,7 +285,7 @@ fn load_rejects_files_from_a_different_format_version() {
     );
     for version in ["0.0.9", "0.1.0", "0.2.5", "1.0.0"] {
         let svg = valid.replace(
-            "\"version\":\"0.2.6\"",
+            "\"version\":\"0.3.0\"",
             &format!("\"version\":\"{version}\""),
         );
         let err = parse_saved_svg(&svg).unwrap_err();
@@ -285,13 +294,13 @@ fn load_rejects_files_from_a_different_format_version() {
     // …and a version that is not `major.minor.patch` (the old bare
     // integer `1`, four components, non-numeric, or missing entirely)
     // is invalid:
-    let svg = valid.replace("\"version\":\"0.2.6\"", "\"version\": 1");
+    let svg = valid.replace("\"version\":\"0.3.0\"", "\"version\": 1");
     assert!(parse_saved_svg(&svg).is_err());
-    let svg = valid.replace("\"version\":\"0.2.6\"", "\"version\": \"1.2.3.4\"");
+    let svg = valid.replace("\"version\":\"0.3.0\"", "\"version\": \"1.2.3.4\"");
     assert!(parse_saved_svg(&svg).is_err());
-    let svg = valid.replace("\"version\":\"0.2.6\"", "\"version\": \"abc\"");
+    let svg = valid.replace("\"version\":\"0.3.0\"", "\"version\": \"abc\"");
     assert!(parse_saved_svg(&svg).is_err());
-    let svg = valid.replace("\"version\":\"0.2.6\",", "");
+    let svg = valid.replace("\"version\":\"0.3.0\",", "");
     assert!(parse_saved_svg(&svg).is_err());
 }
 
@@ -351,6 +360,7 @@ fn load_roundtrip_restores_lines_between_squares() {
             id: 2,
             center: egui::pos2(120.0, 120.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(94, 225, 145),
         }, // center (120, 120)
     ];
@@ -388,7 +398,7 @@ fn parse_saved_svg_remaps_keeps_duplicate_lines_and_drops_invalid_ones() {
     // `load_rejects_a_line_with_a_missing_endpoint_id`):
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.2.6",
+        "version": "0.3.0",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -441,7 +451,7 @@ fn load_rejects_a_line_with_a_missing_endpoint_id() {
     // dropped such a line; the older-version tolerance is gone):
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.2.6",
+        "version": "0.3.0",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -464,7 +474,7 @@ fn load_rejects_an_unparseable_line_color() {
     // `load_rejects_an_unparseable_fill_color`:
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.2.6",
+        "version": "0.3.0",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -490,7 +500,7 @@ fn load_rejects_a_line_with_a_missing_color() {
     // deserialization failure, like a missing `from`/`to`):
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.2.6",
+        "version": "0.3.0",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -514,7 +524,7 @@ fn load_skips_malformed_entries_and_keeps_ids_contiguous() {
     // gap that collided with `apply_load`'s `next_id = n + 1`.)
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.2.6",
+        "version": "0.3.0",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},

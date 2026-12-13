@@ -16,9 +16,11 @@ use eframe::egui;
 use super::{ColorTool, ImageView};
 use crate::input::{GrabRelease, PointerFrame};
 use crate::model::{
-    DragState, LINE_HIT_PX, LineEndpointLayout, Rectangle, RectangleHint, Tool, anchor_and_dir,
-    frontmost_hit, point_segment_distance, resize_square, screen_to_svg, svg_to_screen,
+    DragState, INITIAL_SIDE, LINE_HIT_PX, Rectangle, RectangleHint, Tool, anchor_and_dir,
+    frontmost_hit, point_segment_distance, resize_square, screen_to_svg, snap_to_grid,
+    svg_to_screen,
 };
+use crate::router::route_all;
 use crate::window::resize_dir_at;
 
 impl ImageView {
@@ -88,10 +90,12 @@ impl ImageView {
     ///   paint over earlier ones in the SVG);
     /// - while the button is held, the grab follows the pointer (even if
     ///   the pointer leaves the square or the image, like egui's drag
-    ///   capture): a move follows the pointer delta (kept inside the
-    ///   visible image — the current view), a resize extends the anchored
-    ///   square to the pointer's position (limited by the opposite view
-    ///   edge);
+    ///   capture): a move accumulates the pointer delta in the drag
+    ///   state and stores the square on the routing grid (a slow drag
+    ///   steps the square once the accumulation crosses a grid
+    ///   boundary — kept inside the visible image, the current view), a
+    ///   resize extends the anchored square to the pointer's position
+    ///   (limited by the opposite view edge);
     /// - on release the grab is dropped.
     pub fn update_square_drag(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect, tool: Tool) {
         // The Select tool owns the left-drag move/resize: in the Add and
@@ -138,29 +142,39 @@ impl ImageView {
                 // (points per SVG unit at the current zoom). Applied on the
                 // release frame too, if that frame still has a delta — the
                 // grab is dropped only after this (in `update_square_drag`).
-                DragState::Move { id }
+                // The drag accumulates its position in `min` (the
+                // un-snapped min corner) instead of re-reading the stored
+                // square: the square itself always sits on the routing
+                // grid, and re-deriving the position from it every frame
+                // would drop every sub-grid-step movement (a slow drag —
+                // less than half a step per frame — would never move the
+                // square at all). The accumulator is kept inside the
+                // visible image (the current view; if the square is larger
+                // than the view on an axis it stays flush with that view
+                // edge), and the stored square is the accumulator's min
+                // corner snapped onto the grid. `max`/`min` instead of
+                // `clamp` (which would panic when the rect is bigger than
+                // the view).
+                DragState::Move { id, min }
                     if (frame.delta.x != 0.0_f32 || frame.delta.y != 0.0_f32)
-                        && let Some(sq) = self.doc.squares.iter_mut().find(|s| s.id == id) =>
+                        && let Some(sq) =
+                            self.doc.squares.iter_mut().find(|s| s.id == id) =>
                 {
                     let scale = img_rect.width() / self.doc.view.width();
-                    sq.center += frame.delta / scale;
-                    // Keep the square inside the visible image (the current
-                    // view); if it is larger than the view on an axis it
-                    // stays flush with that view edge. `max`/`min` instead of
-                    // `clamp` (which would panic when the rect is bigger than
-                    // the view).
                     let view = self.doc.view;
-                    let half = egui::vec2(sq.size.x, sq.size.y) / 2.0_f32;
-                    sq.center.x = sq
-                        .center
+                    let mut min = min + frame.delta / scale;
+                    let r = sq.rect();
+                    min.x = min
                         .x
-                        .max(view.min.x + half.x)
-                        .min(view.max.x - half.x);
-                    sq.center.y = sq
-                        .center
+                        .max(view.min.x)
+                        .min((view.max.x - r.width()).max(view.min.x));
+                    min.y = min
                         .y
-                        .max(view.min.y + half.y)
-                        .min(view.max.y - half.y);
+                        .max(view.min.y)
+                        .min((view.max.y - r.height()).max(view.min.y));
+                    sq.center = snap_to_grid(min + sq.size / 2.0, sq.size);
+                    // Carry the un-snapped position into the next frame.
+                    self.interaction.drag_state = Some(DragState::Move { id, min });
                     // The SVG content changed → re-rasterize on the next frame.
                     self.render.content_dirty = true;
                 }
@@ -210,7 +224,12 @@ impl ImageView {
                     dir,
                 });
             } else {
-                self.interaction.drag_state = Some(DragState::Move { id });
+                // The drag accumulates from the square's current (grid-snapped)
+                // min corner.
+                self.interaction.drag_state = Some(DragState::Move {
+                    id,
+                    min: sq.rect().min,
+                });
             }
         }
     }
@@ -247,8 +266,8 @@ impl ImageView {
     /// while the pointer is over the image (the same gate the click
     /// uses) and the primary button is not *really* held, the
     /// `preview` holds the ghost of the square the click would place —
-    /// centered on the cursor, side `next_square_side` (the exact size the click will
-    /// place — pre-rolled, consumed and re-rolled by `add_square_at`),
+    /// centered on the cursor, side `INITIAL_SIDE` (the exact size the
+    /// click will place — `add_square_at` places the same fixed side),
     /// and the **Color** tool's selected color (the same one the click
     /// will apply — threaded in as `color` from the app shell).
     ///
@@ -298,8 +317,13 @@ impl ImageView {
             && img_rect.contains(pos)
         {
             // Cursor screen point → SVG units at the current view (the
-            // same mapping `update_square_drag` uses for its hit test).
-            let center = screen_to_svg(self.doc.view, img_rect, pos);
+            // same mapping `update_square_drag` uses for its hit test),
+            // snapped onto the routing grid: the new square is placed
+            // on the grid (its min corner on a grid crossing).
+            let center = snap_to_grid(
+                screen_to_svg(self.doc.view, img_rect, pos),
+                egui::vec2(INITIAL_SIDE, INITIAL_SIDE),
+            );
             self.doc.add_square_at(center, color);
             self.render.content_dirty = true;
         }
@@ -325,11 +349,21 @@ impl ImageView {
             frame
                 .pos
                 .filter(|p| img_rect.contains(*p))
-                .map(|p| Rectangle {
-                    id: 0, // a ghost, not a real square — the id is unused
-                    center: screen_to_svg(self.doc.view, img_rect, p),
-                    size: egui::vec2(self.doc.add.next_square_side, self.doc.add.next_square_side),
-                    color,
+                .map(|p| {
+                    // The ghost shows exactly what the click will place:
+                    // the fixed initial side, snapped onto the routing
+                    // grid (the same snap `update_add`'s press applies).
+                    let center = snap_to_grid(
+                        screen_to_svg(self.doc.view, img_rect, p),
+                        egui::vec2(INITIAL_SIDE, INITIAL_SIDE),
+                    );
+                    Rectangle {
+                        id: 0, // a ghost, not a real square — the id is unused
+                        center,
+                        size: egui::vec2(INITIAL_SIDE, INITIAL_SIDE),
+                        route_size: egui::vec2(INITIAL_SIDE, INITIAL_SIDE),
+                        color,
+                    }
                 })
         };
         if preview != self.interaction.preview {
@@ -719,41 +753,32 @@ impl ImageView {
         }
     }
 
-    /// The first placed line whose on-screen shape (the two endpoint
-    /// rectangles' 90° edges (dominant axis at the `from` end, the other axis at the `to` end) — spaced evenly along the edge when
-    /// several lines share it — mapped to screen points at the current
-    /// view: the straight segment, its two segments around the 90°
-    /// bend, or its three segments around the two-bend fallback) lies
-    /// within `LINE_HIT_PX` of `pos` — or `None`. The
+    /// The first placed line whose on-screen shape (the routed
+    /// polyline from [`crate::router::route_all`] — the grid route
+    /// between the two endpoint rectangles' connection points, or the
+    /// dashed fallback — mapped to screen points at the current view)
+    /// lies within `LINE_HIT_PX` of `pos` — or `None`. The
     /// Delete- and Color-tool line hit test: squares are hit-tested
     /// first (the `frontmost_hit` in `update_delete` / `update_color`),
     /// so this only sees clicks in empty image space — over a line, or
     /// off it (a miss acts on nothing).
     fn hit_line(&self, pos: egui::Pos2, img_rect: egui::Rect) -> Option<u32> {
-        // One layout for the whole pass (each endpoint query below is
-        // O(log S + log L) instead of re-scanning all lines per endpoint):
-        let endpoints = LineEndpointLayout::new(&self.doc.squares, &self.doc.lines);
+        // One routing pass for the whole query (the same shapes the
+        // render draws — every line's polyline, stubs and bends
+        // included):
+        let routes = route_all(&self.doc.squares, &self.doc.lines);
         self.doc.lines.iter().find_map(|line| {
-            let shape = endpoints.shape_of(line)?;
-            let a = svg_to_screen(self.doc.view, img_rect, shape.from);
-            let b = svg_to_screen(self.doc.view, img_rect, shape.to);
-            // The line's on-screen segments — the straight case, its
-            // two segments around the 90° bend, or its three segments
-            // around the two-bend fallback — within tolerance of
-            // `pos`:
-            let mut prev = a;
-            let mut hit = false;
-            for c in shape.bends.iter().flatten() {
-                let m = svg_to_screen(self.doc.view, img_rect, *c);
-                if point_segment_distance(pos, prev, m) <= LINE_HIT_PX {
-                    hit = true;
-                    break;
-                }
-                prev = m;
-            }
-            if !hit && point_segment_distance(pos, prev, b) <= LINE_HIT_PX {
-                hit = true;
-            }
+            let shape = routes.shape_of(line)?;
+            // The line's on-screen segments — every consecutive point
+            // pair of its polyline — within tolerance of `pos`:
+            let pts: Vec<egui::Pos2> = shape
+                .points
+                .iter()
+                .map(|p| svg_to_screen(self.doc.view, img_rect, *p))
+                .collect();
+            let hit = pts
+                .windows(2)
+                .any(|w| point_segment_distance(pos, w[0], w[1]) <= LINE_HIT_PX);
             hit.then_some(line.id)
         })
     }

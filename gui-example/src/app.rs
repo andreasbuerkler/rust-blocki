@@ -47,21 +47,14 @@ pub struct App {
 }
 
 impl App {
-    /// Construct the app: seeds the image view's RNG from the system time
-    /// (so "Add" differs between runs); the domain classes start in their
-    /// default states.
+    /// Construct the app: the domain classes start in their default
+    /// states (the image view needs no seed anymore — new squares are
+    /// the fixed `INITIAL_SIDE` square, so there is nothing to roll).
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        // Seed the RNG so "Add" differs between runs; keep it non-zero
-        // (xorshift needs state != 0).
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() ^ (d.subsec_nanos() as u64))
-            .unwrap_or(0x9E37_79B9_7F4A_7C15_u64)
-            | 1_u64;
         Self {
             window: Window::new(),
             buttons: Buttons::new(),
-            image: ImageView::from_seed(seed),
+            image: ImageView::new(),
             io: FileIo::new(),
         }
     }

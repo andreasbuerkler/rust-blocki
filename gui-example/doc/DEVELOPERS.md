@@ -36,7 +36,7 @@ split into small modules:
 | [src/app.rs](../src/app.rs) | the thin `App` shell composing the four domain classes and routing Save/Load clicks, the active tool and the phantom-hold state between them |
 | [src/window.rs](../src/window.rs) | the `Window` class: window move/resize bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*` consts |
 | [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, the Color tool's selected color and its 9-color dropdown (`color_menu`/`color_menu_rect`), `button_rows` two-row geometry, `round_button` (the `*_icon` draws live in `icons`), the row-1 center file-name label (`file_name_label` — `"{name} — {version}",` the format version always fully visible), and the `Tooltips` collector (the button hover texts — geometric gate, drawn last, on top) |
-| [src/document.rs](../src/document.rs) | the `Document` class: the squares, the lines between them, the view, and the **Add** roll machinery (`AddState`: the next square/line ids, the pre-rolled placement side, the xorshift64* RNG) |
+| [src/document.rs](../src/document.rs) | the `Document` class: the squares, the lines between them, the view, and the id machinery (`AddState`: the next square/line ids) + `reroute` (the router's plan runs at the top of every `show_svg`) |
 | [src/image_view/mod.rs](../src/image_view/mod.rs) | the `ImageView` class (over the `Document`): the render state (the SVG texture + its screen-aid content), view manipulation (zoom/pan, the double-click reset), the IO bridge (`save_inputs`, `apply_load`), `image_rect`, the per-frame tool-input bundle (`ToolFrame` + `ColorTool`), and the `tools` submodule |
 | [src/image_view/tools.rs](../src/image_view/tools.rs) | the `ImageView` tool interactions: the 12 left-click methods (the `update_square_drag`/`update_add`/`update_delete`/`update_line`/`update_color` updates and their grab/hint/drag helpers, the `clear_*` cleanups, `update_tool_cursor`), as methods on `ImageView` |
 | [src/input.rs](../src/input.rs) | the shared pointer-input layer: `PointerFrame` (the per-frame pointer snapshot), the pure `primary_really_held` gate (real hold vs. phantom hold), and `GrabRelease` (the `Window`'s phantom-hold state after a native move/resize) |
@@ -47,6 +47,7 @@ split into small modules:
 | [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
 | [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) |
+| [src/router.rs](../src/router.rs) | the line-routing engine: the `RoutingGrid` (the byte arrays of grid-line segments and crossing occupancy over the placeable region at `GRID_STEP = 5`, rectangles inflated by `CLEARANCE`), the A\* least-bend search with the corridor-line preference (state `(crossing, direction)`, cost `bends × 10^10 + off-line steps × 10^5 + steps`, deterministic tie-break), the corridor lines (`corridor_targets` — the lines between one pair stacked at the connection spacing, centered in the gap; the stack direction chosen by a per-group simulation), the equal-spacing connection-point distribution (several lines on an edge: equal gaps, the edge extended to a grid multiple), the automatic rectangle extension (`effective_sizes`), `route_all` (the whole pipeline; dashed `fallback_points` — the corridor-line Z — when unroutable) |
 
 **Dependencies:** `eframe` 0.29, `egui_extras` 0.29 (with the `svg`
 feature), `rfd` 0.15 (native file dialogs), `serde` + `serde_json`
@@ -104,19 +105,20 @@ custom viewBox/raster size, the shared hover highlight (a 50%-opaque
 corners — on top of the hovered square, or one bar per selected edge on
 an edge hover), the Add-preview
 ghost — 50%-opacity, on top
-of the squares, never saved — and the Line tool (the placed line rendered
-in its own color from each rectangle's 90° edge below the squares,
-axis-aligned — straight, or with one or two 90° bends (a
-nearly-aligned pair — the single bend's corner would land on a
-rectangle — uses the facing edges, the corners on the midpoint between
-them — `LineMode`) —, lines sharing one edge spaced evenly along it, a
-line with a missing endpoint skipped, the
-pending-endpoint highlight + dashed preview in the selected color));
+of the squares, never saved — and the Line tool (the placed line
+rendered in its own color below the squares as the grid-routed
+polyline — facing edges, least bends, 5-unit clearance, no shared
+crossings, the lines keeping their connection spacing between their
+bend legs; dashed corridor-Z fallback
+when unroutable), lines sharing one edge
+landing on equally spaced grid slots, a line with a missing endpoint
+skipped, the pending-endpoint highlight + dashed preview in the
+selected color));
 saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints and color, plus the
 format `version`) and its parsing (round-trip load — including each
-line's color —, the stored `version` pinned to `0.2.6`, the version
+line's color —, the stored `version` pinned to `0.3.0`, the version
 gate (a file from a different version — `0.0.9`/`0.1.0`/`0.2.5`/`1.0.0`
 — or with a malformed one —
 non-numeric components, an extra component, a missing field, a numeric
@@ -125,15 +127,29 @@ between the same pair kept), a line with a missing endpoint id rejecting
 the file, an unparseable `fill` or line `color` rejecting the file,
 rejection of files without or with invalid metadata, malformed rectangle entries skipped
 with ids kept contiguous 1..n, out-of-range saved-view clamping,
-hex-color parsing); the document's Add roll (the pre-rolled placement side
-— the placed square is exactly the size the preview showed, a fresh side is
-rolled for the next placement — and it carries the color `add_square_at`
-was given — and the line bookkeeping: `add_line` allows
+hex-color parsing); the document's Add placement (the fixed 25×25
+square snapped to the routing grid, carrying the color `add_square_at`
+was given — `snap_to_grid`) and the line bookkeeping: `add_line` allows
 several lines between the same pair and rejects self-loops,
 `set_line_color` recolors the target line only and reports unknown
 ids, `remove_line` removes exactly one
 line by id, `remove_lines_for_rect` drops exactly the attached lines,
-`square` resolves ids to their rectangles); the Add tool's "really held" ghost
+`square` resolves ids to their rectangles); the router
+(`router_tests.rs`: the least-bend grid route between the facing edges
+with its perpendicular one-step stub, the clearance detour around a
+blocking rectangle, the connection points equally spaced — the
+several-lines-on-an-edge extension to a `5·(n+1)` grid multiple and
+its revert, the automatic extension when an edge overflows its
+capacity and its revert, two routed lines never touching a common grid
+crossing, the corridor lines centered and stacked at the connection
+spacing — the diagonal pair's Z through the snapped middle column,
+the two lines between a pair landing on the centered corridor columns
+(the reported squares.svg regressions, short, long and offset
+corridors, both stack directions) —, the
+deterministic dashed fallbacks — a blocked stub → the direct
+connection, an unaligned pair → the corridor Z —, off-grid
+rectangles falling back, lines without a shape skipped, the effective
+sizes extending only the overflowing edges); the Add tool's "really held" ghost
 gate (`primary_really_held`: a real hold hides the ghost on the commit frame,
 the phantom hold left by the WM's eaten release after a native move/resize
 does not, and the phantom ends on a recovered down state or a fresh press
@@ -152,10 +168,9 @@ the two-row layout at 508 px and stays ordered and inside the window at any widt
 `resize_dir_at` maps edges/corners/interior); the Line tool's model math
 (`point_segment_distance` including the degenerate zero-length segment);
 and the Delete tool's line-removal hit test
-(`hit_line` hits a placed line's on-screen shape — the straight
-segment, or the segments around its 90° bend(s) — within `LINE_HIT_PX`
-and misses beyond it, including the straight chord's midpoint off a
-bent line), the Delete tool's line hover hint (the hovered placed line
+(`hit_line` hits a placed line's on-screen shape — the routed
+polyline's segments, or the dashed fallback's — within `LINE_HIT_PX`
+and misses beyond it), the Delete tool's line hover hint (the hovered placed line
 keeps its own color — the shared hover highlight hugs its shape: a
 50%-opaque stroke around its segments, 5 px past the endpoints, drawn
 after the squares — while the other lines keep
@@ -168,7 +183,7 @@ each only while the other owner is also inactive;
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
 starts `None`, so a fresh session shows `"not saved"` (the label always
-appends the format version — `"not saved — 0.2.6"`); `truncate_to_width`,
+appends the format version — `"not saved — 0.3.0"`); `truncate_to_width`,
 `file_name_label` and the `Tooltips` draw are egui-font-dependent and
 untested by the repo's no-`Context` convention).
 

@@ -44,7 +44,7 @@ use crate::view::clamp_view;
 /// `MetaLine` field set): a file loads only when its stored version
 /// matches this one exactly (see [`check_version`]), so a bump
 /// immediately makes files from other versions unloadable.
-pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 6);
+pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 3, 0);
 
 /// `FILE_FORMAT_VERSION` as the `major.minor.patch` string — the form
 /// the metadata stores and the row-1 label shows.
@@ -312,7 +312,14 @@ pub(crate) fn svg_metadata(squares: &[Rectangle], lines: &[Line], view: egui::Re
         rectangles: squares
             .iter()
             .map(|sq| {
-                let r = sq.rect();
+                // The **base** geometry — the rectangle as the user
+                // shaped it (`size`, the user-selected size, at
+                // `center ± size / 2`): the router's automatic
+                // extension (`route_size`, visible in the rendered
+                // `<rect>`s above) is derived from the lines and
+                // recomputed on load, so the reconstruction data
+                // carries the stable user-selected values only.
+                let r = sq.base_rect();
                 MetaRect {
                     id: sq.id,
                     shape: "rect".into(),
@@ -547,7 +554,12 @@ fn parse_rectangles(
         squares.push(Rectangle {
             id: new_id,
             center: egui::pos2(rect.x as f32 + w / 2.0_f32, rect.y as f32 + h / 2.0_f32),
+            // The saved width/height are the **base** (user-selected)
+            // size; the router extension (`route_size`) starts out
+            // equal to it and `Document::reroute` recomputes it from
+            // the loaded lines on the first frame.
             size: egui::vec2(w, h),
+            route_size: egui::vec2(w, h),
             color,
         });
     }

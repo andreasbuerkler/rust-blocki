@@ -6,14 +6,11 @@
 //! of `src/document.rs`, so `use super::*;` below still reaches the
 //! module's private items.
 //!
-//! These tests pin the **pre-rolled placement side** contract:
-//! `AddState::next_square_side` is the exact side the next Add click
-//! will place — the placement preview shows it and
-//! `Document::add_square_at` consumes it, then rolls a fresh one — and
-//! that `add_square_at` places the color it is given (the **Color**
-//! tool's selected color, threaded in by the caller).
-//! `App::new` seeds the RNG from the system time, so the tests use
-//! `Document::new` with a constant.
+//! These tests pin the **fixed initial square** contract:
+//! `Document::add_square_at` always places an `INITIAL_SIDE`×`INITIAL_SIDE`
+//! square (the initial size the routing rules define — nothing to
+//! pre-roll anymore, no RNG) carrying the color it is given (the
+//! **Color** tool's selected color, threaded in by the caller).
 //!
 //! And the line bookkeeping: `add_line` connects a pair (several lines
 //! between the same pair are allowed, self-loops rejected) and gives
@@ -22,53 +19,51 @@
 //! `remove_lines_for_rect` drops exactly the lines attached to the
 //! deleted rectangle, and `set_line_color` recolors exactly one line
 //! by id — the line counterpart of `set_square_color`.
+//!
+//! Plus `Document::reroute` — the router's automatic rectangle
+//! extension (`route_size`) appears when an edge runs out of connection
+//! points and reverts when they are not needed anymore.
 
 use super::*;
-use crate::model::COLOR_CHOICES;
+use crate::model::{COLOR_CHOICES, INITIAL_SIDE};
 
 fn doc() -> Document {
-    Document::new(0x9E37_79B9_7F4A_7C15_u64)
+    Document::new()
 }
 
 #[test]
-fn the_initial_placement_side_is_inside_the_range() {
-    // the first Add click's side is already rolled (so the preview can
-    // show it before the first click) and lies in the placement range:
-    let doc = doc();
-    assert!(SQ_SIDE_MIN <= doc.add.next_square_side && doc.add.next_square_side <= SQ_SIDE_MAX);
-}
-
-#[test]
-fn add_square_at_places_the_pre_rolled_side_and_rolls_the_next() {
+fn add_square_at_places_the_fixed_initial_square() {
     let mut doc = doc();
-    // the placed square is exactly the size the preview showed and
-    // carries the color it was given:
-    let side1 = doc.add.next_square_side;
+    // The placed square is always the fixed INITIAL_SIDE square, with
+    // both size values in sync (no extension yet) and the color it was
+    // given:
     doc.add_square_at(egui::pos2(50.0, 50.0), COLOR_CHOICES[6]); // Tangerine Dream
     assert_eq!(doc.squares.len(), 1);
-    assert_eq!(doc.squares[0].size, egui::vec2(side1, side1));
+    assert_eq!(doc.squares[0].size, egui::vec2(INITIAL_SIDE, INITIAL_SIDE));
+    assert_eq!(doc.squares[0].route_size, egui::vec2(INITIAL_SIDE, INITIAL_SIDE));
+    assert_eq!(doc.squares[0].center, egui::pos2(50.0, 50.0));
     assert_eq!(doc.squares[0].color, COLOR_CHOICES[6]);
-    // and a fresh in-range side is already rolled for the next
-    // placement (and thus for the next preview):
-    assert!(SQ_SIDE_MIN <= doc.add.next_square_side && doc.add.next_square_side <= SQ_SIDE_MAX);
-    let side2 = doc.add.next_square_side;
+    // Every further placement is the same fixed square (the ids count
+    // up, everything else stays constant — no side roll anymore):
     doc.add_square_at(egui::pos2(60.0, 60.0), COLOR_CHOICES[2]); // Thistle
     assert_eq!(doc.squares.len(), 2);
-    assert_eq!(doc.squares[1].size, egui::vec2(side2, side2));
+    assert_eq!(doc.squares[1].id, doc.squares[0].id + 1);
+    assert_eq!(doc.squares[1].size, egui::vec2(INITIAL_SIDE, INITIAL_SIDE));
     assert_eq!(doc.squares[1].color, COLOR_CHOICES[2]);
-    assert!(SQ_SIDE_MIN <= doc.add.next_square_side && doc.add.next_square_side <= SQ_SIDE_MAX);
+    assert_eq!(doc.add.next_id, 3);
 }
 
 /// A document with the three rectangles the line tests need (ids 1–3;
 /// the centers only matter in that they exist — `add_line` and friends
 /// work on ids alone).
 fn doc_with_three_rects() -> Document {
-    let mut doc = Document::new(42);
+    let mut doc = Document::new();
     for id in 1..=3 {
         doc.squares.push(Rectangle {
             id,
             center: egui::pos2(80.0, 80.0),
             size: egui::vec2(20.0, 20.0),
+            route_size: egui::vec2(20.0, 20.0),
             color: egui::Color32::from_rgb(255, 122, 89),
         });
     }
@@ -92,8 +87,8 @@ fn add_line_connects_a_pair_and_allows_multiple_lines_per_pair() {
         }
     );
     // a second line for the same pair (in either direction) is added,
-    // not deduped — each gets its own slot on the shared edges at
-    // render time…
+    // not deduped — each gets its own connection point on the shared
+    // edges at render time…
     assert!(doc.add_line(2, 1, egui::Color32::from_rgb(214, 214, 214)));
     assert!(doc.add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)));
     assert_eq!(doc.lines.len(), 3);
@@ -160,6 +155,50 @@ fn remove_line_and_remove_lines_for_rect() {
     // a rectangle without (remaining) lines leaves the others alone:
     doc.remove_lines_for_rect(1);
     assert!(doc.lines.is_empty());
+}
+
+#[test]
+fn reroute_applies_and_reverts_the_router_extension() {
+    // Rectangle 1 is 25×25 at center (0,0); the line partners sit to
+    // its right, so every line lands on rectangle 1's **right edge** —
+    // a vertical edge of length 25, which offers 25/5 − 1 = 4
+    // connection points (the interior grid crossings):
+    let mut doc = doc();
+    doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(0.0, 0.0),
+        size: egui::vec2(25.0, 25.0),
+        route_size: egui::vec2(25.0, 25.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    let partner = |id: u32, y: f32| Rectangle {
+        id,
+        center: egui::pos2(100.0, y),
+        size: egui::vec2(25.0, 25.0),
+        route_size: egui::vec2(25.0, 25.0),
+        color: egui::Color32::from_rgb(94, 225, 145),
+    };
+    // Four lines on the right edge — the capacity (4) is not exceeded,
+    // no extension:
+    for (pid, y) in [(2_u32, -30_f32), (3, -10.0), (4, 10.0), (5, 30.0)] {
+        doc.squares.push(partner(pid, y));
+        assert!(doc.add_line(1, pid, egui::Color32::from_rgb(214, 214, 214)));
+    }
+    doc.reroute();
+    assert_eq!(doc.squares[0].route_size, doc.squares[0].size);
+    // A fifth line overflows the edge → the extension: a vertical edge
+    // with 5 connection points needs a length of GRID_STEP·(5 + 1) =
+    // 30 — the height (one direction, right/down from the base min
+    // corner):
+    doc.squares.push(partner(6, 50.0));
+    assert!(doc.add_line(1, 6, egui::Color32::from_rgb(214, 214, 214)));
+    doc.reroute();
+    assert_eq!(doc.squares[0].route_size, egui::vec2(25.0, 30.0));
+    assert_eq!(doc.squares[0].size, egui::vec2(25.0, 25.0)); // the user size is untouched
+    // Removing the overflow again reverts the extension automatically:
+    doc.remove_line(5);
+    doc.reroute();
+    assert_eq!(doc.squares[0].route_size, egui::vec2(25.0, 25.0));
 }
 
 #[test]

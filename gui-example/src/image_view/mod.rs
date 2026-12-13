@@ -177,8 +177,8 @@ struct InteractionState {
     line_hint: Option<u32>,
     /// Placement preview (screen aid): the ghost of the square a click
     /// with the **Add** tool would place — centered on the cursor, side
-    /// `next_square_side` (the exact size the click will place —
-    /// pre-rolled, consumed and re-rolled by `add_square_at`), the
+    /// `INITIAL_SIDE` (the exact size the click will place —
+    /// `add_square_at` places the same fixed side), the
     /// **Color** tool's selected color (the same one the click will
     /// apply); `None`
     /// when the Add tool is inactive, the pointer is off the image, or
@@ -229,14 +229,12 @@ pub struct ImageView {
 }
 
 impl ImageView {
-    /// Construct the image view from a fixed RNG seed: the app shell
-    /// seeds from the system time (so "Add" differs between runs); the
-    /// unit tests use a constant. The document starts empty with the
-    /// first Add click's side already rolled (`Document::new`), so the
-    /// placement preview can show it before the first click.
-    pub fn from_seed(seed: u64) -> Self {
+    /// Construct the image view: the document starts empty (the Add
+    /// bookkeeping only carries the ids — new squares are always the
+    /// fixed `INITIAL_SIDE` square, nothing to pre-roll).
+    pub fn new() -> Self {
         Self {
-            doc: Document::new(seed),
+            doc: Document::new(),
             render: RenderState {
                 rendered: egui::Rect::NOTHING,
                 tex_size: egui::vec2(0.0_f32, 0.0_f32),
@@ -327,6 +325,14 @@ impl ImageView {
         // tests use) and passed in, so rendering and hit-testing share one
         // source of truth.
         let aspect = self.fit_view(img);
+
+        // The router's automatic rectangle extension (`route_size`) is
+        // recomputed from the line counts every frame — it appears when
+        // an edge runs out of connection points and reverts when it does
+        // not need them anymore (see `Document::reroute`). Runs before
+        // the raster so the build and the hit tests below see fresh
+        // sizes.
+        self.doc.reroute();
 
         // Skip the button rows' space: the image starts `IMAGE_TOP` (y 86)
         // below the top of the panel — the two rows (y 10–76) plus the

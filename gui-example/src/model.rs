@@ -23,9 +23,25 @@ pub(crate) const WORLD_MAX: f32 = IMG_SIZE / 2.0 + MAX_VIEW / 2.0; // 400
 
 /// A square drawn as a `<rect>` inside the dynamically generated SVG image.
 ///
-/// New squares are added as true squares (equal width and height); an
-/// edge/corner drag can then stretch them into a rectangle — `size`
-/// carries independent width and height.
+/// New squares are added as `INITIAL_SIDE`×`INITIAL_SIDE` squares placed
+/// on the routing grid; an edge/corner drag can then stretch them into a
+/// rectangle — `size` carries the independent width and height the user
+/// selected (always multiples of [`GRID_STEP`]).
+///
+/// **Two size values.** `size` is the size the *user selected*;
+/// `route_size` is the size given by the router's automatic resize: the
+/// router extends the rectangle in one direction (right/down from the
+/// base min corner) to provide the connection points the lines on its
+/// edges need — with several lines on an edge they are equally spaced
+/// (equal gaps between the lines *and* between the lines and the edge
+/// ends, each a grid multiple), which may require extending the edge
+/// even when it has enough points; a lone line keeps the middle
+/// placement under the capacity rule (`L/GRID_STEP − 1` interior
+/// connection points). `route_size ≥ size` per axis, and `route_size`
+/// reverts to `size` as soon as the extension is not needed anymore
+/// (recomputed every frame by [`crate::document::Document::reroute`]).
+/// [`rect`] is the **rendered** rect (`route_size`); [`base_rect`] is
+/// the user-selected one.
 ///
 /// The square is **not** an egui widget and **not** drawn with the egui
 /// painter: it only exists in the SVG string (see `build_screen_svg`), and its
@@ -43,186 +59,38 @@ pub(crate) const WORLD_MAX: f32 = IMG_SIZE / 2.0 + MAX_VIEW / 2.0; // 400
 pub(crate) struct Rectangle {
     /// Stable id (identifies the square while it is being dragged).
     pub(crate) id: u32,
-    /// Center in SVG units (image space — the canvas is `0..160`, but a
-    /// square may also live anywhere in the visible view, which can
-    /// extend beyond the canvas when zoomed/panned out).
+    /// Center (SVG units) of the **user-selected** rectangle
+    /// (image space — the canvas is `0..160`, but a square may also live
+    /// anywhere in the visible view, which can extend beyond the canvas
+    /// when zoomed/panned out).
     pub(crate) center: egui::Pos2,
-    /// Width and height in SVG units (independent — a resize can stretch
-    /// the square into a rectangle).
+    /// The size the **user selected** (width, height) in SVG units —
+    /// independent (a resize can stretch the square into a rectangle),
+    /// always a multiple of [`GRID_STEP`] and at least [`MIN_SIDE`].
     pub(crate) size: egui::Vec2,
+    /// The size given by the router's automatic resize for adding
+    /// connection points (≥ `size` per axis; extends right/down from
+    /// the base min corner). Recomputed from the line counts every
+    /// frame (`Document::reroute`) — the extension reverts to `size`
+    /// automatically when the extra connection points are not needed
+    /// anymore.
+    pub(crate) route_size: egui::Vec2,
     pub(crate) color: egui::Color32,
 }
 
 impl Rectangle {
-    /// The square's rect in SVG units.
-    pub(crate) fn rect(&self) -> egui::Rect {
+    /// The **user-selected** rect (base geometry): `center ± size / 2`.
+    /// The line-edge assignment and the routing extension are computed
+    /// from this geometry — stable against the extension itself.
+    pub(crate) fn base_rect(&self) -> egui::Rect {
         egui::Rect::from_center_size(self.center, self.size)
     }
-}
 
-/// The two endpoints of a line and the rule that resolves them —
-/// built once per pass over a document snapshot (`squares`, `lines`)
-/// and then queried per line:
-///
-/// The line always connects at a **90° angle** to each of its endpoint
-/// rectangles — the segment touching a rectangle is perpendicular to the
-/// edge it meets. `line.from`'s rectangle gets the first endpoint,
-/// `line.to`'s the second:
-///
-/// - When the centers share a row (or column) the line is the straight
-///   segment between the facing left/right (top/bottom) edges —
-///   perpendicular to both.
-/// - Otherwise the line bends 90° exactly once: the `from` rectangle
-///   keeps the edge facing the `to` rectangle along the **dominant
-///   axis** of the center-to-center direction (left/right when the
-///   centers differ more along x, top/bottom otherwise; a tie goes to
-///   x), and the `to` rectangle gets the edge facing the `from`
-///   rectangle along the **other** axis — so the segment at each end
-///   is perpendicular to its rectangle's edge.
-/// - …unless that single bend's corner would land on or inside one of
-///   the two rectangles — a nearly-aligned pair: then both endpoints
-///   sit on the **facing** (dominant-axis) edges and the line bends
-///   90° twice, the two corners on the midpoint between the facing
-///   edges ([`LineMode::Bend2`] — the trigger is in [`line_mode`]).
-///
-/// When several lines share a rectangle's edge, they are spaced evenly
-/// along it instead of stacking in the middle: with `n` lines on the
-/// edge, the `i`-th — ordered by the other endpoint's position along
-/// the edge (ties by line id) — sits at `i / (n + 1)` of the way from
-/// the edge's start, so consecutive lines and both edge ends are
-/// `edge length / (n + 1)` apart. A line alone on its edge lands in the
-/// middle — the edge's midpoint.
-///
-/// The endpoints alone do not make the line — the line runs only
-/// horizontally or vertically: the straight segment between them when
-/// the centers share a row (or column), otherwise the 90° bend(s)
-/// above ([`line_bends`] — one corner at `(to.x, from.y)` or
-/// `(from.x, to.y)` in the single-bend case, the two midpoint
-/// corners in the two-bend fallback).
-///
-/// The one place the rule is defined, used everywhere a line's
-/// endpoints are resolved at render time — the placed lines and the
-/// Line tool's preview (`svg::build_svg`) and the Delete tool's
-/// line-removal hit test (`ImageView::hit_line`) — so they all agree on
-/// where a line touches a rectangle.
-///
-/// Cost: the build is O(S log S + S·L + L log L) (S = squares, L =
-/// lines); each [`LineEndpointLayout::endpoints_of`] query is
-/// O(log S + log L) — a pass over all L lines costs O(S·L + L log L)
-/// instead of the O(L²·S) of re-scanning all lines for every endpoint.
-///
-/// Contract: [`LineEndpointLayout::endpoints_of`] expects `line` to be
-/// one of the `lines` passed to [`LineEndpointLayout::new`] — the Line
-/// tool's preview appends its candidate to a copy of `lines` before
-/// building, so it counts itself in the spacing (it shows the slot the
-/// line will have once placed). `endpoints_of` returns `None` if either
-/// endpoint rectangle is missing from `squares`.
-pub(crate) struct LineEndpointLayout<'a> {
-    /// `squares` sorted by id — the O(log S) endpoint-square lookup.
-    by_id: Vec<&'a Rectangle>,
-    /// Parallel to [`by_id`]: for each square, its four edges — index
-    /// 0 = left, 1 = right, 2 = top, 3 = bottom — each holding the
-    /// (key along the edge, line id) of the lines landing on that edge,
-    /// sorted, so a line's slot is its rank in the list.
-    edges: Vec<[Vec<(f32, u32)>; 4]>,
-}
-
-impl<'a> LineEndpointLayout<'a> {
-    /// Build the per-edge occupant lists for `lines` over `squares`:
-    /// each line that touches a square lands exactly once, on the edge
-    /// the rule above assigns to it for its role in the line (`from`
-    /// or `to`); a line whose other endpoint is missing from `squares`
-    /// is skipped (its endpoints resolve to `None`).
-    pub(crate) fn new(squares: &'a [Rectangle], lines: &'a [Line]) -> Self {
-        let mut by_id: Vec<&Rectangle> = squares.iter().collect();
-        by_id.sort_by_key(|a| a.id);
-        let mut edges = Vec::with_capacity(by_id.len());
-        for a in &by_id {
-            let mut list: [Vec<(f32, u32)>; 4] = Default::default();
-            for line in lines {
-                let (is_from, other_id) = match (line.from, line.to) {
-                    (f, t) if f == a.id => (true, t),
-                    (f, t) if t == a.id => (false, f),
-                    _ => continue,
-                };
-                let Some(i) = by_id.binary_search_by(|s| s.id.cmp(&other_id)).ok() else {
-                    continue;
-                };
-                let (edge, key) = if is_from {
-                    from_edge_and_key(a, by_id[i])
-                } else {
-                    to_edge_and_key(a, by_id[i])
-                };
-                list[edge].push((key, line.id));
-            }
-            for edge in list.iter_mut() {
-                edge.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-            }
-            edges.push(list);
-        }
-        Self { by_id, edges }
-    }
-
-    /// `line`'s endpoints — one on each endpoint rectangle, connecting
-    /// at a 90° angle (the rule above), or `None` if either endpoint
-    /// rectangle is missing from the snapshot (checked first, as before).
-    pub(crate) fn endpoints_of(&self, line: &Line) -> Option<(egui::Pos2, egui::Pos2)> {
-        let from = self.index_of(line.from)?;
-        let to = self.index_of(line.to)?;
-        Some((
-            self.endpoint_on(from, to, true, line),
-            self.endpoint_on(to, from, false, line),
-        ))
-    }
-
-    /// `line`'s shape — the two 90°-connected endpoints (as
-    /// [`endpoints_of`]) plus the 90° bend(s) between them when they
-    /// do not share a row/column ([`line_bends`] — all `None` = the
-    /// straight case) — or `None` if either endpoint rectangle is
-    /// missing from the snapshot.
-    pub(crate) fn shape_of(&self, line: &Line) -> Option<LineShape> {
-        let (from, to) = self.endpoints_of(line)?;
-        let from_sq = self.by_id[self.index_of(line.from)?];
-        let to_sq = self.by_id[self.index_of(line.to)?];
-        let mode = line_mode(from_sq, to_sq);
-        let dominant_x =
-            (to_sq.center.x - from_sq.center.x).abs() >= (to_sq.center.y - from_sq.center.y).abs();
-        Some(LineShape {
-            bends: line_bends(from, to, mode, dominant_x),
-            from,
-            to,
-        })
-    }
-
-    /// `line`'s endpoint on the square at `a_idx` (its `from` square
-    /// when `is_from`, its `to` square otherwise): the point of the
-    /// edge the rule above assigns to that role — the one facing the
-    /// square at `b_idx` — where the line's slot lands — O(log L) in
-    /// the edge's occupant list.
-    fn endpoint_on(&self, a_idx: usize, b_idx: usize, is_from: bool, line: &Line) -> egui::Pos2 {
-        let a = self.by_id[a_idx];
-        let (edge, key) = if is_from {
-            from_edge_and_key(a, self.by_id[b_idx])
-        } else {
-            to_edge_and_key(a, self.by_id[b_idx])
-        };
-        let occupants = &self.edges[a_idx][edge];
-        let rank = rank_in(occupants, key, line.id);
-        let fraction = (rank + 1) as f32 / (occupants.len() + 1) as f32;
-        let ra = a.rect();
-        match edge {
-            0 => egui::pos2(ra.min.x, ra.min.y + fraction * ra.height()),
-            1 => egui::pos2(ra.max.x, ra.min.y + fraction * ra.height()),
-            2 => egui::pos2(ra.min.x + fraction * ra.width(), ra.min.y),
-            3 => egui::pos2(ra.min.x + fraction * ra.width(), ra.max.y),
-            _ => unreachable!("the edge rules return an edge index 0..=3"),
-        }
-    }
-
-    /// The index of the square with `id` in the sorted `by_id` —
-    /// O(log S); `None` when the square is missing.
-    fn index_of(&self, id: u32) -> Option<usize> {
-        self.by_id.binary_search_by(|s| s.id.cmp(&id)).ok()
+    /// The square's **rendered** rect in SVG units: the base min corner
+    /// (the router extends right/down only) with the effective
+    /// `route_size`.
+    pub(crate) fn rect(&self) -> egui::Rect {
+        egui::Rect::from_min_size(self.base_rect().min, self.route_size)
     }
 }
 
@@ -235,7 +103,7 @@ impl<'a> LineEndpointLayout<'a> {
 /// when the centers share a row or differ more along x (a tie goes to
 /// x), top/bottom otherwise — so the segment leaving `a` is
 /// perpendicular to it.
-fn from_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
+pub(crate) fn from_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
     let dx = c.center.x - a.center.x;
     let dy = c.center.y - a.center.y;
     if dy == 0.0 || dx.abs() >= dy.abs() {
@@ -249,162 +117,53 @@ fn from_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
 /// 0 = left, 1 = right, 2 = top, 3 = bottom), and its `from` rectangle
 /// `c`'s key along that edge — `c.center.y` on a vertical edge,
 /// `c.center.x` on a horizontal one (the occupant ordering): the
-/// complement of [`from_edge_and_key`] — the segment arriving at `a`
-/// must be perpendicular to its edge too: on the **dominant** axis's
-/// edge in the straight and two-bend cases, on the **other** axis's
-/// edge in the single-bend case — which the line's [`line_mode`]
-/// decides (a tie between the axes goes to x).
-fn to_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
+/// complement of [`from_edge_and_key`] — the **facing edge** of `a`
+/// along the dominant axis: a line is always connected between two
+/// **facing edges** of its two rectangles, and the segment arriving at
+/// `a` is perpendicular to its edge (a tie between the axes goes to
+/// x).
+pub(crate) fn to_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
     let dx = a.center.x - c.center.x;
     let dy = a.center.y - c.center.y;
-    // The `to` edge is on the dominant axis except in the single-bend
-    // case, where it is on the other axis:
-    let on_dominant_axis = line_mode(c, a) != LineMode::Bend1;
-    let to_is_x_edge = on_dominant_axis == (dx.abs() >= dy.abs());
-    if to_is_x_edge {
+    if dy == 0.0 || dx.abs() >= dy.abs() {
         (if dx >= 0.0 { 0 } else { 1 }, c.center.y)
     } else {
         (if dy >= 0.0 { 2 } else { 3 }, c.center.x)
     }
 }
 
-/// The connection mode of a line between its `from` rectangle and its
-/// `to` rectangle — it decides the `to` rectangle's edge
-/// ([`to_edge_and_key`]) and the bend(s) between the endpoints
-/// ([`line_bends`]):
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum LineMode {
-    /// The centers share a row or column — the straight segment.
-    Straight,
-    /// One 90° bend — the `to` edge on the other axis.
-    Bend1,
-    /// Two 90° bends around the midpoint between the facing edges —
-    /// the nearly-aligned-pair fallback.
-    Bend2,
-}
-
-/// The line's [`LineMode`] for the `from` rectangle `a` and the `to`
-/// rectangle `b`:
+/// The on-screen shape of a line — the polyline the router produced
+/// (see [`crate::router`]): its points, starting at the endpoint on the
+/// `from` rectangle and ending at the endpoint on the `to` rectangle
+/// (both perpendicular to their rectangle's edge), with the 90° bends
+/// between them as intermediate points. Consecutive points differ on
+/// exactly one axis (every segment is horizontal or vertical); collinear
+/// and duplicate points are compressed away, so a straight line is the
+/// plain two-point segment.
 ///
-/// [`LineMode::Straight`] when the centers share a row or column.
-/// Otherwise, on the dominant axis (x when the centers differ more
-/// along x — a tie goes to x), the single-bend rule's corner is
-/// `(to.x, from.y)` (dominant x) or `(from.x, to.y)` (dominant y);
-/// when that corner would land on or inside one of the two
-/// rectangles — a nearly-aligned pair — the line falls back to the
-/// facing edges with two bends ([`LineMode::Bend2`]). The boundary is
-/// included deliberately: exactly on the edge, the single bend would
-/// run along the edge (a 180°/T junction, not a 90° one).
-///
-/// (Direction-sensitive: `a` and `b` are the line's from/to
-/// rectangles — the corner and its containment test follow the line's
-/// order.)
-fn line_mode(a: &Rectangle, b: &Rectangle) -> LineMode {
-    let dx = b.center.x - a.center.x;
-    let dy = b.center.y - a.center.y;
-    if dx == 0.0 || dy == 0.0 {
-        return LineMode::Straight;
-    }
-    let (ra, rb) = (a.rect(), b.rect());
-    let corner_on_or_inside = if dx.abs() >= dy.abs() {
-        // The single-bend corner (to.x, from.y): on/inside `a` when
-        // `b`'s center x sits within `a`'s x span (from.y is on `a`'
-        // left/right edge, hence inside its y span), on/inside `b`
-        // when `a`'s center y sits within `b`'s y span (to.x is on
-        // `b`'s top/bottom edge, hence inside its x span):
-        (ra.left() <= b.center.x && b.center.x <= ra.right())
-            || (rb.top() <= a.center.y && a.center.y <= rb.bottom())
-    } else {
-        // The single-bend corner (from.x, to.y), the symmetric test:
-        (ra.top() <= b.center.y && b.center.y <= ra.bottom())
-            || (rb.left() <= a.center.x && a.center.x <= rb.right())
-    };
-    if corner_on_or_inside {
-        LineMode::Bend2
-    } else {
-        LineMode::Bend1
-    }
-}
-
-/// The on-screen shape of a line — the two 90°-connected endpoints (as
-/// resolved by [`LineEndpointLayout::endpoints_of`]) and the 90°
-/// bend(s) between them ([`line_bends`] — all `None` = the straight
-/// case: the line is the segment between the two endpoints).
-#[derive(Clone, Copy, Debug)]
+/// `dashed` marks the **fallback** shape: no valid grid route existed
+/// (the routing rules — no crossing, no overlap, the 5-unit keep-out —
+/// could not be satisfied), so the line connects the two rectangles in
+/// the shortest way instead, drawn dashed and *not* following the grid.
+#[derive(Clone, Debug)]
 pub(crate) struct LineShape {
-    /// The endpoint on the `line.from` square (perpendicular to its edge).
-    pub(crate) from: egui::Pos2,
-    /// The endpoint on the `line.to` square (perpendicular to its edge).
-    pub(crate) to: egui::Pos2,
-    /// The bends between them — `[None, None]` straight, `[Some(bend),
-    /// None]` the single-bend case, `[Some(b1), Some(b2)]` the
-    /// two-bend fallback (see [`line_bends`]).
-    pub(crate) bends: [Option<egui::Pos2>; 2],
-}
-
-/// The 90° bend(s) between the endpoints of a line in `mode` — all
-/// `None` for [`LineMode::Straight`] (the line is the segment between
-/// the endpoints), one for [`LineMode::Bend1`], two for
-/// [`LineMode::Bend2`] — `dominant_x` as in [`line_mode`] (it picks
-/// the corner positions):
-///
-/// - `Bend1`: the single corner at `(to.x, from.y)` for a dominant-x
-///   line, `(from.x, to.y)` otherwise — the same corner the old rule
-///   used (the `to` edge is on the other axis, so the segment at each
-///   endpoint is perpendicular to its rectangle's edge).
-/// - `Bend2`: the two corners on the midpoint between the facing
-///   edges — `(mx, from.y)` and `(mx, to.y)` with `mx = (from.x +
-///   to.x) / 2` for a dominant-x line, `(from.x, my)` and `(to.x, my)`
-///   with `my = (from.y + to.y) / 2` otherwise — every segment
-///   horizontal or vertical, every junction 90°.
-///
-/// (Direction-sensitive: the corner positions follow the line's
-/// from/to order — the same direction-sensitivity as [`line_mode`].)
-fn line_bends(
-    from: egui::Pos2,
-    to: egui::Pos2,
-    mode: LineMode,
-    dominant_x: bool,
-) -> [Option<egui::Pos2>; 2] {
-    match mode {
-        LineMode::Straight => [None, None],
-        LineMode::Bend1 => [
-            Some(if dominant_x {
-                egui::pos2(to.x, from.y)
-            } else {
-                egui::pos2(from.x, to.y)
-            }),
-            None,
-        ],
-        LineMode::Bend2 => {
-            if dominant_x {
-                let mx = (from.x + to.x) / 2.0;
-                [Some(egui::pos2(mx, from.y)), Some(egui::pos2(mx, to.y))]
-            } else {
-                let my = (from.y + to.y) / 2.0;
-                [Some(egui::pos2(from.x, my)), Some(egui::pos2(to.x, my))]
-            }
-        }
-    }
-}
-
-/// `id`'s 0-based rank in a sorted occupant list (the sort order of
-/// [`LineEndpointLayout::new`]) — binary search by (key, id).
-fn rank_in(occupants: &[(f32, u32)], key: f32, id: u32) -> usize {
-    occupants
-        .binary_search_by(|(k, l)| k.total_cmp(&key).then(l.cmp(&id)))
-        .expect("LineEndpointLayout contract: `line` is one of `lines`")
+    /// The polyline's points (≥ 2) — endpoint, bends, endpoint.
+    pub(crate) points: Vec<egui::Pos2>,
+    /// `true` for the unroutable fallback (drawn dashed, off-grid).
+    pub(crate) dashed: bool,
 }
 
 /// A line drawn between two rectangles: it connects at a 90° angle to
 /// each of the rectangles with ids `from` and `to`, on the edges the
-/// rule assigns to each end (spaced evenly along the edge when several
-/// lines share it — see [`LineEndpointLayout`]). The endpoints are
-/// resolved at render time from the current rectangle positions — moving
-/// or deleting an endpoint rectangle moves or removes the line. The line
-/// runs only horizontally or vertically — straight, one 90° bend, or
-/// the two-bend fallback for nearly-aligned pairs ([`LineShape`]) —
-/// and is drawn inside the SVG (below the rectangles)
+/// rule assigns to each end (equally spaced along the edge when
+/// several lines share it — see [`crate::router`]). The route is resolved at
+/// render time from the current rectangle positions — moving or deleting
+/// an endpoint rectangle moves or removes the line. The line runs only
+/// horizontally or vertically along the 5-unit routing grid with the
+/// least bends possible, never crossing or touching another line
+/// ([`crate::router`]); when no valid grid route exists it falls back to
+/// the shortest direct connection, drawn dashed ([`LineShape`]) — and is
+/// drawn inside the SVG (below the rectangles)
 /// in its own color
 /// ([`color`]), is never an egui widget, and is saved with the document
 /// (the `<metadata>` JSON carries the two endpoint ids and the color,
@@ -543,8 +302,9 @@ pub(crate) enum Tool {
     /// Draw lines between rectangles (add-only — removing a line is the
     /// Delete tool's job): a left click on one rectangle starts the line,
     /// a second click on another rectangle connects the two rectangles —
-    /// each at a 90° angle, spaced evenly along the edge when several
-    /// lines share it (see `LineEndpointLayout`) — a click on the first
+    /// each at a 90° angle, routed along the 5-unit grid (see
+    /// [`crate::router`]) and equally spaced along the edge when
+    /// several lines share it — a click on the first
     /// rectangle or on empty image space cancels.
     Line,
     /// Recolor rectangles and lines: a left click on a rectangle or on
@@ -563,8 +323,14 @@ pub(crate) enum Tool {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum DragState {
     /// The square (id) is being moved — grabbed at its center; it follows
-    /// the pointer while the button is held.
-    Move { id: u32 },
+    /// the pointer while the button is held. `min` is the **un-snapped**
+    /// min corner (SVG units) the drag has accumulated so far: the
+    /// stored square always sits on the routing grid, but the pointer
+    /// position keeps accumulating between grid crossings, so a slow
+    /// drag (less than half a grid step per frame) still moves the
+    /// square once it crosses a boundary — the sub-step movement is
+    /// never dropped.
+    Move { id: u32, min: egui::Pos2 },
     /// The square (id) is being resized — grabbed at the edges in
     /// `edges` (a corner grabs both of its edges), with the side opposite
     /// the grab point fixed at `anchor` (SVG units) and the grabbed edge(s)
@@ -583,7 +349,7 @@ impl DragState {
     /// highlights the center (no edges), a resize the grabbed edges.
     pub(crate) fn hint(self) -> RectangleHint {
         match self {
-            DragState::Move { id } => RectangleHint {
+            DragState::Move { id, .. } => RectangleHint {
                 id,
                 edges: Edges::NONE,
             },
@@ -593,8 +359,20 @@ impl DragState {
 }
 
 /// Minimum width/height of a square (or rectangle) in SVG units: a resize
-/// never shrinks a side below this.
-pub(crate) const MIN_SIDE: f32 = 4.0_f32;
+/// never shrinks a side below this — one routing-grid step, so every
+/// side stays a multiple of [`GRID_STEP`].
+pub(crate) const MIN_SIDE: f32 = 5.0_f32;
+
+/// The routing grid step (SVG units): lines run along the grid lines
+/// every `GRID_STEP` units, rectangles are placed only on the grid and
+/// every side is a multiple of it, and the keep-out spacing around a
+/// rectangle is `GRID_STEP` too (see [`crate::router`]).
+pub(crate) const GRID_STEP: f32 = 5.0_f32;
+
+/// Side of a new square (SVG units): every rectangle the **Add** tool
+/// places starts as this exact square (`25 = 5 × 5` grid steps — the
+/// initial size the routing rules define).
+pub(crate) const INITIAL_SIDE: f32 = 25.0_f32;
 
 /// On-screen width (px) of the outline band of a square: a left press
 /// inside the band resizes the square, one in the center moves it. The
@@ -606,13 +384,6 @@ pub(crate) const EDGE_BAND_PX: f32 = 6.0_f32;
 /// tool) within this distance of the line's on-screen segment removes
 /// the line (see `point_segment_distance` and `update_delete`).
 pub(crate) const LINE_HIT_PX: f32 = 3.0_f32;
-
-/// Side of a new square (SVG units): a random draw from this range when
-/// a square is placed (`Document::add_square_at`) — new objects start
-/// as true squares.
-pub(crate) const SQ_SIDE_MIN: f32 = 16.0_f32;
-
-pub(crate) const SQ_SIDE_MAX: f32 = 42.0_f32;
 
 /// The 9 colors a rectangle can have — the **Color** tool's dropdown
 /// choices (see `Buttons::color_menu`) and the color the **Add** tool
@@ -763,8 +534,13 @@ pub(crate) fn point_segment_distance(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2
 /// side (dir +1); same top/bottom — so the grabbed edge follows the
 /// pointer while the opposite edge stays put. (For a single-edge grab only
 /// the grabbed axis matters; the other axis is left untouched.)
+///
+/// The anchor is taken from the **base** (user-selected) rect, not the
+/// rendered one: `resize_square` writes the user-selected size, so the
+/// whole resize stays in the base geometry — a transient router
+/// extension (`route_size`) never shifts the anchor.
 pub(crate) fn anchor_and_dir(sq: &Rectangle, grab: egui::Pos2) -> (egui::Pos2, egui::Vec2) {
-    let r = sq.rect();
+    let r = sq.base_rect();
     let (ax, dx) = if grab.x < sq.center.x {
         (r.max.x, -1.0_f32)
     } else {
@@ -778,17 +554,19 @@ pub(crate) fn anchor_and_dir(sq: &Rectangle, grab: egui::Pos2) -> (egui::Pos2, e
     (egui::pos2(ax, ay), egui::vec2(dx, dy))
 }
 
-/// Resize `sq` in place, anchored at `anchor` (SVG units), so the grabbed
-/// outline passes through `grab`: on each active axis (a left/right edge
-/// grab → width, a top/bottom edge grab → height, a corner grab → both)
-/// the extent from the anchor toward the grab side becomes `|grab −
-/// anchor|`, clamped to `[MIN_SIDE, limit]` — `limit` being how far the
-/// anchor reaches toward the grab side within the current view (its `min`
-/// corner to its `max` corner), floored at `MIN_SIDE` (a side never ends
-/// up below the minimum, even when the anchor sits closer to the view edge
-/// than `MIN_SIDE`). Inactive axes are untouched, so a square can be
-/// stretched into a rectangle (and back). (`Edges::NONE` never resizes;
-/// keep the function total.)
+/// Resize `sq`'s **user-selected** size in place, anchored at `anchor`
+/// (SVG units), so the grabbed outline passes through `grab`: on each
+/// active axis (a left/right edge grab → width, a top/bottom edge grab
+/// → height, a corner grab → both) the extent from the anchor toward
+/// the grab side becomes `|grab − anchor|`, **quantized to a multiple
+/// of [`GRID_STEP`]** (sizes are always grid multiples) and clamped to
+/// `[MIN_SIDE, limit]` — `limit` being how far the anchor reaches
+/// toward the grab side within the current view (its `min` corner to
+/// its `max` corner), quantized down to a grid multiple and floored at
+/// `MIN_SIDE` (a side never ends up below the minimum, even when the
+/// anchor sits closer to the view edge than `MIN_SIDE`). Inactive axes
+/// are untouched, so a square can be stretched into a rectangle (and
+/// back). (`Edges::NONE` never resizes; keep the function total.)
 pub(crate) fn resize_square(
     sq: &mut Rectangle,
     anchor: egui::Pos2,
@@ -798,17 +576,18 @@ pub(crate) fn resize_square(
     view: egui::Rect,
 ) {
     if edges.resizes_width() {
-        // The limit is floored at MIN_SIDE: after a pan/zoom the view
-        // edge can sit closer to the anchor than MIN_SIDE (e.g. past a
-        // MIN_SIDE-wide square), and a plain clamp-to-limit would shrink
-        // the side below the minimum — the floor keeps it at MIN_SIDE.
+        // The limit is quantized down to the grid and floored at
+        // MIN_SIDE: after a pan/zoom the view edge can sit closer to
+        // the anchor than MIN_SIDE (e.g. past a MIN_SIDE-wide square),
+        // and a plain clamp-to-limit would shrink the side below the
+        // minimum — the floor keeps it at MIN_SIDE.
         let limit = if dir.x < 0.0_f32 {
             anchor.x - view.min.x
         } else {
             view.max.x - anchor.x
         };
-        let limit = limit.max(MIN_SIDE);
-        let w = (grab.x - anchor.x).abs().max(MIN_SIDE).min(limit);
+        let limit = quantize_down(limit).max(MIN_SIDE);
+        let w = quantize((grab.x - anchor.x).abs()).clamp(MIN_SIDE, limit);
         sq.size.x = w;
         sq.center.x = anchor.x + dir.x * w / 2.0_f32;
     }
@@ -818,11 +597,36 @@ pub(crate) fn resize_square(
         } else {
             view.max.y - anchor.y
         };
-        let limit = limit.max(MIN_SIDE);
-        let h = (grab.y - anchor.y).abs().max(MIN_SIDE).min(limit);
+        let limit = quantize_down(limit).max(MIN_SIDE);
+        let h = quantize((grab.y - anchor.y).abs()).clamp(MIN_SIDE, limit);
         sq.size.y = h;
         sq.center.y = anchor.y + dir.y * h / 2.0_f32;
     }
+}
+
+/// Round `v` to the nearest multiple of [`GRID_STEP`] (halves away from
+/// zero): the quantization every rectangle side goes through.
+pub(crate) fn quantize(v: f32) -> f32 {
+    (v / GRID_STEP).round() * GRID_STEP
+}
+
+/// Floor `v` to the nearest multiple of [`GRID_STEP`] at or below it —
+/// the view-edge limit of a resize, quantized so the result stays a
+/// grid multiple.
+pub(crate) fn quantize_down(v: f32) -> f32 {
+    (v / GRID_STEP).floor() * GRID_STEP
+}
+
+/// Snap a placement so the rectangle's **min corner** lands on the
+/// routing grid (nearest multiple of [`GRID_STEP`] per axis): the
+/// Add tool places its 25×25 ghost/placement on the grid, and a move
+/// re-snaps the grabbed rectangle every frame — rectangles only ever
+/// live on the grid. `size` is the rectangle's base (user-selected)
+/// size; the min corner is `center − size / 2`.
+pub(crate) fn snap_to_grid(center: egui::Pos2, size: egui::Vec2) -> egui::Pos2 {
+    let min = center - size / 2.0;
+    let snapped = egui::vec2(quantize(min.x), quantize(min.y));
+    egui::pos2(snapped.x + size.x / 2.0, snapped.y + size.y / 2.0)
 }
 
 // `pub(crate)` so the other modules' tests (e.g. `svg`) can reuse

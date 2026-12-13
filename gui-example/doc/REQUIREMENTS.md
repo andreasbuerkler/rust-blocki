@@ -58,7 +58,15 @@ works, the geometry, the mechanisms, and the test list) are in
 - **Add:** cursor-centered placement + ghost preview; the new square
   gets the **Color** tool's selected color (one of the 9
   `COLOR_CHOICES`; the default selection is Platinum,
-  `DEFAULT_COLOR`).
+  `DEFAULT_COLOR`). Rectangles are placed **only on the 5-unit
+  routing grid** (the min corner snaps), always with the **fixed
+  initial size 25×25** (`INITIAL_SIDE`) — no random sizes.
+- **Rectangle sizes & grid:** every side length is a **multiple of 5**
+  (`GRID_STEP`), the minimum side is 5 (`MIN_SIDE`) — resize snaps to
+  the grid. A rectangle stores **two sizes**: the user-selected
+  (base) `size` and the router-given `route_size` (the automatic
+  extension — see **Line** below); the base size is what the metadata
+  saves and what a load restores.
 - **Select** (default): move/resize.
 - **Delete:** click removes the hinted frontmost square, or a placed
   line in empty image space. The delete target is highlighted on hover
@@ -66,26 +74,59 @@ works, the geometry, the mechanisms, and the test list) are in
   square: a rect on top of the **whole** hovered square (never its
   edge(s) — a delete acts on the square as a whole), expanded 5 px, with
   5-px rounded corners; on a line: a stroke hugging the line's shape (its
-  segments, straight or bent 90°), 5 px past its endpoints) — screen
+  routed segments), 5 px past its endpoints) — screen
   aids, never saved.
-- **Line:** two clicks → line between the two rectangles, each end
-  meeting its rectangle at 90° (the `from` rectangle keeps the edge facing
-  the `to` rectangle along the dominant center axis — a tie goes to x; the
-  `to` rectangle gets the edge facing the `from` rectangle along the other
-  axis — except for a nearly-aligned pair, where both ends keep the
-  facing edges; a lone line on an edge lands in the edge's midpoint); the
-  line is rendered axis-aligned (horizontal/vertical only) — straight
-  when the midpoints already share a row or column, otherwise exactly
-  one 90° bend (the segment at the `from` endpoint runs along the
-  dominant axis), or two 90° bends for a nearly-aligned pair (the
-  corners on the midpoint between the facing edges); when several lines
-  share one rectangle's edge they are spaced
-  evenly along it — `edge length / (n + 1)` apart, ordered by their
-  other endpoint's position along the edge — the new line gets the
-  **Color** tool's selected color (the preview shows it); cancel by re-click or empty space; add-only — removing
-  a line is the Delete tool's job; deleting a rectangle removes its
-  lines; several lines between the same pair are allowed (each gets its
-  own slot on the shared edges).
+- **Line:** two clicks → a line between the two rectangles, **routed
+  on the 5-unit routing grid** (`router` module) under these hard
+  rules:
+  - a line is connected between the two **facing edges** of its two
+    rectangles: every endpoint keeps the edge its rectangle faces
+    along the dominant axis of the center-to-center direction (a tie
+    goes to x);
+  - lines follow the grid and **never cross or overlap another
+    line** — two lines must not touch the same grid crossing — and
+    **never overlap a rectangle, keeping 5 units of distance** from
+    it (`CLEARANCE`; the only exemption is the connection stub);
+  - **as few bends as possible** (an A\* search over the grid,
+    least-bend cost with a shortest-path tie-break, deterministic);
+  - the line's **bends sit on its corridor line**, and the lines
+    between the same rectangle pair **keep the same distance apart
+    along their whole paths**: the distance between two lines is the
+    connection spacing everywhere — between their stubs *and* between
+    their bend legs. The corridor lines form a stack at the connection
+    spacing, **centered in the gap between the facing edges** (a lone
+    line: the gap's snapped middle); which line takes which line of
+    the stack is chosen so that every line lands on its corridor line
+    (the first line's leg must not block another line's turn). It is a
+    strong preference, not an absolute: the bend count dominates, but
+    among the least-bend routes the one hugging the corridor line
+    wins — a route only bends off it when that line is blocked or
+    occupied by an earlier line (then with the fewest off-line steps);
+  - a line **leaves a rectangle edge perpendicular** (the stub, one
+    grid step), and its bends sit **at least 5 units from the edge**;
+  - connection points are **equally spaced on an edge**: with several
+    lines, the spacing between the lines *and* the spacing between
+    the lines and the edge ends are all equal, and every gap a
+    multiple of the grid step (one line → the middle; several lines
+    share an edge, ordered by their other endpoint's position along
+    it);
+  - when an edge cannot provide the equal spacing (or runs out of
+    connection points), the rectangle **auto-resizes in one direction
+    only** (that axis, to the smallest multiple of `5·(n+1)` at or
+    above its length, growing right/down from the base min corner —
+    the user-selected size is kept and the extension reverts when it
+    is no longer needed);
+  - when no valid grid route exists (a blocked or occupied stub, no
+    path), the line is drawn **dashed**, connecting the two
+    rectangles in the shortest way — it does **not** need to follow
+    the grid (the Z-shape's bends sit on the corridor line, like the
+    solid route's).
+  The line gets the **Color** tool's selected color (the preview
+  shows the very route the commit will produce); cancel by re-click
+  or empty space; add-only — removing a line is the Delete tool's
+  job; deleting a rectangle removes its lines; several lines between
+  the same pair are allowed (each gets its own slot on the shared
+  edges).
 - **Color:** left click on a rectangle — or on a placed line in empty
   image space (within 3 px of the cursor of one of its segments) —
   recolors it to the selected color (chosen on the Color button's 9-swatch dropdown, one row, ordered
@@ -130,7 +171,7 @@ works, the geometry, the mechanisms, and the test list) are in
   background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
 - **Versioning:** the metadata stores the saved-file format version as
-  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.6`) — the
+  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.3.0`) — the
   constant is bumped with every change: the patch component on every
   change that does not warrant a major or minor bump (a major or minor
   bump only when warranted).

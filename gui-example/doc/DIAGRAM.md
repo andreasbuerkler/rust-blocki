@@ -44,7 +44,7 @@ classDiagram
         -doc: Document
         -render: image_view_RenderState
         -interaction: image_view_InteractionState
-        +from_seed(seed: u64) Self
+        +new() Self
         +show_svg(ui: Ui, img: Rect, tool_frame: image_view_ToolFrame~'_~) void
         +fit_view(img: Rect) f32
         +reraster_if_needed(ui: Ui, raster: Vec2) void
@@ -82,26 +82,47 @@ classDiagram
         +failure(time: f64, detail: impl Into~String~) Self
         +label(feedback: &Option~Feedback~, now: f64, success_label: &str, default_hover: &str) (Option~String~
     }
+    class RoutingGrid {
+        -lines: Vec~u8~
+        -crossings: Vec~u8~
+        -blocked: Vec~u8~
+        +new(rects: Rect]) Self
+        +is_free(node: usize) bool
+        +node_pos(node: usize) Pos2
+        +mark(path: &[usize]) void
+        +segment_free(from: usize, dir: usize) Option~usize~
+        +neighbor(from: usize, dir: usize) Option~usize~
+        +find_path(start: usize, goal: usize, start_dir: usize, goal_dir: usize, corridor: Option~(bool, f32)~) Option~Vec<usize>~
+    }
+    class Item {
+        -rev_f: Reverse~i64~
+        -node: u32
+        -dir: u8
+    }
+    class Assign {
+        -from_edge: usize
+        -to_edge: usize
+    }
+    class RoutePlan {
+        -shapes: HashMap~u32, LineShape~
+        +shape_of(line: &Line) Option~&LineShape~
+    }
+    class Conn {
+        -pos: Pos2
+        -stub: Option~usize~
+    }
     class Rectangle {
         -id: u32
         -center: Pos2
         -size: Vec2
+        -route_size: Vec2
         -color: Color32
+        +base_rect() Rect
         +rect() Rect
     }
-    class LineEndpointLayout~'a~ {
-        -by_id: Vec~&'a Rectangle~
-        -edges: Vec~[Vec<(f32, u32)>; 4]~
-        +new(squares: &'a [Rectangle], lines: &'a [Line]) Self
-        +endpoints_of(line: &Line) Option~(egui::Pos2, egui::Pos2)~
-        +shape_of(line: &Line) Option~LineShape~
-        +endpoint_on(a_idx: usize, b_idx: usize, is_from: bool, line: &Line) Pos2
-        +index_of(id: u32) Option~usize~
-    }
     class LineShape {
-        -from: Pos2
-        -to: Pos2
-        -bends: [Option~egui::Pos2~
+        -points: Vec~egui::Pos2~
+        -dashed: bool
     }
     class Line {
         -id: u32
@@ -239,20 +260,17 @@ classDiagram
     class AddState {
         -next_id: u32
         -next_line_id: u32
-        -next_square_side: f32
-        -rng: u64
-        +new(seed: u64) Self
-        +next_float() f32
-        +roll_square_side() f32
+        +new() Self
     }
     class Document {
         -squares: Vec~Rectangle~
         -lines: Vec~Line~
         -view: Rect
         -add: AddState
-        +new(seed: u64) Self
+        +new() Self
         +add_square_at(center: Pos2, color: Color32) void
         +add_line(from: u32, to: u32, color: Color32) bool
+        +reroute() void
         +set_square_color(id: u32, color: Color32) bool
         +set_line_color(id: u32, color: Color32) bool
         +remove_line(id: u32) bool
@@ -269,7 +287,7 @@ classDiagram
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
-    LineEndpointLayout ..> LineShape
+    RoutePlan --> LineShape
     RectangleHint --> Edges
     DragState ..> RectangleHint
     App --> Window
