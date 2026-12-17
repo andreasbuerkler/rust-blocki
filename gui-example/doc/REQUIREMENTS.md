@@ -65,7 +65,7 @@ works, the geometry, the mechanisms, and the test list) are in
   (`GRID_STEP`), the minimum side is 5 (`MIN_SIDE`) — resize snaps to
   the grid. A rectangle stores **two sizes**: the user-selected
   (base) `size` and the router-given `route_size` (the automatic
-  extension — see **Line** below); the base size is what the metadata
+  extension — see [Routing](#routing) below); the base size is what the metadata
   saves and what a load restores.
 - **Select** (default): move/resize.
 - **Delete:** click removes the hinted frontmost square, or a placed
@@ -77,56 +77,13 @@ works, the geometry, the mechanisms, and the test list) are in
   routed segments), 5 px past its endpoints) — screen
   aids, never saved.
 - **Line:** two clicks → a line between the two rectangles, **routed
-  on the 5-unit routing grid** (`router` module) under these hard
-  rules:
-  - a line is connected between the two **facing edges** of its two
-    rectangles: every endpoint keeps the edge its rectangle faces
-    along the dominant axis of the center-to-center direction (a tie
-    goes to x);
-  - lines follow the grid and **never cross or overlap another
-    line** — two lines must not touch the same grid crossing — and
-    **never overlap a rectangle, keeping 5 units of distance** from
-    it (`CLEARANCE`; the only exemption is the connection stub);
-  - **as few bends as possible** (an A\* search over the grid,
-    least-bend cost with a shortest-path tie-break, deterministic);
-  - the line's **bends sit on its corridor line**, and the lines
-    between the same rectangle pair **keep the same distance apart
-    along their whole paths**: the distance between two lines is the
-    connection spacing everywhere — between their stubs *and* between
-    their bend legs. The corridor lines form a stack at the connection
-    spacing, **centered in the gap between the facing edges** (a lone
-    line: the gap's snapped middle); which line takes which line of
-    the stack is chosen so that every line lands on its corridor line
-    (the first line's leg must not block another line's turn). It is a
-    strong preference, not an absolute: the bend count dominates, but
-    among the least-bend routes the one hugging the corridor line
-    wins — a route only bends off it when that line is blocked or
-    occupied by an earlier line (then with the fewest off-line steps);
-  - a line **leaves a rectangle edge perpendicular** (the stub, one
-    grid step), and its bends sit **at least 5 units from the edge**;
-  - connection points are **equally spaced on an edge**: with several
-    lines, the spacing between the lines *and* the spacing between
-    the lines and the edge ends are all equal, and every gap a
-    multiple of the grid step (one line → the middle; several lines
-    share an edge, ordered by their other endpoint's position along
-    it);
-  - when an edge cannot provide the equal spacing (or runs out of
-    connection points), the rectangle **auto-resizes in one direction
-    only** (that axis, to the smallest multiple of `5·(n+1)` at or
-    above its length, growing right/down from the base min corner —
-    the user-selected size is kept and the extension reverts when it
-    is no longer needed);
-  - when no valid grid route exists (a blocked or occupied stub, no
-    path), the line is drawn **dashed**, connecting the two
-    rectangles in the shortest way — it does **not** need to follow
-    the grid (the Z-shape's bends sit on the corridor line, like the
-    solid route's).
-  The line gets the **Color** tool's selected color (the preview
-  shows the very route the commit will produce); cancel by re-click
-  or empty space; add-only — removing a line is the Delete tool's
-  job; deleting a rectangle removes its lines; several lines between
-  the same pair are allowed (each gets its own slot on the shared
-  edges).
+  on the 5-unit routing grid** (`router` module) under the hard rules
+  in [Routing](#routing). The line gets the **Color** tool's selected
+  color (the preview shows the very route the commit will produce);
+  cancel by re-click or empty space; add-only — removing a line is
+  the Delete tool's job; deleting a rectangle removes its lines;
+  several lines between the same pair are allowed (each gets its own
+  slot on the shared edges).
 - **Color:** left click on a rectangle — or on a placed line in empty
   image space (within 3 px of the cursor of one of its segments) —
   recolors it to the selected color (chosen on the Color button's 9-swatch dropdown, one row, ordered
@@ -150,6 +107,71 @@ works, the geometry, the mechanisms, and the test list) are in
   the same frame), and `clear_non_select_state` must **not** clear it
   (it also runs every frame while either tool is active — the same
   per-frame double-clear bug, regression-tested).
+
+## Routing
+
+Hard rules for the lines between rectangles — every line is routed on
+the **5-unit routing grid** (the `router` module):
+
+- a line is connected between the two **facing edges** of its two
+  rectangles: every endpoint keeps the edge its rectangle faces
+  along the dominant axis of the center-to-center direction (a tie
+  goes to x) — **except when its route would be too complex** (3 or
+  more bends, or no valid grid route): an endpoint may then connect
+  to one of the two edges **perpendicular** to its facing edge,
+  when that improves the whole plan (a swap is kept only when the
+  plan score improves — it may never dash or worsen another line);
+  a line connected to a different edge **leaves the corridor
+  stack** (it cannot keep the pair's spacing along its whole path)
+  and routes with the least bends and the shortest path;
+- lines follow the grid and **never cross or overlap another
+  line** — two lines must not touch the same grid crossing — and
+  **never overlap a rectangle, keeping 5 units of distance** from
+  it (`CLEARANCE`; the only exemption is the connection stub);
+- **as few bends as possible** (an A\* search over the grid,
+  least-bend cost with a shortest-path tie-break, deterministic);
+- the line's **bends sit on its corridor line**, and the lines
+  between the same rectangle pair **keep the same distance apart
+  along their whole paths**: the distance between two lines is the
+  connection spacing everywhere — between their stubs *and* between
+  their bend legs. The corridor lines form a stack at the connection
+  spacing, **centered in the gap between the facing edges** (a lone
+  line: the gap's snapped middle); which line takes which line of
+  the stack is chosen so that every line lands on its corridor line
+  (the first line's leg must not block another line's turn). It is a
+  strong preference, not an absolute: the bend count dominates, but
+  among the least-bend routes the one hugging the corridor line
+  wins — a route only bends off it when that line is blocked or
+  occupied by an earlier line, and then **as close to it as the
+  occupancy allows**: the detour's distance from the corridor line
+  is weighed, so a forced detour never settles far from the stack
+  (e.g. hugging the far rectangle) while a column beside the stack
+  is free;
+- a line **leaves a rectangle edge perpendicular** (the stub, one
+  grid step), and its bends sit **at least 5 units from the edge**;
+- connection points are **equally spaced on an edge**: with several
+  lines, the spacing between the lines *and* the spacing between
+  the lines and the edge ends are all equal, and every gap a
+  multiple of the grid step (one line → the middle; several lines
+  share an edge — **which line takes which slot is free and may be
+  reordered** to route the lines with the shortest paths: the order
+  minimizes dashed lines first, then the total bends, then the total
+  length; the search attacks every badly-routed line (move it to
+  another slot, move it on both of its edges at once, reorder the lines
+  around it when no move helps, and — while it still routes badly —
+  reconnect an endpoint to a perpendicular edge), so a baseline order by
+  the other endpoint's position is only the starting point);
+- when an edge cannot provide the equal spacing (or runs out of
+  connection points), the rectangle **auto-resizes in one direction
+  only** (that axis, to the smallest multiple of `5·(n+1)` at or
+  above its length, growing right/down from the base min corner —
+  the user-selected size is kept and the extension reverts when it
+  is no longer needed);
+- when no valid grid route exists (a blocked or occupied stub, no
+  path), the line is drawn **dashed**, connecting the two
+  rectangles in the shortest way — it does **not** need to follow
+  the grid (the Z-shape's bends sit on the corridor line, like the
+  solid route's).
 
 ## View limits
 

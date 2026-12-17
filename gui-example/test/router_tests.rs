@@ -13,7 +13,10 @@
 //! spaced connection points (with the extension that makes the equal
 //! spacing land on the grid), the automatic rectangle extension
 //! ([`effective_sizes`]), the crossing/overlap exclusion between two
-//! routed lines, and the dashed fallback for the unroutable cases.
+//! routed lines, the edge-alternative search (a badly-routed line may
+//! reconnect to perpendicular edges — and the plan carries the sizes
+//! of its final assignment), and the dashed fallback for the
+//! unroutable cases.
 
 use super::*;
 use crate::model::INITIAL_SIDE;
@@ -131,10 +134,80 @@ fn the_route_keeps_the_clearance_from_a_blocking_rectangle() {
         let too_close = 45.0 < p.x && p.x < 80.0 && -5.0 < p.y && p.y < 30.0;
         assert!(!too_close, "point {p:?} violates the clearance of c");
     }
-    // a detour around the blocker costs the U-shape's bends (up,
-    // over, down — 4 direction changes for the perpendicular stubs):
-    assert_eq!(bends(&shape), 4);
+    // The U-shape around c used to cost 4 bends — the edge-alternative
+    // search now reconnects both endpoints to their rectangle's
+    // **top** edge (perpendicular to the facing right/left edges): the
+    // route runs along the row y = -5 — exactly CLEARANCE above c —
+    // with 2 bends:
+    assert_eq!(bends(&shape), 2);
     assert!(all_on_grid(&shape));
+}
+
+#[test]
+fn an_edge_swap_leaves_the_corridor_stack_and_reverts_the_extension() {
+    // Two lines between the same facing pair (a's right, b's left),
+    // with the blocker c (50..75 × 0..25) in the gap: both lines
+    // detour around c with 4 bends each, and both rectangles extend
+    // to height 30 (two lines on the facing edges — the equal-spacing
+    // extension). The edge-alternative search reconnects line 1 to
+    // a's and b's **top** edges — 2 bends along the row y = -5 (the
+    // vertical stubs make the detour cheap); line 1 **leaves the
+    // corridor stack** (a swapped line cannot ride the facing gap's
+    // stack), so line 2 re-stacks **alone** on the facing edges
+    // (connection points at the middle, y = 15) and still detours
+    // below c with its 4 bends (the horizontal stubs force the extra
+    // direction changes) — and with one line gone from each facing
+    // edge, the extension **reverts** to the base sizes: the plan
+    // carries the sizes of its *final* assignment (not the baseline
+    // count):
+    let a = sq(1, 0.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
+    let b = sq(2, 100.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
+    let c = sq(3, 50.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
+    let squares = [a, b, c];
+    let l1 = line(1, 1, 2);
+    let l2 = line(2, 2, 1);
+    // the baseline (facing edges, two lines each) extends both
+    // rectangles to height 30:
+    let base_sizes = effective_sizes(&squares, &[l1, l2]);
+    assert_eq!(
+        base_sizes,
+        vec![egui::vec2(25.0, 30.0), egui::vec2(25.0, 30.0), egui::vec2(25.0, 25.0)]
+    );
+    let plan = route_all(&squares, &[l1, l2]);
+    // the plan carries the sizes of the **final** assignment: line 1
+    // swapped off the facing edges (top only, one line — no extension
+    // needed), line 2 alone on each facing edge (no extension):
+    assert_eq!(
+        plan.sizes(),
+        &[
+            egui::vec2(25.0, 25.0),
+            egui::vec2(25.0, 25.0),
+            egui::vec2(25.0, 25.0)
+        ]
+    );
+    let s1 = plan.shape_of(&l1).expect("line 1 routes");
+    let s2 = plan.shape_of(&l2).expect("line 2 routes");
+    assert!(!s1.dashed && !s2.dashed);
+    // line 1 rides the top edges (perpendicular to the facing
+    // right/left edges — never the opposite ones):
+    assert_eq!(s1.points[0].y, 0.0);
+    assert_eq!(*s1.points.last().unwrap(), egui::pos2(115.0, 0.0));
+    assert_eq!(bends(&s1), 2);
+    // line 2 keeps the facing edges (alone now — the middle
+    // connection points; it runs b → a, so it starts on b's left
+    // edge) and detours below c:
+    assert_eq!(s2.points[0], egui::pos2(100.0, 15.0));
+    assert_eq!(*s2.points.last().unwrap(), egui::pos2(25.0, 15.0));
+    assert_eq!(bends(&s2), 4);
+    assert!(all_on_grid(&s1) && all_on_grid(&s2));
+    for p1 in &s1.points {
+        for p2 in &s2.points {
+            assert!(
+                (p1.x - p2.x).abs() > 1e-3 || (p1.y - p2.y).abs() > 1e-3,
+                "the two lines share the point {p1:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -274,15 +347,21 @@ fn a_blocked_stub_falls_back_to_the_dashed_direct_connection() {
     // grid step out of each connection point, y = 15) would both land
     // on the **same** grid crossing (30, 15). Rectangle c (25..35 ×
     // 15..25) — fitted exactly into the gap, touching both facing
-    // edges — marks that crossing unroutable with its keep-out, so the
-    // line has no valid start: it falls back to the dashed direct
-    // connection between its two connection points (the straight
-    // segment here — they share a row), not following the grid.
+    // edges — marks that crossing unroutable with its keep-out. The
+    // edge-alternative search would rescue the line through a
+    // perpendicular edge — d (45..55 × −10..0) and e (45..55 × 25..35)
+    // seal b's top and bottom stubs ((50, −5) and (50, 30)) — so
+    // **every** usable edge of b is blocked and no alternative exists:
+    // the line falls back to the dashed direct connection between its
+    // two connection points (the straight segment here — they share a
+    // row), not following the grid.
     let a = sq(1, 0.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
     let b = sq(2, 35.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
     let c = sq(3, 25.0, 15.0, 10.0, 10.0);
+    let d = sq(4, 45.0, -10.0, 10.0, 10.0);
+    let e = sq(5, 45.0, 25.0, 10.0, 10.0);
     let l = line(1, 1, 2);
-    let plan = route_all(&[a, b, c], &[l]);
+    let plan = route_all(&[a, b, c, d, e], &[l]);
     let shape = plan.shape_of(&l).expect("a and b exist");
     assert!(shape.dashed);
     assert_eq!(shape.points, vec![egui::pos2(25.0, 15.0), egui::pos2(35.0, 15.0)]);
@@ -292,14 +371,21 @@ fn a_blocked_stub_falls_back_to_the_dashed_direct_connection() {
 fn a_blocked_stub_falls_back_with_the_corridor_line_z_shape() {
     // The diagonal pair of `the_route_uses_the_least_bends_possible_and_sits_on_the_corridor_line`,
     // with a rectangle c (90..100 × 110..120) touching b's left edge
-    // and covering b's stub crossing (95, 115) plus its keep-out: the
-    // route cannot start, so the line falls back — dashed, with both
-    // bends on the corridor line (the Z through the column x = 90, the
-    // same corridor the solid route's bends sit on):
+    // and covering b's stub crossing (95, 115) plus its keep-out. The
+    // edge-alternative search would rescue the line through a
+    // perpendicular edge — d (110..120 × 90..100) and e (110..120 ×
+    // 125..135) seal b's top and bottom stubs ((115, 95) and
+    // (115, 130)) — so every usable edge of b is blocked and no
+    // alternative exists: the route cannot start, and the line falls
+    // back — dashed, with both bends on the corridor line (the Z
+    // through the column x = 90, the same corridor the solid route's
+    // bends sit on):
     let a = sq(1, 50.0, 50.0, INITIAL_SIDE, INITIAL_SIDE);
     let b = sq(2, 100.0, 100.0, INITIAL_SIDE, INITIAL_SIDE);
     let c = sq(3, 90.0, 110.0, 10.0, 10.0);
-    let squares = [a, b, c];
+    let d = sq(4, 110.0, 90.0, 10.0, 10.0);
+    let e = sq(5, 110.0, 125.0, 10.0, 10.0);
+    let squares = [a, b, c, d, e];
     let l = line(1, 1, 2);
     let plan = route_all(&squares, &[l]);
     let shape = plan.shape_of(&l).expect("a and b exist");
@@ -617,4 +703,166 @@ fn the_lines_keep_their_spacing_over_a_long_corridor() {
     // the legs are exactly one connection spacing apart:
     assert_eq!((s1.points[1].y - s2.points[1].y).abs(), 10.0);
     assert!(all_on_grid(&s1) && all_on_grid(&s2));
+}
+
+#[test]
+fn the_worst_line_is_moved_to_a_slot_that_routes_it_with_fewer_bends() {
+    // The document of the reported squares.svg: rect 1 (15..40 ×
+    // 100..125), rect 2 (105..125 × 35..60), the orange rect 3
+    // (15..45 × -5..20) and rect 4 (180..205 × 40..65). Rect 3's
+    // right edge carries three lines (3→2, 2→3, 3→4); in the baseline
+    // order (by the other endpoint's position) the 3→4 line lands on
+    // the *bottom* slot, behind the legs of the two lines above it —
+    // walled in, it detours around the whole orange rectangle with 6
+    // bends. The connection-point order search moves it to the top
+    // slot, where it routes straight over the top with 2 bends:
+    let squares = [
+        sq(1, 15.0, 100.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(2, 105.0, 35.0, 20.0, INITIAL_SIDE),
+        sq(3, 15.0, -5.0, 30.0, INITIAL_SIDE),
+        sq(4, 180.0, 40.0, INITIAL_SIDE, INITIAL_SIDE),
+    ];
+    let lines = [
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 3, 2),
+        line(4, 2, 3),
+        line(5, 1, 2),
+        line(6, 1, 2),
+        line(7, 3, 4),
+    ];
+    let plan = route_all(&squares, &lines);
+    let blue = plan.shape_of(&lines[6]).expect("the 3→4 line routes");
+    assert!(!blue.dashed);
+    // 2 bends — straight over the top, down, into rect 4 (not the
+    // 6-bend detour around the orange rectangle). The bends sit at
+    // x = 130 — the closest feasible column to the line's corridor
+    // (the lone line's centered column x = 115): rect 2's keep-out
+    // blocks the columns 105–125 across the riser's span and column
+    // 100 is occupied by the (1,2) group's legs, so 130 is the
+    // nearest free column on either side:
+    assert_eq!(bends(blue), 2);
+    assert_eq!(
+        blue.points,
+        vec![
+            egui::pos2(45.0, 5.0),
+            egui::pos2(130.0, 5.0),
+            egui::pos2(130.0, 55.0),
+            egui::pos2(180.0, 55.0),
+        ]
+    );
+    // every line routes with its least bends (2), all on the grid, all
+    // solid:
+    for l in &lines {
+        let s = plan.shape_of(l).expect("every line routes");
+        assert!(!s.dashed, "line {} stays solid", l.id);
+        assert_eq!(bends(s), 2, "line {} keeps its least bends", l.id);
+        assert!(all_on_grid(s));
+    }
+    // no two lines share a crossing:
+    let shapes: Vec<&LineShape> = lines.iter().filter_map(|l| plan.shape_of(l)).collect();
+    for a in 0..shapes.len() {
+        for b in (a + 1)..shapes.len() {
+            for p1 in &shapes[a].points {
+                for p2 in &shapes[b].points {
+                    assert!(
+                        (p1.x - p2.x).abs() > 1e-3 || (p1.y - p2.y).abs() > 1e-3,
+                        "lines {} and {} share the point {p1:?}",
+                        lines[a].id,
+                        lines[b].id
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_reported_squares_svg_layout_routes_every_line_with_its_least_bends() {
+    // The layout of the squares.svg the user reported: rect 2 moved
+    // further right and rect 4 next to rect 3. A full joint brute
+    // force over all 24×720×6 slot orderings proves the least-bend
+    // plan is **14** — every line at its minimal 2 bends — at the
+    // total length 1040, and the router reaches exactly that plan:
+    // the corridor simulation picks the stack direction where every
+    // (1,2) line lands on its corridor line, and the distance-
+    // weighted corridor preference packs the risers around the stack
+    // at the uniform connection spacing (the stack direction that
+    // keeps the whole bundle tight — no riser hugging the far
+    // rectangle). The baseline slot order already routes it, so the
+    // slot-order search has nothing to do here.
+    let squares = [
+        sq(1, 15.0, 100.0, 25.0, 25.0),
+        sq(2, 160.0, 35.0, 20.0, 25.0),
+        sq(3, 15.0, -5.0, 30.0, 25.0),
+        sq(4, 70.0, 30.0, 25.0, 25.0),
+    ];
+    let lines = [
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 3, 2),
+        line(4, 2, 3),
+        line(5, 1, 2),
+        line(6, 1, 2),
+        line(7, 3, 4),
+    ];
+    let plan = route_all(&squares, &lines);
+    // Every line routes solid with its least bends (2) — total 14 at
+    // the total length 1040, the brute-force optimum (no line dashed,
+    // none detouring):
+    let mut total = 0;
+    let mut length = 0.0;
+    for l in &lines {
+        let s = plan.shape_of(l).expect("every line routes");
+        assert!(!s.dashed, "line {} stays solid", l.id);
+        assert_eq!(bends(s), 2, "line {} keeps its least bends", l.id);
+        assert!(all_on_grid(s), "line {} stays on the grid", l.id);
+        total += bends(s);
+        for w in s.points.windows(2) {
+            length += (w[1].x - w[0].x).abs() + (w[1].y - w[0].y).abs();
+        }
+    }
+    assert_eq!(total, 14, "the plan is the brute-force optimum");
+    assert!((length - 1040.0).abs() < 1e-3, "the plan is the optimum's length");
+    // The line the report singled out for the tight bundle: line 6
+    // keeps its baseline slot and routes straight through, its riser
+    // one connection spacing (5) beside line 5's:
+    let l6 = plan.shape_of(&lines[5]).expect("line 6 routes");
+    assert_eq!(
+        l6.points,
+        vec![
+            egui::pos2(40.0, 120.0),
+            egui::pos2(115.0, 120.0),
+            egui::pos2(115.0, 65.0),
+            egui::pos2(160.0, 65.0),
+        ],
+        "line 6 routes straight through, riser hugging the stack"
+    );
+    let l7 = plan.shape_of(&lines[6]).expect("line 7 routes");
+    assert_eq!(
+        l7.points,
+        vec![
+            egui::pos2(45.0, 25.0),
+            egui::pos2(60.0, 25.0),
+            egui::pos2(60.0, 45.0),
+            egui::pos2(70.0, 45.0),
+        ],
+        "line 7 no longer detours around rect 3"
+    );
+    // no two lines share a point (the router's no-touch invariant):
+    let shapes: Vec<&LineShape> = lines.iter().filter_map(|l| plan.shape_of(l)).collect();
+    for a in 0..shapes.len() {
+        for b in (a + 1)..shapes.len() {
+            for p1 in &shapes[a].points {
+                for p2 in &shapes[b].points {
+                    assert!(
+                        (p1.x - p2.x).abs() > 1e-3 || (p1.y - p2.y).abs() > 1e-3,
+                        "lines {} and {} share the point {p1:?}",
+                        lines[a].id,
+                        lines[b].id
+                    );
+                }
+            }
+        }
+    }
 }

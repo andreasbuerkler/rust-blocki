@@ -86,7 +86,13 @@ classDiagram
         -lines: Vec~u8~
         -crossings: Vec~u8~
         -blocked: Vec~u8~
+        -g: Vec~i64~
+        -parent: Vec~u32~
+        -stamp: Vec~u32~
+        -stamp_gen: u32
         +new(rects: Rect]) Self
+        +fresh() Self
+        +reset(rects: Rect]) void
         +is_free(node: usize) bool
         +node_pos(node: usize) Pos2
         +mark(path: &[usize]) void
@@ -99,17 +105,27 @@ classDiagram
         -node: u32
         -dir: u8
     }
+    class Drop {
+        +drop() void
+    }
     class Assign {
         -from_edge: usize
         -to_edge: usize
     }
     class RoutePlan {
         -shapes: HashMap~u32, LineShape~
+        -sizes: Vec~egui::Vec2~
         +shape_of(line: &Line) Option~&LineShape~
+        +sizes() Vec2]
     }
     class Conn {
         -pos: Pos2
         -stub: Option~usize~
+    }
+    class RouteMemo {
+        -squares: Vec~Rectangle~
+        -lines: Vec~Line~
+        -plan: RoutePlan
     }
     class Rectangle {
         -id: u32
@@ -288,6 +304,9 @@ classDiagram
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
     RoutePlan --> LineShape
+    RouteMemo --> Rectangle
+    RouteMemo --> Line
+    RouteMemo --> RoutePlan
     RectangleHint --> Edges
     DragState ..> RectangleHint
     App --> Window

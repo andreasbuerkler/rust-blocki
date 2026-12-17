@@ -699,8 +699,12 @@ fn a_fallback_line_renders_dashed() {
     // The unroutable pair of the router's blocked-stub scenario: a
     // (0..25 × 0..25) and b (35..60 × 0..25) exactly 10 apart, with
     // c (25..35 × 15..25) — fitted into the gap — marking the stubs'
-    // shared crossing (30, 15) unroutable. The placed line falls back
-    // to the dashed direct connection between its two connection
+    // shared crossing (30, 15) unroutable. The edge-alternative search
+    // would rescue the line through a perpendicular edge — d
+    // (45..55 × −10..0) and e (45..55 × 25..35) seal b's top and
+    // bottom stubs ((50, −5) and (50, 30)) — so **every** usable edge
+    // of b is blocked and no alternative exists. The placed line falls
+    // back to the dashed direct connection between its two connection
     // points: dashed, in its own color at the default width, not
     // following the grid:
     let squares = [
@@ -721,6 +725,20 @@ fn a_fallback_line_renders_dashed() {
         Rectangle {
             id: 3,
             center: egui::pos2(30.0, 20.0),
+            size: egui::vec2(10.0, 10.0),
+            route_size: egui::vec2(10.0, 10.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+        Rectangle {
+            id: 4,
+            center: egui::pos2(50.0, -5.0),
+            size: egui::vec2(10.0, 10.0),
+            route_size: egui::vec2(10.0, 10.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+        Rectangle {
+            id: 5,
+            center: egui::pos2(50.0, 30.0),
             size: egui::vec2(10.0, 10.0),
             route_size: egui::vec2(10.0, 10.0),
             color: egui::Color32::from_rgb(94, 225, 145),

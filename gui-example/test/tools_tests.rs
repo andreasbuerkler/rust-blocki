@@ -98,11 +98,14 @@ fn the_line_hit_test_follows_the_corridor_line_bends() {
 
 /// The hit test follows the **dashed fallback** shape too — the
 /// (80, 80) → (120, 90) nearly-aligned pair, with a rectangle c
-/// (95..110 × 85..100) covering the `to` connection's stub crossing:
-/// no grid route starts, so the line connects its two connection
-/// points (90, 80) and (110, 90) with the single-bend mode's corner
-/// (110, 80) — both segments are hit-testable while a point off the
-/// polyline misses:
+/// (95..110 × 85..100) covering the `to` connection's stub crossing
+/// (105, 90). The edge-alternative search would rescue the line through
+/// a perpendicular edge — d (115..125 × 70..80) and e (115..125 ×
+/// 100..110) seal b's top and bottom stubs ((120, 75) and (120, 105))
+/// — so every usable edge of b is blocked and no alternative exists:
+/// the line falls back to the corridor-line Z through the gap's center
+/// column x = 100 — both segments are hit-testable while a point off
+/// the polyline misses:
 #[test]
 fn the_line_hit_test_follows_the_dashed_fallback_shape() {
     let mut image = image();
@@ -126,6 +129,22 @@ fn the_line_hit_test_follows_the_dashed_fallback_shape() {
         center: egui::pos2(102.5, 92.5),
         size: egui::vec2(15.0, 15.0),
         route_size: egui::vec2(15.0, 15.0),
+        color: egui::Color32::from_rgb(94, 225, 145),
+    });
+    // d and e seal b's perpendicular-edge stubs — the edge-alternative
+    // search has no usable edge left, so the fallback stays:
+    image.doc.squares.push(Rectangle {
+        id: 4,
+        center: egui::pos2(120.0, 75.0),
+        size: egui::vec2(10.0, 10.0),
+        route_size: egui::vec2(10.0, 10.0),
+        color: egui::Color32::from_rgb(94, 225, 145),
+    });
+    image.doc.squares.push(Rectangle {
+        id: 5,
+        center: egui::pos2(120.0, 105.0),
+        size: egui::vec2(10.0, 10.0),
+        route_size: egui::vec2(10.0, 10.0),
         color: egui::Color32::from_rgb(94, 225, 145),
     });
     image

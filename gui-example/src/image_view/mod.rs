@@ -326,12 +326,12 @@ impl ImageView {
         // source of truth.
         let aspect = self.fit_view(img);
 
-        // The router's automatic rectangle extension (`route_size`) is
-        // recomputed from the line counts every frame — it appears when
-        // an edge runs out of connection points and reverts when it does
-        // not need them anymore (see `Document::reroute`). Runs before
-        // the raster so the build and the hit tests below see fresh
-        // sizes.
+        // The router's automatic rectangle extension (`route_size`)
+        // takes the sizes the routing plan was routed with every frame —
+        // it appears when an edge runs out of connection points (or an
+        // edge swap needs it) and reverts when it does not need them
+        // anymore (see `Document::reroute`). Runs before the raster so
+        // the build and the hit tests below see fresh sizes.
         self.doc.reroute();
 
         // Skip the button rows' space: the image starts `IMAGE_TOP` (y 86)

@@ -33,9 +33,10 @@
 //!   touch its rectangle, and the first bend then sits exactly
 //!   `CLEARANCE` from the edge, never closer.
 //! - Lines are routed with the **least bends possible** (the A* cost is
-//!   `bends × BEND_PENALTY + off-line steps × OFF_STEP_PENALTY +
-//!   steps`, so the bend count dominates and the path length breaks
-//!   ties), **perpendicular** from the rectangle edge (the stub leaves
+//!   `bends × BEND_PENALTY + off-corridor distance × OFF_STEP_PENALTY +
+//!   steps`, so the bend count dominates, the corridor-hugging distance
+//!   comes next and the path length breaks the remaining ties),
+//!   **perpendicular** from the rectangle edge (the stub leaves
 //!   the edge at 90°), and the connection points are **equally spaced**
 //!   along each edge: with several lines the gaps between the lines
 //!   *and* between the lines and the edge ends are all equal grid
@@ -54,10 +55,17 @@
 //!   the bend count still dominates, but among the least-bend routes
 //!   the one hugging the corridor line wins, so a route only bends off
 //!   it when that line is blocked or occupied by an earlier line (then
-//!   with the fewest off-line steps).
+//!   hugging the corridor line as closely as the occupancy allows).
 //! - **Two lines never touch the same grid crossing** (the occupancy
 //!   above), and lines never touch a rectangle's corner (a corner
 //!   crossing is inside its own keep-out area).
+//! - **Which line takes which (equally spaced) slot on a shared edge
+//!   is free and may be reordered** to route the lines better
+//!   ([`optimize_slot_orders`]): a line whose slot sits behind the
+//!   legs of the lines above it can be walled in and forced into a
+//!   long detour — the order is searched to minimize the total bends
+//!   first, then the total length (the worst-routed line moves to
+//!   each other slot, every move scored by a full re-routing over it).
 //! - When no valid route exists (another rectangle or an already-routed
 //!   line blocks the stub or every path), the line falls back to the
 //!   **shortest direct connection** between its two connection points —
@@ -92,18 +100,46 @@
 //!    equal-spacing extension above), so every gap, line-to-line and
 //!    line-to-edge, is an equal grid multiple; a lone line lands in
 //!    the middle (`L/2`, quantized to the grid).
-//! 4. **Routing** — the lines are routed in id order with A* over the
+//! 4. **Slot-order search** — when the baseline routing leaves lines
+//!    with visibly bad routes (3+ bends, or dashed), every bad line is
+//!    attacked (worst first) in three phases: it moves to each other
+//!    slot on each of its edges (the other entries shift along); then
+//!    — since a route threads the slots of *both* of a line's edges —
+//!    it moves to a target slot on one edge *and* a target slot on the
+//!    other at once; and if no move helps, the *other* lines around the
+//!    bad lines are reordered. Every candidate is scored by a full
+//!    re-routing ([`evaluate_slots`], over the baseline corridor lines —
+//!    their geometry is slot-order-independent) and kept when it
+//!    improves the overall score ([`plan_score`]: routable first, then
+//!    total bends, then total length); the best is applied and the
+//!    search repeats while *any* line still routes badly, within a
+//!    size-aware evaluation budget ([`optimize_slot_orders`]).
+//! 5. **Routing** — the lines are routed in id order with A* over the
 //!    [`RoutingGrid`], preferring the route whose bends sit on the
 //!    line's **corridor line** ([`corridor_targets`] — the centered
 //!    stack at the connection spacing inside the facing edges' gap);
 //!    each routed line marks its crossings as occupied.
+//! 6. **Edge alternatives** — a line that still routes badly after the
+//!    slot search (3+ bends, or dashed) may reconnect an endpoint to an
+//!    edge **perpendicular** to its facing edge (never the opposite —
+//!    the perpendicular ones are always closer): the whole pipeline
+//!    re-runs on the trial assignment (the extension follows the swapped
+//!    edges, the swapped line leaves the corridor stack), and the swap
+//!    is kept only when it improves the whole plan
+//!    ([`optimize_edge_alternatives`]).
 //!
 //! Cost: the grid is `129 × 129` crossings (the placeable region
 //! `[-240, 400]²` at [`GRID_STEP`]); one [`route_all`] is
-//! `O(S² + L · A*)` (S = rectangles, L = lines, A* over ≤ 66 k states).
-//! It runs on every SVG build, on every line hit test and on every
-//! Line-tool preview change — all small-document operations.
+//! `O(S² + L · A*)` (S = rectangles, L = lines, A* over ≤ 66 k states —
+//! the [ray-aware heuristic](heuristic) keeps the explored tie set
+//! well below that bound). It runs on every SVG build, on every line
+//! hit test and on every Line-tool preview change, but it is
+//! **memoized** on the exact `(squares, lines)` input (a thread-local
+//! entry for the two most recent documents): the app asks far more
+//! often than the document changes, so an unchanged document answers
+//! from the memo instead of re-routing.
 
+use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap};
 
 use eframe::egui;
@@ -120,19 +156,24 @@ use crate::model::{
 pub(crate) const CLEARANCE: f32 = GRID_STEP;
 
 /// The A* bend penalty: the cost is
-/// `bends × BEND_PENALTY + off-line steps × OFF_STEP_PENALTY +
+/// `bends × BEND_PENALTY + off-corridor distance × OFF_STEP_PENALTY +
 /// steps`, so the bend count strictly dominates (a path is never
 /// longer to save a bend — the largest possible step count, ~66 k, is
 /// far below the penalty).
+
 const BEND_PENALTY: i64 = 10_000_000_000;
 
-/// The A* off-line-step penalty (the **corridor-line preference**):
+/// The A* off-corridor penalty (the **corridor-line preference**):
 /// every step onto a crossing off the line's corridor line (see
-/// [`on_corridor_line`]) costs this much — far above any step count
-/// (≤ ~66 k) and far below one bend, so among the least-bend routes
-/// the one that hugs the corridor line wins, and a route that must
-/// detour off it (the corridor line blocked or occupied by another
-/// line) does so with the fewest off-line steps.
+/// [`corridor_off`]) costs this much **times the crossing's distance
+/// (in grid steps) from the corridor line** — far above any step
+/// count and far below one bend, so among the least-bend routes the
+/// one that hugs the corridor line wins, and a route that must detour
+/// off it (the corridor line blocked or occupied by another line)
+/// does so **as close to it as the occupancy allows** — the weight
+/// grows with the distance, so a detour far from the corridor line
+/// (a riser hugging the far rectangle instead of joining the stack
+/// of the lines it routes between) never ties with one beside it.
 const OFF_STEP_PENALTY: i64 = 100_000;
 
 /// The number of grid crossings per axis: the placeable region
@@ -176,13 +217,99 @@ pub(crate) struct RoutingGrid {
     lines: Vec<u8>,
     crossings: Vec<u8>,
     blocked: Vec<u8>,
+    /// The A\* scratch, **reused across every [`find_path`] call on
+    /// this grid** (one per line of a routing pass, one per simulated
+    /// candidate): the best cost per state, the predecessor state, and
+    /// the generation each entry was written in. A state holds the
+    /// current call's values iff its stamp equals [`stamp_gen`](Self::stamp_gen) —
+    /// so a call never allocates or zeroes the arrays, it just stamps
+    /// the states it touches.
+    g: Vec<i64>,
+    parent: Vec<u32>,
+    stamp: Vec<u32>,
+    stamp_gen: u32,
+}
+
+/// A recycled [`RoutingGrid`]'s arrays plus its stamp counter (the
+/// [`GRID_POOL`] entry — see [`RoutingGrid::new`]).
+type PooledGrid = (
+    Vec<u8>,  // lines
+    Vec<u8>,  // crossings
+    Vec<u8>,  // blocked
+    Vec<i64>, // g
+    Vec<u32>, // parent
+    Vec<u32>, // stamp
+    u32,      // stamp_gen
+);
+
+/// The most grids the pool keeps. The pipeline never holds two grids at
+/// once; the slack covers a caller that does (a pool miss just
+/// allocates — the pool never aliases).
+const GRID_POOL_MAX: usize = 2;
+
+thread_local! {
+    /// The [`RoutingGrid`] pool: a grid returns its arrays here on
+    /// drop (see its [`Drop`] impl) and [`RoutingGrid::new`] takes one
+    /// instead of allocating — the pipeline builds a grid per simulated
+    /// corridor candidate and per search evaluation, and a fresh grid
+    /// would allocate and zero ~1.3 MB of scratch each time. A grid
+    /// owns its arrays exclusively (only dropped grids are pooled), so
+    /// reuse is aliasing-free; the stamp counter travels with the
+    /// arrays and keeps growing, so a recycled stamp can never
+    /// false-match the next generation.
+    static GRID_POOL: RefCell<Vec<PooledGrid>> = const { RefCell::new(Vec::new()) };
 }
 
 impl RoutingGrid {
     /// The grid with every rectangle (and its [`CLEARANCE`] spacing)
-    /// marked unroutable, no crossings occupied yet.
+    /// marked unroutable, no crossings occupied yet — the arrays come
+    /// from the [`GRID_POOL`] when one is available, so a pipeline that
+    /// builds a grid per candidate or per evaluation reuses the scratch
+    /// instead of allocating and zeroing it every time.
     fn new(rects: &[egui::Rect]) -> Self {
-        let mut blocked = vec![0_u8; NODES * NODES];
+        let pooled = GRID_POOL
+            .try_with(|pool| pool.borrow_mut().pop())
+            .ok()
+            .flatten();
+        let mut grid = match pooled {
+            Some((lines, crossings, blocked, g, parent, stamp, stamp_gen)) => Self {
+                lines,
+                crossings,
+                blocked,
+                g,
+                parent,
+                stamp,
+                stamp_gen,
+            },
+            None => Self::fresh(),
+        };
+        grid.reset(rects);
+        grid
+    }
+
+    /// A grid on freshly allocated arrays (the pool-miss path): the
+    /// stamp counter starts at 0, so the first [`find_path`] generation
+    /// is 1 — no stale stamp can false-match it.
+    fn fresh() -> Self {
+        Self {
+            lines: vec![0_u8; 2 * SEGS],
+            crossings: vec![0_u8; NODES * NODES],
+            blocked: vec![0_u8; NODES * NODES],
+            g: vec![0_i64; NODES * NODES * 4],
+            parent: vec![0_u32; NODES * NODES * 4],
+            stamp: vec![0_u32; NODES * NODES * 4],
+            stamp_gen: 0,
+        }
+    }
+
+    /// Rebuild the grid for `rects` on its (possibly recycled) arrays:
+    /// the keep-out bytes, the derived segment bytes and the crossing
+    /// occupancy are rewritten from scratch. The A\* scratch keeps its
+    /// contents — [`stamp_gen`](Self::stamp_gen) is *not* reset, so the
+    /// recycled stamps (all ≤ the last generation the arrays saw) can
+    /// never match the next one.
+    fn reset(&mut self, rects: &[egui::Rect]) {
+        self.blocked.fill(0);
         for r in rects {
             // The crossings strictly inside `r` expanded by the
             // clearance: x in (r.min − CLEARANCE, r.max + CLEARANCE) —
@@ -194,28 +321,23 @@ impl RoutingGrid {
             let j1 = last_index_below(r.max.y + CLEARANCE).min(NODES as i64 - 1);
             for j in j0..=j1 {
                 for i in i0..=i1 {
-                    blocked[j as usize * NODES + i as usize] = 1;
+                    self.blocked[j as usize * NODES + i as usize] = 1;
                 }
             }
         }
         // The grid lines (byte array): a unit segment is unroutable
         // when either of its two crossings is.
-        let mut lines = vec![0_u8; 2 * SEGS];
         for j in 0..NODES {
             for i in 0..NODES - 1 {
-                let b = blocked[j * NODES + i] | blocked[j * NODES + i + 1];
-                lines[j * (NODES - 1) + i] = b; // horizontal (i,j)→(i+1,j)
+                let b = self.blocked[j * NODES + i] | self.blocked[j * NODES + i + 1];
+                self.lines[j * (NODES - 1) + i] = b; // horizontal (i,j)→(i+1,j)
                 if j + 1 < NODES {
-                    let b = blocked[j * NODES + i] | blocked[(j + 1) * NODES + i];
-                    lines[SEGS + j * (NODES - 1) + i] = b; // vertical (i,j)→(i,j+1)
+                    let b = self.blocked[j * NODES + i] | self.blocked[(j + 1) * NODES + i];
+                    self.lines[SEGS + j * (NODES - 1) + i] = b; // vertical (i,j)→(i,j+1)
                 }
             }
         }
-        Self {
-            lines,
-            crossings: vec![0_u8; NODES * NODES],
-            blocked,
-        }
+        self.crossings.fill(0);
     }
 
     /// `true` when the crossing `node` may start/end a route or be
@@ -287,32 +409,45 @@ struct Item {
 
 /// The A* heuristic: the Manhattan distance (in grid steps) from the
 /// crossing `node` to the goal — admissible and consistent (every step
-/// costs at least 1, bends cost more).
-fn heuristic(node: usize, goal: usize) -> i64 {
+/// costs at least 1, bends cost more). `dir` is the state's incoming
+/// direction: a route that must leave the state in another direction
+/// pays a bend, and one that stays on the goal's forward ray pays none
+/// — so the ray term `[goal not on ray(node, dir)] × BEND_PENALTY`
+/// lower-bounds the remaining bends (admissible: any completion pays
+/// it; consistent: a straight step preserves on-ray-ness, and a turning
+/// step pays the bend the term adds).
+fn heuristic(node: usize, goal: usize, dir: usize) -> i64 {
     let (ni, nj) = (node % NODES, node / NODES);
     let (gi, gj) = (goal % NODES, goal / NODES);
-    (ni.abs_diff(gi) + nj.abs_diff(gj)) as i64
+    let on_ray = match dir {
+        0 => gj == nj && gi >= ni,
+        1 => gj == nj && gi <= ni,
+        2 => gi == ni && gj >= nj,
+        _ => gi == ni && gj <= nj,
+    };
+    (ni.abs_diff(gi) + nj.abs_diff(gj)) as i64 + if on_ray { 0 } else { BEND_PENALTY }
 }
 
-/// `true` when the crossing `node` sits on the line's **corridor line**
-/// — the grid line the bends belong on (see [`RoutingGrid::find_path`]):
-/// a grid coordinate along the facing edges' run axis, equally spaced
-/// inside the facing edges' gap ([`corridor_targets`]).
-/// `vertical` selects the axis: `true` → the corridor line is the
-/// **column** x = `c` (the facing edges are left/right, the line runs
-/// along x); `false` → the corridor line is the **row** y = `c`
+/// The distance (in grid steps) from the crossing `node` to the
+/// line's **corridor line** — the grid line the bends belong on (see
+/// [`RoutingGrid::find_path`]): a grid coordinate along the facing
+/// edges' run axis, equally spaced inside the facing edges' gap
+/// ([`corridor_targets`]). `0` when the crossing sits on the corridor
+/// line. `vertical` selects the axis: `true` → the corridor line is
+/// the **column** x = `c` (the facing edges are left/right, the line
+/// runs along x); `false` → the corridor line is the **row** y = `c`
 /// (top/bottom facing edges, the line runs along y).
-fn on_corridor_line(node: usize, corridor: Option<(bool, f32)>) -> bool {
+fn corridor_off(node: usize, corridor: Option<(bool, f32)>) -> i64 {
     let Some((vertical, c)) = corridor else {
-        return true; // no corridor line (degenerate): every node is "on" it
+        return 0; // no corridor line (degenerate): every node is "on" it
     };
-    if vertical {
-        // The corridor line is the column x = c:
-        WORLD_MIN + (node % NODES) as f32 * GRID_STEP == c
+    // The corridor line's coordinate along the run axis:
+    let coord = if vertical {
+        WORLD_MIN + (node % NODES) as f32 * GRID_STEP
     } else {
-        // The corridor line is the row y = c:
-        WORLD_MIN + (node / NODES) as f32 * GRID_STEP == c
-    }
+        WORLD_MIN + (node / NODES) as f32 * GRID_STEP
+    };
+    (((coord - c) / GRID_STEP).abs().round()) as i64
 }
 
 impl RoutingGrid {
@@ -336,16 +471,20 @@ impl RoutingGrid {
     /// and arrives at the goal against the stub pays the bend penalty
     /// twice — two direction changes at two distinct crossings.
     ///
-    /// `corridor` is the line's corridor line (see [`on_corridor_line`]):
+    /// `corridor` is the line's corridor line (see [`corridor_off`]):
     /// every step onto a crossing **off** the corridor line additionally
-    /// costs [`OFF_STEP_PENALTY`] — the bend count still dominates, so
-    /// the bends sit on the corridor line inside the facing edges' gap
-    /// whenever that does not cost a bend, and a route whose corridor
-    /// line is blocked or occupied by an earlier line detours off it
-    /// with the fewest off-line steps. The first pop of a state at
-    /// the goal crossing is the optimal route (consistent heuristic).
+    /// costs [`OFF_STEP_PENALTY`] **times the crossing's distance from
+    /// it** — the bend count still dominates, so the bends sit on the
+    /// corridor line inside the facing edges' gap whenever that does
+    /// not cost a bend, and a route whose corridor line is blocked or
+    /// occupied by an earlier line detours off it **hugging it as
+    /// closely as the occupancy allows** (the distance weighting keeps
+    /// a far detour — a riser beside the far rectangle instead of
+    /// beside the stack — from tying with one next to the stack).
+    /// The first pop of a state at the goal crossing is the optimal
+    /// route (consistent heuristic).
     fn find_path(
-        &self,
+        &mut self,
         start: usize,
         goal: usize,
         start_dir: usize,
@@ -355,8 +494,16 @@ impl RoutingGrid {
         if start == goal {
             return Some(vec![start]);
         }
-        let mut g = vec![i64::MAX; NODES * NODES * 4];
-        let mut parent = vec![u32::MAX; NODES * NODES * 4];
+        // A fresh generation: the stamps mark which scratch entries
+        // hold this call's values, so the (reused) arrays are never
+        // zeroed — a state is untouched by this call while its stamp
+        // differs. `stamp_gen` wraps only after four billion calls; on the
+        // wrap the stamps reset and the counter starts over.
+        self.stamp_gen = self.stamp_gen.wrapping_add(1);
+        if self.stamp_gen == 0 {
+            self.stamp.fill(0);
+            self.stamp_gen = 1;
+        }
         let mut heap: BinaryHeap<Item> = BinaryHeap::new();
         // The first step leaves the start crossing in any direction —
         // but a direction other than the stub's would turn the line at
@@ -378,14 +525,12 @@ impl RoutingGrid {
                 // arrive against the stub's direction — that is a
                 // second, distinct bend (at the goal crossing):
                 + if next == goal && dir != goal_dir { BEND_PENALTY } else { 0 }
-                + if on_corridor_line(next, corridor) {
-                    0
-                } else {
-                    OFF_STEP_PENALTY
-                };
-            g[st] = cost;
+                + corridor_off(next, corridor) * OFF_STEP_PENALTY;
+            self.stamp[st] = self.stamp_gen;
+            self.g[st] = cost;
+            self.parent[st] = u32::MAX;
             heap.push(Item {
-                rev_f: std::cmp::Reverse(cost + heuristic(next, goal)),
+                rev_f: std::cmp::Reverse(cost + heuristic(next, goal, dir)),
                 node: next as u32,
                 dir: dir as u8,
             });
@@ -394,14 +539,14 @@ impl RoutingGrid {
             let (node, dir) = (item.node as usize, item.dir as usize);
             let st = node * 4 + dir;
             // Stale entry (the state was improved after the push)?
-            if item.rev_f.0 != g[st] + heuristic(node, goal) {
+            if item.rev_f.0 != self.g[st] + heuristic(node, goal, dir) {
                 continue;
             }
             if node == goal {
                 let mut path = vec![node];
                 let mut cur = st;
-                while parent[cur] != u32::MAX {
-                    cur = parent[cur] as usize;
+                while self.parent[cur] != u32::MAX {
+                    cur = self.parent[cur] as usize;
                     path.push(cur / 4);
                 }
                 path.push(start);
@@ -429,24 +574,32 @@ impl RoutingGrid {
                 // them undercounted the route and let a corner path
                 // beat the corridor-line Z with a phantom bend saving).
                 // A step onto a crossing off the corridor line adds the
-                // off-line penalty (the corridor-line preference).
+                // off-corridor penalty — its distance from the corridor
+                // line times [`OFF_STEP_PENALTY`] (the corridor-line
+                // preference).
                 let turn = nd != dir;
                 let arrival_bend = next == goal && nd != goal_dir;
                 let cost = 1
                     + if turn { BEND_PENALTY } else { 0 }
                     + if arrival_bend { BEND_PENALTY } else { 0 }
-                    + if on_corridor_line(next, corridor) {
-                        0
-                    } else {
-                        OFF_STEP_PENALTY
-                    };
-                let ng = g[st] + cost;
+                    + corridor_off(next, corridor) * OFF_STEP_PENALTY;
+                let ng = self.g[st] + cost;
                 let mst = next * 4 + nd;
-                if ng < g[mst] {
-                    g[mst] = ng;
-                    parent[mst] = st as u32;
+                if self.stamp[mst] != self.stamp_gen {
+                    // First touch this call — claim the state:
+                    self.stamp[mst] = self.stamp_gen;
+                    self.g[mst] = ng;
+                    self.parent[mst] = st as u32;
                     heap.push(Item {
-                        rev_f: std::cmp::Reverse(ng + heuristic(next, goal)),
+                        rev_f: std::cmp::Reverse(ng + heuristic(next, goal, nd)),
+                        node: next as u32,
+                        dir: nd as u8,
+                    });
+                } else if ng < self.g[mst] {
+                    self.g[mst] = ng;
+                    self.parent[mst] = st as u32;
+                    heap.push(Item {
+                        rev_f: std::cmp::Reverse(ng + heuristic(next, goal, nd)),
                         node: next as u32,
                         dir: nd as u8,
                     });
@@ -454,6 +607,34 @@ impl RoutingGrid {
             }
         }
         None
+    }
+}
+
+impl Drop for RoutingGrid {
+    /// Recycle the grid's arrays into the [`GRID_POOL`] (see
+    /// [`RoutingGrid::new`]) so the next grid reuses them. Moving the
+    /// vectors out leaves the grid's own ones empty — a recycled grid's
+    /// drop is a no-op (`g` is empty), so nothing is ever pooled twice.
+    /// The pool is skipped during thread teardown (`try_with`): the
+    /// arrays then die with the grid.
+    fn drop(&mut self) {
+        if self.g.is_empty() {
+            return;
+        }
+        let _ = GRID_POOL.try_with(|pool| {
+            let mut pool = pool.borrow_mut();
+            if pool.len() < GRID_POOL_MAX {
+                pool.push((
+                    std::mem::take(&mut self.lines),
+                    std::mem::take(&mut self.crossings),
+                    std::mem::take(&mut self.blocked),
+                    std::mem::take(&mut self.g),
+                    std::mem::take(&mut self.parent),
+                    std::mem::take(&mut self.stamp),
+                    self.stamp_gen,
+                ));
+            }
+        });
     }
 }
 
@@ -553,7 +734,7 @@ fn point_on_edge(start: egui::Pos2, edge: usize, offset: f32) -> egui::Pos2 {
 }
 
 /// The per-line **corridor lines**: the grid line each line's bends sit
-/// on (see [`on_corridor_line`]).
+/// on (see [`corridor_off`]).
 ///
 /// All the lines between the same rectangle pair share the gap between
 /// their facing edges (the facing edges are a function of the pair), and
@@ -570,19 +751,26 @@ fn point_on_edge(start: egui::Pos2, edge: usize, offset: f32) -> egui::Pos2 {
 /// order and reversed — are **simulated** on a scratch grid (each
 /// candidate routed in id order, like the real pass) and the one where
 /// every line actually lands on its corridor line wins: fewest failed
-/// lines, then fewest off-line steps, then shortest. The result is a
-/// strong preference in the real A*, too — the bend count still
-/// dominates, but among the least-bend routes the one hugging the
-/// corridor line wins.
+/// lines, then the least total off-corridor distance, then shortest.
+/// The result is a strong preference in the real A*, too — the bend
+/// count still dominates, but among the least-bend routes the one
+/// hugging the corridor line wins, and a forced detour hugs it as
+/// closely as the occupancy allows.
 ///
 /// Returns `(vertical, c)` per line — `None` for a line without an
-/// assignment (a missing endpoint rectangle or a self-loop):
+/// assignment (a missing endpoint rectangle or a self-loop) **and for
+/// a line the edge-alternative search moved off its facing edges**
+/// (its `assign` differs from `base_assign` — a line on a different
+/// edge cannot ride the facing gap's stack; it routes with no corridor
+/// preference, and the group simulates the stack **without** it, so the
+/// remaining lines re-stack around it):
 /// `vertical = true` → the corridor line is the **column** x = `c` (the
 /// facing edges are left/right, the line runs along x); `false` → the
 /// **row** y = `c` (top/bottom facing edges, the line runs along y).
 fn corridor_targets(
     lines: &[Line],
     assign: &[Option<Assign>],
+    base_assign: &[Option<Assign>],
     eff_by_id: &HashMap<u32, egui::Rect>,
     eff_rects: &[egui::Rect],
     conns: &[(Option<Conn>, Option<Conn>)],
@@ -590,10 +778,13 @@ fn corridor_targets(
     let mut out: Vec<Option<(bool, f32)>> = vec![None; lines.len()];
     // The lines grouped by their rectangle pair (the pair determines
     // the facing edges and the gap — both directions of a pair share
-    // the corridor):
+    // the corridor): only the lines **on their facing edges** join the
+    // stack — a line the edge-alternative search moved off them routes
+    // without a corridor (it cannot ride the facing gap's stack from a
+    // different edge):
     let mut groups: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
     for (li, line) in lines.iter().enumerate() {
-        if assign[li].is_some() {
+        if assign[li].is_some() && assign[li] == base_assign[li] {
             let key = (line.from.min(line.to), line.from.max(line.to));
             groups.entry(key).or_default().push(li);
         }
@@ -657,13 +848,13 @@ fn corridor_targets(
             .to_vec();
         // Simulate every candidate on a scratch grid (the group's lines
         // only — the other corridors' occupancy is second order) and
-        // keep the best: fewest failed lines, then fewest off-line
-        // steps, then shortest — the assignment where every line lands
-        // on its corridor line.
-        let mut best: Option<((usize, usize, usize), Vec<Option<(bool, f32)>>)> = None;
+        // keep the best: fewest failed lines, then the least total
+        // off-corridor distance, then shortest — the assignment where
+        // every line lands on its corridor line.
+        let mut best: Option<((usize, i64, usize), Vec<Option<(bool, f32)>>)> = None;
         for cand in &cands {
             let mut sim = RoutingGrid::new(eff_rects);
-            let (mut failed, mut off, mut steps) = (0_usize, 0_usize, 0_usize);
+            let (mut failed, mut off, mut steps) = (0_usize, 0_i64, 0_usize);
             for (k, &li) in group.iter().enumerate() {
                 let target = cand[k];
                 let a = assign[li].as_ref().expect("grouped by assignment");
@@ -680,10 +871,7 @@ fn corridor_targets(
                 };
                 match route {
                     Some(path) => {
-                        off += path
-                            .iter()
-                            .filter(|&&node| !on_corridor_line(node, target))
-                            .count();
+                        off += path.iter().map(|&node| corridor_off(node, target)).sum::<i64>();
                         steps += path.len();
                         sim.mark(&path);
                     }
@@ -709,9 +897,24 @@ fn corridor_targets(
 /// the edge its `to` end lands on (the indices of
 /// [`from_edge_and_key`] / [`to_edge_and_key`]: 0 = left, 1 = right,
 /// 2 = top, 3 = bottom).
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Assign {
     from_edge: usize,
     to_edge: usize,
+}
+
+/// The two edges **perpendicular** to the facing edge `e` (0 = left,
+/// 1 = right, 2 = top, 3 = bottom): the edge alternatives a
+/// too-complex route may use (the edge-alternative search,
+/// [`optimize_edge_alternatives`]). The **opposite** edge is never an
+/// alternative — it sits behind the rectangle, so the perpendicular
+/// ones are always closer.
+fn perpendicular_edges(e: usize) -> [usize; 2] {
+    if e < 2 {
+        [2, 3]
+    } else {
+        [0, 1]
+    }
 }
 
 /// The per-line edge assignments — `None` for a line without a shape
@@ -814,8 +1017,17 @@ fn needed_len(count: usize, len: f32) -> f32 {
 
 /// The routed shapes of a whole document, by line id (see
 /// [`route_all`]).
+#[derive(Clone)]
 pub(crate) struct RoutePlan {
     shapes: HashMap<u32, LineShape>,
+    /// The effective sizes the shapes were routed with, in `squares`
+    /// order — the rectangle extension the plan assumes
+    /// ([`Rectangle::route_size`], which `Document::reroute` sets from
+    /// them every frame). They follow the **final** assignment: an
+    /// edge swap (the edge-alternative search) moves an endpoint to a
+    /// different edge, and the extension is derived from the per-edge
+    /// line counts there.
+    sizes: Vec<egui::Vec2>,
 }
 
 impl RoutePlan {
@@ -823,6 +1035,11 @@ impl RoutePlan {
     /// missing endpoint rectangle or a self-loop).
     pub(crate) fn shape_of(&self, line: &Line) -> Option<&LineShape> {
         self.shapes.get(&line.id)
+    }
+
+    /// The effective sizes the plan was routed with (see the field).
+    pub(crate) fn sizes(&self) -> &[egui::Vec2] {
+        &self.sizes
     }
 }
 
@@ -836,28 +1053,25 @@ struct Conn {
     stub: Option<usize>,
 }
 
-/// The connection points of every line: the `(from, to)` [`Conn`]s,
-/// **equally spaced** along each rectangle edge — the lines on one
-/// edge are ordered by their other endpoint's position along it (ties
-/// by line id), and the `i`-th of `n` sits at `i·L/(n+1)` of the edge.
-/// For several lines the edge length `L` is a multiple of
-/// `GRID_STEP·(n+1)` (the equal-spacing extension — [`needed_len`]):
-/// every gap, line-to-line *and* line-to-edge, is an equal multiple
-/// of the grid step, so every connection point lands on the grid
-/// exactly. A lone line lands in the middle (`L/2`, quantized to the
-/// grid). An edge that runs out of connection points was already
-/// extended by [`effective_sizes_from`].
-fn connection_points(
+/// One line endpoint's place on a (rectangle, edge) slot group: its
+/// sort **key** (the other endpoint's position along the edge — the
+/// baseline order), the line's id (the tie-break), the line's index
+/// and whether it is the line's `from` endpoint.
+type SlotEntry = (f32, u32, usize, bool);
+
+/// The line endpoints on every (rectangle, edge), grouped and in the
+/// **baseline order** — by their other endpoint's position along the
+/// edge (ties by line id). [`optimize_slot_orders`] permutes these
+/// groups: which line takes which (equally spaced) slot of an edge is
+/// free, and it decides how the routes come out.
+fn slot_groups(
     squares: &[Rectangle],
-    eff_rects: &[egui::Rect],
     lines: &[Line],
     assign: &[Option<Assign>],
-) -> Vec<(Option<Conn>, Option<Conn>)> {
+) -> Vec<[Vec<SlotEntry>; 4]> {
     let by_id: HashMap<u32, &Rectangle> = squares.iter().map(|s| (s.id, s)).collect();
-    // (key along the edge, line id, line idx, is_from) per
-    // (rectangle, edge):
-    let mut groups: Vec<[Vec<(f32, u32, usize, bool)>; 4]> = vec![Default::default(); squares.len()];
     let pos: HashMap<u32, usize> = squares.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
+    let mut groups: Vec<[Vec<SlotEntry>; 4]> = vec![Default::default(); squares.len()];
     for (li, line) in lines.iter().enumerate() {
         let Some(a) = &assign[li] else { continue };
         if let (Some(&si), Some(other)) = (pos.get(&line.from), by_id.get(&line.to)) {
@@ -875,15 +1089,39 @@ fn connection_points(
             groups[si][a.to_edge].push((key, line.id, li, false));
         }
     }
+    // The baseline order: by the other endpoint's position along the
+    // edge (ties by line id).
+    for edges in groups.iter_mut() {
+        for group in edges.iter_mut() {
+            group.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        }
+    }
+    groups
+}
+
+/// The connection points of every line for a given slot order: the
+/// `(from, to)` [`Conn`]s, **equally spaced** along each rectangle
+/// edge — the `i`-th of `n` entries on an edge sits at `i·L/(n+1)` of
+/// the edge. For several lines the edge length `L` is a multiple of
+/// `GRID_STEP·(n+1)` (the equal-spacing extension — [`needed_len`]):
+/// every gap, line-to-line *and* line-to-edge, is an equal multiple
+/// of the grid step, so every connection point lands on the grid
+/// exactly. A lone line lands in the middle (`L/2`, quantized to the
+/// grid). An edge that runs out of connection points was already
+/// extended by [`effective_sizes_from`].
+fn connection_points_from(
+    groups: &[[Vec<SlotEntry>; 4]],
+    eff_rects: &[egui::Rect],
+    n_lines: usize,
+) -> Vec<(Option<Conn>, Option<Conn>)> {
     let mut conns: Vec<(Option<Conn>, Option<Conn>)> =
-        (0..lines.len()).map(|_| (None, None)).collect();
-    for (si, edges) in groups.into_iter().enumerate() {
-        for (edge, mut group) in edges.into_iter().enumerate() {
+        (0..n_lines).map(|_| (None, None)).collect();
+    for (si, edges) in groups.iter().enumerate() {
+        for (edge, group) in edges.iter().enumerate() {
             let n = group.len();
             if n == 0 {
                 continue;
             }
-            group.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
             let r = eff_rects[si];
             let len = edge_length(r, edge);
             let start = edge_start(r, edge);
@@ -912,42 +1150,48 @@ fn connection_points(
     conns
 }
 
-/// Route every line of the document — the whole routing pipeline (the
-/// module docs above): the facing-edge assignment, the effective sizes
-/// (the automatic rectangle extension — capacity and equal spacing),
-/// the equally spaced connection points, and the A* route per line in
-/// id order over the
-/// [`RoutingGrid`] (each routed line marks its crossings as occupied,
-/// so later lines never cross, overlap or touch it).
-///
-/// A line without a valid grid route (a blocked or occupied stub
-/// crossing, or no path) gets the dashed fallback shape instead
-/// ([`fallback_points`]) — it still connects its two rectangles, just
-/// not on the grid.
-///
-/// The Line tool's preview runs the same pipeline with the candidate
-/// line appended (id `u32::MAX` — it routes last), so the preview shows
-/// the route (and any rectangle extension) the commit will produce.
-pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> RoutePlan {
+/// The routing score of a whole plan: `(failed, bends, length)` — the
+/// number of dashed (unroutable) lines, then the **total bends** of
+/// the solid routes, then their **total length**. Fewer is better,
+/// compared lexicographically: routable first, then the fewest bends,
+/// then the shortest paths — the user's priorities. (Every coordinate
+/// is a grid multiple, so the f32 lengths are exact and the
+/// comparison is deterministic.)
+fn plan_score(shapes: &HashMap<u32, LineShape>, lines: &[Line]) -> (usize, usize, f32) {
+    let (mut failed, mut bends, mut length) = (0_usize, 0_usize, 0.0_f32);
+    for line in lines {
+        let Some(shape) = shapes.get(&line.id) else {
+            continue; // no shape (a missing endpoint rectangle) — constant
+        };
+        if shape.dashed {
+            failed += 1;
+            continue;
+        }
+        bends += shape.points.len().saturating_sub(2);
+        for w in shape.points.windows(2) {
+            length += (w[1] - w[0]).length();
+        }
+    }
+    (failed, bends, length)
+}
+
+/// The routing pass: the A* route per line in id order over the
+/// [`RoutingGrid`] with the given connection points and corridor
+/// lines — each routed line marks its crossings as occupied, so later
+/// lines never cross, overlap or touch it. A line without a valid grid
+/// route (a blocked or occupied stub crossing, or no path) gets the
+/// dashed fallback shape instead ([`fallback_points`]) — it still
+/// connects its two rectangles, just not on the grid.
+fn route_pass(
+    lines: &[Line],
+    assign: &[Option<Assign>],
+    eff_rects: &[egui::Rect],
+    eff_by_id: &HashMap<u32, egui::Rect>,
+    conns: &[(Option<Conn>, Option<Conn>)],
+    corridors: &[Option<(bool, f32)>],
+) -> HashMap<u32, LineShape> {
     let mut shapes = HashMap::new();
-    let assign = assignments(squares, lines);
-    let eff = effective_sizes_from(squares, lines, &assign);
-    let eff_rects: Vec<egui::Rect> = squares
-        .iter()
-        .zip(&eff)
-        .map(|(sq, e)| egui::Rect::from_min_size(sq.base_rect().min, *e))
-        .collect();
-    let conns = connection_points(squares, &eff_rects, lines, &assign);
-    let eff_by_id: HashMap<u32, egui::Rect> = squares
-        .iter()
-        .zip(&eff_rects)
-        .map(|(sq, r)| (sq.id, *r))
-        .collect();
-    // The per-line corridor lines — the equal spacing of the bends
-    // The per-line corridor lines — the centered stack of the lines'
-    // bend corridors inside each facing gap (simulated per group):
-    let corridors = corridor_targets(lines, &assign, &eff_by_id, &eff_rects, &conns);
-    let mut grid = RoutingGrid::new(&eff_rects);
+    let mut grid = RoutingGrid::new(eff_rects);
     // The routing order: by line id — deterministic, and the earliest
     // lines keep the best routes.
     let mut order: Vec<usize> = (0..lines.len()).collect();
@@ -995,7 +1239,758 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> RoutePlan {
         };
         shapes.insert(line.id, shape);
     }
-    RoutePlan { shapes }
+    shapes
+}
+
+/// The search's work target: the candidate budget scales as
+/// `SLOT_SEARCH_WORK / lines`, so the worst-case search cost (budget ×
+/// the per-candidate routing pass, which re-routes every line) stays
+/// roughly constant instead of multiplying with the document size — a
+/// big document simply tries fewer candidate orders. Clamped into
+/// `[SLOT_SEARCH_MIN_EVALS, SLOT_SEARCH_BUDGET]`. The value matters:
+/// the paired-move phase explores the *product* of the two edges' slot
+/// counts (a several-lines edge is a couple of dozen candidates on its
+/// own), and the search runs several rounds — a budget below that would
+/// cut it off before it sees the best order. 224 lets a small document
+/// (a handful of lines) finish the paired neighbourhood and a follow-up
+/// round; bigger documents scale down from there.
+const SLOT_SEARCH_WORK: usize = 224;
+
+/// The upper bound of the candidate budget [`optimize_slot_orders`]
+/// evaluates per [`route_all`] (the lower bound is
+/// [`SLOT_SEARCH_MIN_EVALS`]). The render re-runs the whole pipeline
+/// while the document is dragged, so the search must stay bounded.
+const SLOT_SEARCH_BUDGET: usize = 32;
+
+/// The lower bound of the candidate budget — enough for the search to
+/// explore the worst line's neighbourhood (see [`SLOT_SEARCH_WORK`]).
+const SLOT_SEARCH_MIN_EVALS: usize = 8;
+
+/// The worst line's route is this bad (bends) before the
+/// connection-point order search runs at all — a 2-bend route is the
+/// minimal Z between two offset connection points, so a document
+/// without a line at 3+ bends (or a dashed one) has nothing the slot
+/// order could fix, and the search (the most expensive part of the
+/// pipeline) is skipped.
+const SLOT_SEARCH_MIN_BENDS: usize = 3;
+
+/// A route's bend **cost**: its bend count when solid, [`usize::MAX`]
+/// when dashed — the unroutable fallback is worse than any solid route
+/// (however many bends), so it must never win a comparison. The slot-
+/// order search ranks the bad lines by it (worst first) and gates on
+/// it (a line is "bad" at [`SLOT_SEARCH_MIN_BENDS`] or dashed).
+fn route_bends(shape: &LineShape) -> usize {
+    if shape.dashed {
+        usize::MAX
+    } else {
+        shape.points.len().saturating_sub(2)
+    }
+}
+
+/// One candidate slot order's evaluation: the connection points for
+/// the trial order and the routing pass over them — scored with the
+/// **baseline corridor lines** (passed in, not recomputed): the
+/// corridor stack's geometry (the centered, equally spaced columns)
+/// depends only on the facing edges and the lines per pair, never on
+/// the slot order, and the corridor is a strong *preference* (the bend
+/// count dominates), so the baseline's stack is a consistent reference
+/// for comparing candidate orders — recomputing it per candidate would
+/// multiply the search's cost for no ranking gain.
+fn evaluate_slots(
+    groups: &[[Vec<SlotEntry>; 4]],
+    lines: &[Line],
+    assign: &[Option<Assign>],
+    eff_rects: &[egui::Rect],
+    eff_by_id: &HashMap<u32, egui::Rect>,
+    corridors: &[Option<(bool, f32)>],
+) -> ((usize, usize, f32), HashMap<u32, LineShape>) {
+    let conns = connection_points_from(groups, eff_rects, lines.len());
+    let shapes = route_pass(lines, assign, eff_rects, eff_by_id, &conns, corridors);
+    let score = plan_score(&shapes, lines);
+    (score, shapes)
+}
+
+/// The **connection-point order search**: the slots on an edge are
+/// equally spaced, but *which* line takes *which* slot is free — and
+/// it decides how the routes come out. A line whose slot sits behind
+/// the legs of the lines above it can be walled in (its stub's exits
+/// blocked), forcing a long detour — the reported squares.svg's blue
+/// line, routed around the whole orange rectangle with 6 bends instead
+/// of the 2 its far slot allowed.
+///
+/// The search runs in rounds, each attacking **every badly-routed
+/// line** (3+ bends or dashed — [`route_bends`]), worst first, in three
+/// phases:
+///
+/// 1. **move them** — each bad line to each other slot on each of its
+///    edges (the other entries shift along);
+/// 2. **move them in pairs** — a line's route threads the slots of
+///    *both* of its edges (the facing edges of its two rectangles), so
+///    moving it on one edge alone can leave it walled in on the other.
+///    For a bad line with two entries, also try every combination of a
+///    target slot on one edge with a target slot on the other — both
+///    moves at once. (The reported squares.svg's line 6: every
+///    single-slot move kept it at 4 bends, while moving it one slot
+///    earlier on *both* edges routed it with 2.)
+/// 3. **move around them** — when no move of any bad line helps (they
+///    are *stuck*: walled in by the lines around them), reorder those
+///    *other* lines on their edges (the bad line keeps its slot) — its
+///    route can open up only once they move.
+///
+/// Attacking all bad lines (not just the worst) matters twice: fixing
+/// one can leave another bad behind, and a stuck worst line must not
+/// make the search give up while a second-bad line could still improve.
+///
+/// Every candidate is scored with a full re-routing over the trial
+/// order ([`evaluate_slots`], total score [`plan_score`]: routable
+/// first, then total bends, then total length) and kept when it beats
+/// the current order's score — the bad lines only pick the
+/// neighbourhood, the overall score ranks the candidates, so a move
+/// can never dash another line to help an attacked one. The
+/// candidates run over the **baseline corridor lines** — the
+/// corridor stack's geometry (the centered columns) depends only on the
+/// facing edges and the lines per pair, never on the slot order, and
+/// the corridor is a strong preference (the bend count dominates), so
+/// the baseline stack is the consistent reference for comparing the
+/// moves. The best candidate is applied and the rounds repeat while
+/// *any* line still routes badly ([`SLOT_SEARCH_MIN_BENDS`] — fixing
+/// the worst one can leave another bad behind) and the budget
+/// ([`SLOT_SEARCH_BUDGET`], size-aware via [`SLOT_SEARCH_WORK`]) lasts.
+/// The accepted orders stay in `groups`; the return value is the
+/// shapes of the best order found (the caller uses them directly — the
+/// last evaluation *was* a full routing pass), or `None` when nothing
+/// improved (the caller keeps the baseline shapes).
+fn optimize_slot_orders(
+    lines: &[Line],
+    assign: &[Option<Assign>],
+    eff_rects: &[egui::Rect],
+    eff_by_id: &HashMap<u32, egui::Rect>,
+    groups: &mut Vec<[Vec<SlotEntry>; 4]>,
+    corridors: &[Option<(bool, f32)>],
+    base_shapes: &HashMap<u32, LineShape>,
+    base_score: (usize, usize, f32),
+) -> Option<HashMap<u32, LineShape>> {
+    let mut cur_score = base_score;
+    let mut cur_shapes: HashMap<u32, LineShape> = base_shapes.clone();
+    let mut best: Option<HashMap<u32, LineShape>> = None;
+    // The size-aware budget (see [`SLOT_SEARCH_WORK`]): every candidate
+    // re-routes the whole document, so bigger documents try fewer.
+    let mut budget = (SLOT_SEARCH_WORK / lines.len().max(1))
+        .clamp(SLOT_SEARCH_MIN_EVALS, SLOT_SEARCH_BUDGET);
+    loop {
+        // Every badly-routed line of the current order, by severity
+        // (dashed and 3+-bend lines; worst first, ties in document
+        // order). Attacking *all* of them — not just the worst — matters
+        // twice over: fixing one can leave another bad behind, and a
+        // stuck worst line must not make the search give up while a
+        // second-bad line could still improve.
+        let mut bad: Vec<(usize, u32)> = lines
+            .iter()
+            .filter_map(|l| cur_shapes.get(&l.id).map(|s| (route_bends(s), l.id)))
+            .filter(|(b, _)| *b >= SLOT_SEARCH_MIN_BENDS)
+            .collect();
+        if bad.is_empty() || budget == 0 {
+            return best;
+        }
+        // Stable sort: worst (most bends, dashed = `usize::MAX`) first,
+        // ties keep document order.
+        bad.sort_by(|a, b| b.0.cmp(&a.0));
+        // The candidate move with the best **score** `(failed, bends,
+        // length)`. A bad line only defines the *neighbourhood* (which
+        // moves to try); the ranking is the overall score, which already
+        // treats a dashed line as the worst (its `failed` count
+        // dominates) — so a move that lowers an attacked line's bends but
+        // dashes another line is never accepted, and the whole plan can
+        // only improve.
+        let mut found:
+            Option<((usize, usize, f32), Vec<[Vec<SlotEntry>; 4]>, HashMap<u32, LineShape>)> = None;
+        // Phase 1 — each bad line to each other slot of each of its
+        // edges (a line has one entry per edge — the facing edges of its
+        // two rectangles); the other entries shift along:
+        for &(_, id) in &bad {
+            // The line's index in `lines` — the slot groups are indexed
+            // by it (the line's id is the render/save key):
+            let Some(li) = lines.iter().position(|l| l.id == id) else {
+                continue;
+            };
+            for si in 0..groups.len() {
+                for edge in 0..4 {
+                    let group = &groups[si][edge];
+                    let Some(pos) = group.iter().position(|e| e.2 == li) else {
+                        continue;
+                    };
+                    for target in 0..group.len() {
+                        if target == pos || budget == 0 {
+                            continue;
+                        }
+                        budget -= 1;
+                        let mut trial = groups.to_vec();
+                        let entry = trial[si][edge].remove(pos);
+                        trial[si][edge].insert(target, entry);
+                        let (score, shapes) =
+                            evaluate_slots(&trial, lines, assign, eff_rects, eff_by_id, corridors);
+                        if score < cur_score
+                            && found.as_ref().map_or(true, |(fs, _, _)| score < *fs)
+                        {
+                            found = Some((score, trial, shapes));
+                        }
+                    }
+                }
+            }
+        }
+        // Phase 1b — the **paired move**: a line's route threads the
+        // slots of *both* of its edges (the facing edges of its two
+        // rectangles), so moving it on one edge alone can leave it
+        // walled in on the other. The reported squares.svg's line 6:
+        // every single-slot move kept it at 4 bends (its rect-1 slot
+        // freed, but its rect-2 slot still sat behind the other legs),
+        // while moving it one slot earlier on **both** edges routed it
+        // with 2. So for a bad line with exactly two entries on
+        // different groups, also try every combination of a target
+        // slot on one edge with a target slot on the other — both
+        // moves applied at once (the single-edge moves were tried in
+        // phase 1, so the combinations here move *both* ends).
+        for &(_, id) in &bad {
+            let Some(li) = lines.iter().position(|l| l.id == id) else {
+                continue;
+            };
+            // The line's entries — (group, edge, pos); a line has one
+            // per endpoint rectangle, so exactly two in the normal case
+            // (a degenerate count has no paired neighbourhood):
+            let entries: Vec<(usize, usize, usize)> = groups
+                .iter()
+                .enumerate()
+                .flat_map(|(si, edges)| {
+                    edges
+                        .iter()
+                        .enumerate()
+                        .filter_map(move |(edge, group)| {
+                            group.iter().position(|e| e.2 == li).map(|pos| (si, edge, pos))
+                        })
+                })
+                .collect();
+            if entries.len() != 2 {
+                continue;
+            }
+            let (s1, e1, p1) = entries[0];
+            let (s2, e2, p2) = entries[1];
+            // A self-loop's two entries can share a group — no pairing
+            // to try (phase 1 already moved each entry on its own):
+            if (s1, e1) == (s2, e2) {
+                continue;
+            }
+            let n1 = groups[s1][e1].len();
+            let n2 = groups[s2][e2].len();
+            for t1 in 0..n1 {
+                if t1 == p1 || budget == 0 {
+                    continue;
+                }
+                for t2 in 0..n2 {
+                    if t2 == p2 || budget == 0 {
+                        continue;
+                    }
+                    budget -= 1;
+                    let mut trial = groups.to_vec();
+                    let entry = trial[s1][e1].remove(p1);
+                    trial[s1][e1].insert(t1, entry);
+                    let entry = trial[s2][e2].remove(p2);
+                    trial[s2][e2].insert(t2, entry);
+                    let (score, shapes) =
+                        evaluate_slots(&trial, lines, assign, eff_rects, eff_by_id, corridors);
+                    if score < cur_score && found.as_ref().map_or(true, |(fs, _, _)| score < *fs) {
+                        found = Some((score, trial, shapes));
+                    }
+                }
+            }
+        }
+        // Phase 2 — no move of any bad line helps: reorder the *other*
+        // lines around each bad line (it keeps its slot). Its route can
+        // open up only once the lines around it move — no move of it
+        // helps, but the reordering does. Same ranking (the overall
+        // score), so it is accepted only when the whole plan improves.
+        if found.is_none() {
+            for &(_, id) in &bad {
+                let Some(li) = lines.iter().position(|l| l.id == id) else {
+                    continue;
+                };
+                for si in 0..groups.len() {
+                    for edge in 0..4 {
+                        let group = &groups[si][edge];
+                        let Some(pos) = group.iter().position(|e| e.2 == li) else {
+                            continue;
+                        };
+                        // The other entries, and the slots they may take
+                        // (the bad line's own slot is left untouched):
+                        let others: Vec<SlotEntry> = group
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, _)| i != pos)
+                            .map(|(_, e)| e.clone())
+                            .collect();
+                        let slots: Vec<usize> = (0..group.len()).filter(|&i| i != pos).collect();
+                        for perm in slot_permutations(others.len()) {
+                            if budget == 0 {
+                                break;
+                            }
+                            budget -= 1;
+                            let mut trial = groups.to_vec();
+                            for (s, &oi) in slots.iter().enumerate() {
+                                trial[si][edge][oi] = others[perm[s]].clone();
+                            }
+                            let (score, shapes) = evaluate_slots(
+                                &trial,
+                                lines,
+                                assign,
+                                eff_rects,
+                                eff_by_id,
+                                corridors,
+                            );
+                            if score < cur_score
+                                && found.as_ref().map_or(true, |(fs, _, _)| score < *fs)
+                            {
+                                found = Some((score, trial, shapes));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // No improving move — the current order is the best the search
+        // found:
+        let Some((score, trial, shapes)) = found else {
+            return best;
+        };
+        *groups = trial;
+        cur_score = score;
+        cur_shapes = shapes;
+        best = Some(cur_shapes.clone());
+    }
+}
+
+/// The work target of the edge-alternative search: every candidate
+/// re-runs the **whole pipeline** (effective sizes, slot groups,
+/// connection points, corridor simulation, routing pass — several
+/// times a slot-order candidate, which only recomputes the connection
+/// points and the routing pass), so the budget scales with the
+/// document size and stays small. Clamped into
+/// `[EDGE_SWAP_MIN_EVALS, EDGE_SWAP_BUDGET]`. The search only runs
+/// where lines route badly (3+ bends or dashed —
+/// [`SLOT_SEARCH_MIN_BENDS`]), so a well-routed document pays nothing.
+const EDGE_SWAP_WORK: usize = 36;
+
+/// The upper bound of the candidate budget [`optimize_edge_alternatives`]
+/// evaluates per [`route_all`].
+const EDGE_SWAP_BUDGET: usize = 6;
+
+/// The lower bound of the candidate budget — at least one swap per bad
+/// line's two single-endpoint alternatives, so the search never quits
+/// before it has seen a bad line's perpendicular edges.
+const EDGE_SWAP_MIN_EVALS: usize = 2;
+
+/// One edge-swap candidate's evaluation: the line `li` reconnects its
+/// endpoints to `new_from_edge`/`new_to_edge` (perpendicular edges of
+/// the same rectangles — [`perpendicular_edges`]), and the **whole
+/// pipeline** re-runs on the trial assignment: the effective sizes (the
+/// extension follows the per-edge line counts — the swapped-off edges
+/// may shrink back, the swapped-on edges may grow), the slot groups
+/// (the line's entries move to the new edges' groups, keyed for the new
+/// edge orientation and re-sorted into the baseline order), the
+/// connection points, the corridor lines (the swapped line leaves the
+/// stack — [`corridor_targets`] ranks on the base assignment — and the
+/// remaining lines re-stack around it), and the routing pass — scored
+/// with [`plan_score`]. The return value carries everything the search
+/// needs to adopt the candidate: score, shapes, trial assignment,
+/// trial slot groups.
+fn evaluate_edge_swap(
+    squares: &[Rectangle],
+    lines: &[Line],
+    assign: &[Option<Assign>],
+    base_assign: &[Option<Assign>],
+    li: usize,
+    new_from_edge: usize,
+    new_to_edge: usize,
+    groups: &[[Vec<SlotEntry>; 4]],
+) -> (
+    (usize, usize, f32),
+    HashMap<u32, LineShape>,
+    Vec<Option<Assign>>,
+    Vec<[Vec<SlotEntry>; 4]>,
+) {
+    let mut trial_assign = assign.to_vec();
+    let a = trial_assign[li]
+        .as_mut()
+        .expect("a badly-routed line has an assignment");
+    a.from_edge = new_from_edge;
+    a.to_edge = new_to_edge;
+    // The extension follows the trial assignment:
+    let eff = effective_sizes_from(squares, lines, &trial_assign);
+    let eff_rects: Vec<egui::Rect> = squares
+        .iter()
+        .zip(&eff)
+        .map(|(sq, e)| egui::Rect::from_min_size(sq.base_rect().min, *e))
+        .collect();
+    let eff_by_id: HashMap<u32, egui::Rect> = squares
+        .iter()
+        .zip(&eff_rects)
+        .map(|(sq, r)| (sq.id, *r))
+        .collect();
+    // The trial slot groups: the line's entries move from their current
+    // groups to the new edges' — the sort key is the other endpoint's
+    // position along the **new** edge (the vertical edges key on y, the
+    // horizontal ones on x, like [`slot_groups`]) — and re-sort into
+    // the baseline order:
+    let mut trial = groups.to_vec();
+    let line = &lines[li];
+    for (is_from, new_edge) in [(true, new_from_edge), (false, new_to_edge)] {
+        let (rect_id, other_id) = if is_from {
+            (line.from, line.to)
+        } else {
+            (line.to, line.from)
+        };
+        let (Some(si), Some(other)) = (
+            squares.iter().position(|s| s.id == rect_id),
+            squares.iter().find(|s| s.id == other_id),
+        ) else {
+            continue; // a missing rectangle — the line has no shape anyway
+        };
+        // The entry's current group (the edge it is assigned to now —
+        // an earlier round's swap may have moved it already):
+        let mut removed = None;
+        'find: for si2 in 0..trial.len() {
+            for edge in 0..4 {
+                if let Some(pos) =
+                    trial[si2][edge].iter().position(|e| e.2 == li && e.3 == is_from)
+                {
+                    removed = Some(trial[si2][edge].remove(pos));
+                    break 'find;
+                }
+            }
+        }
+        let Some(entry) = removed else {
+            continue; // not grouped — nothing to move
+        };
+        let key = match new_edge {
+            0 | 1 => other.center.y,
+            _ => other.center.x,
+        };
+        trial[si][new_edge].push((key, entry.1, li, is_from));
+        trial[si][new_edge].sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+    }
+    let conns = connection_points_from(&trial, &eff_rects, lines.len());
+    let corridors =
+        corridor_targets(lines, &trial_assign, base_assign, &eff_by_id, &eff_rects, &conns);
+    let shapes = route_pass(lines, &trial_assign, &eff_rects, &eff_by_id, &conns, &corridors);
+    let score = plan_score(&shapes, lines);
+    (score, shapes, trial_assign, trial)
+}
+
+/// The **edge-alternative search**: a line whose route is too complex
+/// (3+ bends or dashed — [`SLOT_SEARCH_MIN_BENDS`], the same gate as
+/// the slot-order search) may reconnect an endpoint to an edge
+/// **perpendicular** to its facing edge — the opposite edge is never
+/// tried (it sits behind the rectangle; the perpendicular ones are
+/// always closer). A facing-edge route that needs a long detour (the
+/// corridor blocked, the stub walled in) often routes with fewer bends
+/// from a side edge — the line leaves its facing edge for one of the
+/// rectangle's other two.
+///
+/// Runs on the slot-order search's output, attacking **every still
+/// badly-routed line**, worst first. The candidates per bad line: the
+/// `from` endpoint on each perpendicular edge of its rectangle, the
+/// `to` endpoint on each perpendicular edge of its rectangle, and
+/// every combination of the two (the paired-move precedent — one
+/// endpoint's new edge can leave the other walled in). Each candidate
+/// re-runs the **whole pipeline** on the trial assignment
+/// ([`evaluate_edge_swap`] — the extension follows the swapped edges,
+/// the swapped line leaves the corridor stack) and is scored with
+/// [`plan_score`], kept when it improves the whole plan — so a swap
+/// can never dash or worsen another line to help the attacked one. The
+/// best candidate is applied and the rounds repeat while *any* line
+/// still routes badly, within a size-aware budget
+/// ([`EDGE_SWAP_WORK`]).
+///
+/// The return value is the best plan's shapes **and the assignment
+/// they were routed with** — the caller derives the plan's effective
+/// sizes from it (the rendered extension follows the swapped edges) —
+/// or `None` when nothing improved (the caller keeps the input shapes
+/// and the baseline sizes).
+fn optimize_edge_alternatives(
+    squares: &[Rectangle],
+    lines: &[Line],
+    base_assign: &[Option<Assign>],
+    groups: &[[Vec<SlotEntry>; 4]],
+    base_shapes: &HashMap<u32, LineShape>,
+    base_score: (usize, usize, f32),
+) -> Option<(HashMap<u32, LineShape>, Vec<Option<Assign>>)> {
+    let mut cur_assign: Vec<Option<Assign>> = base_assign.to_vec();
+    let mut cur_groups: Vec<[Vec<SlotEntry>; 4]> = groups.to_vec();
+    let mut cur_shapes: HashMap<u32, LineShape> = base_shapes.clone();
+    let mut cur_score = base_score;
+    let mut best: Option<(HashMap<u32, LineShape>, Vec<Option<Assign>>)> = None;
+    // The size-aware budget (see [`EDGE_SWAP_WORK`]): every candidate
+    // re-runs the whole pipeline, so bigger documents try fewer.
+    let mut budget = (EDGE_SWAP_WORK / lines.len().max(1))
+        .clamp(EDGE_SWAP_MIN_EVALS, EDGE_SWAP_BUDGET);
+    loop {
+        // Every still-badly-routed line of the current plan, by
+        // severity (dashed and 3+-bend lines; worst first, ties in
+        // document order) — the same gate as the slot-order search:
+        let mut bad: Vec<(usize, u32)> = lines
+            .iter()
+            .filter_map(|l| cur_shapes.get(&l.id).map(|s| (route_bends(s), l.id)))
+            .filter(|(b, _)| *b >= SLOT_SEARCH_MIN_BENDS)
+            .collect();
+        if bad.is_empty() || budget == 0 {
+            return best;
+        }
+        // Stable sort: worst (most bends, dashed = `usize::MAX`) first,
+        // ties keep document order.
+        bad.sort_by(|a, b| b.0.cmp(&a.0));
+        // The candidate with the best score of the round. The bad lines
+        // only pick the *neighbourhood*; the whole-plan score ranks the
+        // candidates, so a swap that helps an attacked line by dashing
+        // or worsening another is never accepted.
+        let mut found: Option<(
+            (usize, usize, f32),
+            HashMap<u32, LineShape>,
+            Vec<Option<Assign>>,
+            Vec<[Vec<SlotEntry>; 4]>,
+        )> = None;
+        for &(_, id) in &bad {
+            let Some(li) = lines.iter().position(|l| l.id == id) else {
+                continue;
+            };
+            let Some(a) = &cur_assign[li] else {
+                continue; // no assignment — no shape either, unreachable
+            };
+            // The candidates: one endpoint on each perpendicular edge
+            // of its rectangle, and every combination of the two:
+            let mut trials: Vec<(usize, usize)> = Vec::new();
+            for e in perpendicular_edges(a.from_edge) {
+                trials.push((e, a.to_edge));
+            }
+            for e in perpendicular_edges(a.to_edge) {
+                trials.push((a.from_edge, e));
+            }
+            for f in perpendicular_edges(a.from_edge) {
+                for t in perpendicular_edges(a.to_edge) {
+                    trials.push((f, t));
+                }
+            }
+            for (fe, te) in trials {
+                if budget == 0 {
+                    break;
+                }
+                budget -= 1;
+                let (score, shapes, cand_assign, cand_groups) = evaluate_edge_swap(
+                    squares,
+                    lines,
+                    &cur_assign,
+                    base_assign,
+                    li,
+                    fe,
+                    te,
+                    &cur_groups,
+                );
+                if score < cur_score
+                    && found.as_ref().map_or(true, |(fs, _, _, _)| score < *fs)
+                {
+                    found = Some((score, shapes, cand_assign, cand_groups));
+                }
+            }
+        }
+        // No improving swap — the current plan is the best the search
+        // found:
+        let Some((score, shapes, cand_assign, cand_groups)) = found else {
+            return best;
+        };
+        cur_score = score;
+        cur_shapes = shapes;
+        cur_assign = cand_assign;
+        cur_groups = cand_groups;
+        best = Some((cur_shapes.clone(), cur_assign.clone()));
+    }
+}
+
+/// All orderings of `n` items, as permutations of `0..n` — the
+/// neighbour generator for the slot-order search's multi-line
+/// reordering (the *other* lines around the worst line on its edges).
+/// Insertion recursion; only ever called for small groups (the search's
+/// budget bounds the work).
+fn slot_permutations(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![vec![]];
+    }
+    let mut out = vec![];
+    for first in 0..n {
+        let rest: Vec<usize> = (0..n).filter(|&x| x != first).collect();
+        for p in slot_permutations(rest.len()) {
+            let mut v = Vec::with_capacity(n);
+            v.push(first);
+            for &i in &p {
+                v.push(rest[i]);
+            }
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// Route every line of the document — the whole routing pipeline (the
+/// module docs above): the facing-edge assignment, the effective sizes
+/// (the automatic rectangle extension — capacity and equal spacing),
+/// the equally spaced connection points **in the order that routes the
+/// lines best** (the slot-order search — [`optimize_slot_orders`]), the
+/// A* route per line in id order over the [`RoutingGrid`] (each routed
+/// line marks its crossings as occupied, so later lines never cross,
+/// overlap or touch it), and — for any line that still routes badly
+/// afterwards (3+ bends, dashed) — the **edge-alternative search**
+/// ([`optimize_edge_alternatives`]), which reconnects an endpoint to an
+/// edge perpendicular to its facing edge when that improves the whole
+/// plan.
+///
+/// A line without a valid grid route (a blocked or occupied stub
+/// crossing, or no path) gets the dashed fallback shape instead
+/// ([`fallback_points`]) — it still connects its two rectangles, just
+/// not on the grid.
+///
+/// The returned plan carries the **effective sizes** it was routed with
+/// ([`RoutePlan::sizes`]) — the extension follows the final assignment
+/// (an edge swap moves an endpoint to a different edge), and
+/// `Document::reroute` renders them every frame.
+///
+/// The Line tool's preview runs the same pipeline with the candidate
+/// line appended (id `u32::MAX` — it routes last), so the preview shows
+/// the route (and any rectangle extension) the commit will produce.
+///
+/// The result is **memoized** per document (see [`ROUTE_MEMO`]): the
+/// app asks for the routes far more often than the document changes.
+pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> RoutePlan {
+    if let Some(plan) = memo_get(squares, lines) {
+        return plan;
+    }
+    let plan = route_uncached(squares, lines);
+    memo_put(squares, lines, plan.clone());
+    plan
+}
+
+/// One routed document in the [`route_all`] memo: the exact inputs it
+/// was routed from and the plan they produced.
+struct RouteMemo {
+    squares: Vec<Rectangle>,
+    lines: Vec<Line>,
+    plan: RoutePlan,
+}
+
+thread_local! {
+    /// The [`route_all`] memo — at most two routed documents, so the
+    /// render path and the Line tool's preview (the candidate line
+    /// appended) alternate per frame and both stay warm. `route_all`
+    /// is a pure function of the rectangles and the lines, and the app
+    /// asks it far more often than the document changes — the
+    /// Delete/Color tool's line hit test on every pointer move, the
+    /// Line tool's preview on every hover frame — so an unchanged
+    /// document answers from the memo instead of re-routing. The match
+    /// is an exact field comparison (no hash collisions possible), and
+    /// the colors and the router's own extension values are part of
+    /// it, so anything a render reads invalidates the entry: the memo
+    /// can only ever serve a plan the uncached pipeline produces.
+    static ROUTE_MEMO: RefCell<Vec<RouteMemo>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The memo hit for `(squares, lines)` — the cached plan, or `None`.
+fn memo_get(squares: &[Rectangle], lines: &[Line]) -> Option<RoutePlan> {
+    ROUTE_MEMO.with(|memo| {
+        memo.borrow()
+            .iter()
+            .find(|m| m.squares.as_slice() == squares && m.lines.as_slice() == lines)
+            .map(|m| m.plan.clone())
+    })
+}
+
+/// Store `(squares, lines, plan)` in the memo — dropping an older
+/// entry for the same document and keeping at most two.
+fn memo_put(squares: &[Rectangle], lines: &[Line], plan: RoutePlan) {
+    ROUTE_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        memo.retain(|m| !(m.squares.as_slice() == squares && m.lines.as_slice() == lines));
+        memo.push(RouteMemo {
+            squares: squares.to_vec(),
+            lines: lines.to_vec(),
+            plan,
+        });
+        if memo.len() > 2 {
+            memo.remove(0);
+        }
+    });
+}
+
+/// The routing pipeline, uncached — see [`route_all`].
+fn route_uncached(squares: &[Rectangle], lines: &[Line]) -> RoutePlan {
+    let assign = assignments(squares, lines);
+    let eff = effective_sizes_from(squares, lines, &assign);
+    let eff_rects: Vec<egui::Rect> = squares
+        .iter()
+        .zip(&eff)
+        .map(|(sq, e)| egui::Rect::from_min_size(sq.base_rect().min, *e))
+        .collect();
+    let eff_by_id: HashMap<u32, egui::Rect> = squares
+        .iter()
+        .zip(&eff_rects)
+        .map(|(sq, r)| (sq.id, *r))
+        .collect();
+    // The connection points: the baseline slot order (by the other
+    // endpoint's position along the edge), equally spaced:
+    let mut groups = slot_groups(squares, lines, &assign);
+    let conns = connection_points_from(&groups, &eff_rects, lines.len());
+    // The per-line corridor lines — the centered stack of the lines'
+    // bend corridors inside each facing gap (simulated per group; the
+    // baseline: every line is on its facing edges — `assign` ==
+    // `base_assign`):
+    let corridors = corridor_targets(lines, &assign, &assign, &eff_by_id, &eff_rects, &conns);
+    let baseline = route_pass(lines, &assign, &eff_rects, &eff_by_id, &conns, &corridors);
+    let base_score = plan_score(&baseline, lines);
+    // The slot-order search: which line takes which (equally spaced)
+    // slot of an edge decides how the routes come out — it moves the
+    // worst-routed line, scoring every move by re-routing over it (the
+    // corridor stack's geometry is slot-order-independent, so the
+    // baseline's corridors are the consistent reference for comparing
+    // the moves):
+    let shapes = match optimize_slot_orders(
+        lines,
+        &assign,
+        &eff_rects,
+        &eff_by_id,
+        &mut groups,
+        &corridors,
+        &baseline,
+        base_score,
+    ) {
+        Some(shapes) => shapes,
+        None => baseline,
+    };
+    // The edge-alternative search: a line still routing badly (3+
+    // bends, dashed) may reconnect an endpoint to an edge perpendicular
+    // to its facing edge — the whole pipeline re-runs on the trial
+    // assignment (the extension follows the swapped edges, the swapped
+    // line leaves the corridor stack), so the plan's effective sizes
+    // follow the **final** assignment (the caller renders them via
+    // `Document::reroute`):
+    let (shapes, sizes) = match optimize_edge_alternatives(
+        squares,
+        lines,
+        &assign,
+        &groups,
+        &shapes,
+        plan_score(&shapes, lines),
+    ) {
+        Some((shapes, final_assign)) => {
+            let sizes = effective_sizes_from(squares, lines, &final_assign);
+            (shapes, sizes)
+        }
+        None => (shapes, eff.clone()),
+    };
+    RoutePlan { shapes, sizes }
 }
 
 /// The **fallback** shape's points: the shortest direct connection
@@ -1028,8 +2023,9 @@ pub(crate) fn fallback_points(
             pts.push(egui::pos2(from.x, c));
             pts.push(egui::pos2(to.x, c));
         }
-        // No corridor line (degenerate — an assigned pair always has
-        // one): the single corner on the dominant axis:
+        // No corridor line (a line the edge-alternative search swapped
+        // onto a different edge — it has no facing corridor): the
+        // single corner on the dominant axis:
         None => {
             let corner = if (from.x - to.x).abs() >= (from.y - to.y).abs() {
                 egui::pos2(to.x, from.y)
@@ -1076,3 +2072,4 @@ fn compress(pts: Vec<egui::Pos2>) -> Vec<egui::Pos2> {
 #[cfg(test)]
 #[path = "../test/router_tests.rs"]
 pub(crate) mod tests;
+

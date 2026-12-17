@@ -47,7 +47,7 @@ split into small modules:
 | [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
 | [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) |
-| [src/router.rs](../src/router.rs) | the line-routing engine: the `RoutingGrid` (the byte arrays of grid-line segments and crossing occupancy over the placeable region at `GRID_STEP = 5`, rectangles inflated by `CLEARANCE`), the A\* least-bend search with the corridor-line preference (state `(crossing, direction)`, cost `bends × 10^10 + off-line steps × 10^5 + steps`, deterministic tie-break), the corridor lines (`corridor_targets` — the lines between one pair stacked at the connection spacing, centered in the gap; the stack direction chosen by a per-group simulation), the equal-spacing connection-point distribution (several lines on an edge: equal gaps, the edge extended to a grid multiple), the automatic rectangle extension (`effective_sizes`), `route_all` (the whole pipeline; dashed `fallback_points` — the corridor-line Z — when unroutable) |
+| [src/router.rs](../src/router.rs) | the line-routing engine: the `RoutingGrid` (the byte arrays of grid-line segments and crossing occupancy over the placeable region at `GRID_STEP = 5`, rectangles inflated by `CLEARANCE`), the A\* least-bend search with the corridor-line preference (state `(crossing, direction)`, cost `bends × 10^10 + off-corridor distance × 10^5 + steps` — the off-corridor penalty weighs each step's distance from the corridor line, so a forced detour hugs it as closely as the occupancy allows, deterministic tie-break, ray-aware Manhattan heuristic — a state whose goal is off its forward ray pays at least one more bend, an admissible bound that prunes the states no optimal route can use), the corridor lines (`corridor_targets` — the lines between one pair stacked at the connection spacing, centered in the gap; the stack direction chosen by a per-group simulation), the equal-spacing connection-point distribution (several lines on an edge: equal gaps, the edge extended to a grid multiple), the slot-order search (`optimize_slot_orders` — attacks every badly-routed line, worst first, in three phases: move it to each other slot on its edges; then — a route threads the slots of *both* of a line's edges — move it to a slot on one edge *and* a slot on the other at once (the paired move); then — when no move helps — reorder the other lines around it; every candidate scored by a full re-routing over the baseline corridors and kept when it improves the overall `(failed, bends, length)` score; repeats while any line routes badly; size-aware budget), the edge-alternative search (`optimize_edge_alternatives` — a line still routing badly (3+ bends, dashed) may reconnect its endpoints to edges **perpendicular** to its facing edges, never the opposite ones; the whole pipeline re-runs per candidate — the extension follows the swapped edges, the swapped line leaves the corridor stack — a swap kept only when the whole plan improves), the automatic rectangle extension (`effective_sizes`), `route_all` (the whole pipeline; the plan carries the effective sizes of its final assignment — `Document::reroute` renders them; dashed `fallback_points` — the corridor-line Z — when unroutable; memoized on the exact `(squares, lines)` input in a thread-local entry for the two most recent documents — the app queries it far more often than the document changes) |
 
 **Dependencies:** `eframe` 0.29, `egui_extras` 0.29 (with the `svg`
 feature), `rfd` 0.15 (native file dialogs), `serde` + `serde_json`
@@ -145,9 +145,20 @@ crossing, the corridor lines centered and stacked at the connection
 spacing — the diagonal pair's Z through the snapped middle column,
 the two lines between a pair landing on the centered corridor columns
 (the reported squares.svg regressions, short, long and offset
-corridors, both stack directions) —, the
+corridors, both stack directions) —, the distance-weighted detour
+(the worst line's riser at the closest feasible column to its
+corridor; the reported squares.svg's risers packing around the stack
+at the connection spacing, the whole plan the brute-force optimum), the
+slot-order search (the worst line of the reported squares.svg moving
+from its walled-in bottom slot to the top one — 2 bends, straight
+over the top), the edge-alternative search (the clearance detour
+reconnecting both endpoints to the perpendicular top edges — 2 bends
+instead of the U-shape's 4; the swapped line leaving the corridor
+stack — the remaining line re-stacking alone on the facing edges —
+and the extension reverting to the base sizes in the plan), the
 deterministic dashed fallbacks — a blocked stub → the direct
-connection, an unaligned pair → the corridor Z —, off-grid
+connection, an unaligned pair → the corridor Z (with the perpendicular
+edges sealed, pinning that the opposite edge is never tried) —, off-grid
 rectangles falling back, lines without a shape skipped, the effective
 sizes extending only the overflowing edges); the Add tool's "really held" ghost
 gate (`primary_really_held`: a real hold hides the ghost on the commit frame,

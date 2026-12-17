@@ -8,9 +8,10 @@
 //! it for the load (`ImageView::apply_load`).
 //!
 //! Every frame also runs [`Document::reroute`] — the router's automatic
-//! rectangle extension (`route_size`) is recomputed from the line
-//! counts, so it appears when an edge runs out of connection points and
-//! reverts when they are not needed anymore.
+//! rectangle extension (`route_size`) takes the sizes the routing plan
+//! was routed with, so it appears when an edge runs out of connection
+//! points (or an edge swap needs it) and reverts when they are not
+//! needed anymore.
 
 use eframe::egui;
 
@@ -138,13 +139,19 @@ impl Document {
 
     /// Recompute every rectangle's **router extension** (`route_size` —
     /// the second size value): the automatic resize that provides the
-    /// connection points the lines on its edges need
-    /// ([`crate::router::effective_sizes`]). Runs every frame (the top
-    /// of `ImageView::show_svg`), so the extension appears as soon as
-    /// an edge runs out of connection points and reverts as soon as it
-    /// does not need them anymore.
+    /// connection points the lines on its edges need. These are the
+    /// sizes the routing plan itself was routed with
+    /// ([`crate::router::route_all`]'s [`RoutePlan::sizes`](crate::router::RoutePlan::sizes))
+    /// — not a fresh count — so an edge the edge-alternative search
+    /// moved a line onto is extended exactly as the plan assumes (and a
+    /// swap that shrinks an edge back reverts it). Runs every frame
+    /// (the top of `ImageView::show_svg`), so the extension appears as
+    /// soon as an edge runs out of connection points and reverts as soon
+    /// as it does not need them anymore. [`route_all`] is memoized on the
+    /// document, so this costs nothing beyond a lookup once the plan is
+    /// warm.
     pub(crate) fn reroute(&mut self) {
-        let sizes = crate::router::effective_sizes(&self.squares, &self.lines);
+        let sizes = crate::router::route_all(&self.squares, &self.lines).sizes().to_vec();
         for (sq, size) in self.squares.iter_mut().zip(sizes) {
             sq.route_size = size;
         }

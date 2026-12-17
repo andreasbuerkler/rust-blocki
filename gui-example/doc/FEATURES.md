@@ -126,7 +126,12 @@ commit. **Routing rules** (the `router` module): lines follow a
 **5-unit routing grid** over the placeable region and are drawn as
 `<path>` elements below the squares in their own color — every line is
 connected between the two **facing edges** of its rectangles (the edge
-each faces along the dominant axis of the center-to-center direction);
+each faces along the dominant axis of the center-to-center direction) —
+**except when its route would be too complex** (3 or more bends, or no
+valid grid route): an endpoint may then reconnect to one of the two
+edges **perpendicular** to its facing edge (never the opposite one —
+the other two edges are always closer), when that improves the whole
+plan;
 they never cross or overlap another line (two lines never touch the
 same grid crossing), never overlap a rectangle and keep **5 units of
 distance** from it (the only exemption is the connection stub); the
@@ -140,19 +145,41 @@ between their bend legs as in their stub sections and the legs sit at
 the center of the gap; which line takes which line of the stack is
 chosen by simulation so every line lands on its corridor line — then
 shortest, deterministic; a route only bends off its corridor line
-when that line is blocked or taken by an earlier line); the line **leaves
+when that line is blocked or taken by an earlier line — and then
+**hugs it as closely as the occupancy allows** (the off-corridor
+penalty weighs the detour's distance, so a forced detour never
+settles far from the stack while a column beside it is free); the line **leaves
 each rectangle edge perpendicular** (a one-step stub) and its bends
 sit at least 5 units from the edge; the connection points are
 **equally spaced on an edge** — with several lines, all the gaps are
 equal: between the lines *and* between the lines and the edge ends,
-each gap a multiple of the grid step (one line → the middle); an edge
-that cannot provide the equal spacing extends the rectangle
-**auto-resizing in one direction only** (that axis to the smallest
-multiple of `5·(n+1)` at or above its length — the user-selected size
-is kept, the extension reverts when no longer needed); when no valid grid route
-exists the line is drawn **dashed**, connecting the two rectangles in
-the shortest way (the Z-shape's bends on the corridor line), not
-following the grid. Lines are saved
+each gap a multiple of the grid step (one line → the middle);
+**which line takes which slot on a shared edge is free and may be
+reordered** to route the lines better — a bounded search attacks
+every badly-routed line (3+ bends or dashed, worst first) in three
+phases: move it to each other slot on its edges; then — because a
+route threads the slots of *both* of a line's edges — move it to a
+slot on one edge *and* a slot on the other at once (the paired move);
+and — when no move of any bad line helps (they are walled in by the
+lines around them) — reorder those other lines around them; every
+candidate is kept when it improves the overall plan (no dashed line,
+then fewer total bends, then shorter total length), and the search
+repeats while any line still routes badly. A line that still routes
+badly afterwards may also **swap edges**: a second bounded search
+reconnects each bad line's endpoints to the edges **perpendicular** to
+their facing edges (never the opposite one — the perpendicular edges
+are always closer), re-running the whole pipeline per candidate — the
+auto-resize follows the swapped edges, the swapped line **leaves the
+corridor stack** (a line on a different edge cannot ride the facing
+gap's stack) and the remaining lines re-stack around it — and keeps a
+swap only when the whole plan improves, so a swap never dashes or
+worsens another line. An edge that cannot provide the equal spacing
+extends the rectangle **auto-resizing in one direction only** (that
+axis to the smallest multiple of `5·(n+1)` at or above its length —
+the user-selected size is kept, the extension reverts when no longer
+needed); when no valid grid route exists the line is drawn **dashed**,
+connecting the two rectangles in the shortest way (the Z-shape's bends
+on the corridor line), not following the grid. Lines are saved
 with the file (the line's color is part of the saved metadata; the
 route is derived at render time and not stored). While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
@@ -527,8 +554,10 @@ a button.
   drawn on top of it). Placed lines are emitted as `<path>` elements
   between the grid and the squares — below them — as the polyline
   `route_all` (the `router` module) produces: the least-bend grid route
-  between the two rectangles' equally spaced connection points on
-  their facing edges (perpendicular one-step stubs at the edges, 5
+  between the two rectangles' equally spaced connection points (on
+  their facing edges — or on **perpendicular** edges when the
+  edge-alternative search moved a too-complex route there; see the
+  Line-tool bullet), perpendicular one-step stubs at the edges, 5
   units of clearance from every rectangle, no shared grid crossing
   between lines, the lines keeping their connection spacing between
   their bend legs, dashed corridor-Z fallback when
@@ -583,16 +612,33 @@ a button.
   snapped gap middle; the stack direction chosen by a per-group
   simulation so every line lands on its corridor line) → one
   A\* per line in id order (state
-  `(crossing, direction)`, cost `bends × 10_000_000_000 + off-line
-  steps × 100_000 + steps` — least bends including the stub turns,
-  then the route hugging the line's corridor line — every step off it
-  pays `OFF_STEP_PENALTY`), Manhattan heuristic,
-  deterministic `(f, node, dir)` tie-break), each routed line marking
+  `(crossing, direction)`, cost `bends × 10_000_000_000 + off-corridor
+  distance × 100_000 + steps` — least bends including the stub turns,
+  then the route hugging the line's corridor line — every step pays
+  `OFF_STEP_PENALTY` times its distance from the corridor line, so a
+  forced detour hugs it as closely as possible, Manhattan heuristic
+  plus a one-bend lower bound when the goal is off the state's forward
+  ray — admissible, so it only prunes states that cannot beat the
+  optimal route — deterministic `(f, node, dir)` tie-break), each routed line marking
   its crossings occupied; a line without a valid route (blocked/occupied stub or no
   path) gets the dashed `fallback_points` shape (the straight segment
   when the connection points align, otherwise the Z with both bends on
-  the corridor line). `Document::reroute` runs the plan on every
-  `show_svg` — the routes are derived state, never stored.
+  the corridor line); a line still routing badly afterwards (3+ bends,
+  dashed) then goes through the **edge-alternative search**
+  (`optimize_edge_alternatives` — each bad line's endpoints reconnect
+  to edges **perpendicular** to their facing edges, never the opposite
+  ones; the whole pipeline re-runs per candidate — the extension
+  follows the swapped edges, the swapped line leaves the corridor
+  stack; a swap is kept only when the whole plan improves — and the
+  plan carries the effective sizes of its **final** assignment).
+  `Document::reroute` runs the plan on every `show_svg` — it sets each
+  rectangle's `route_size` from the plan's final sizes (so the
+  auto-resize follows swapped edges); the routes are derived state,
+  never stored. The plan is
+  **memoized** per exact document: the app queries it far more often
+  than the document changes (the line hit test on every pointer move,
+  the Line tool's live preview), and an unchanged document answers
+  from the memo instead of re-routing.
 - **Top button rows:** two rows — `button_rows(width)` (see
   *Buttons* above): row 1 (y 10–38, top right) is Minimize x 400–428
   (28×28), Fullscreen x 435–463 (28×28), Close x 470–498 (28×28) with
