@@ -21,7 +21,10 @@ mod input;
 mod layout;
 mod model;
 mod router;
+mod slotplan;
 mod svg;
+mod topology;
+mod trackplan;
 mod view;
 mod window;
 

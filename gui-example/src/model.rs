@@ -94,44 +94,6 @@ impl Rectangle {
     }
 }
 
-/// The edge of the line's `from` rectangle `a` the line leaves from
-/// (index 0 = left, 1 = right, 2 = top, 3 = bottom), and its `to`
-/// rectangle `c`'s key along that edge — `c.center.y` on a vertical
-/// edge, `c.center.x` on a horizontal one (the occupant ordering): the
-/// `from` rectangle always keeps the edge facing `c` along the
-/// **dominant axis** of the center-to-center direction — left/right
-/// when the centers share a row or differ more along x (a tie goes to
-/// x), top/bottom otherwise — so the segment leaving `a` is
-/// perpendicular to it.
-pub(crate) fn from_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
-    let dx = c.center.x - a.center.x;
-    let dy = c.center.y - a.center.y;
-    if dy == 0.0 || dx.abs() >= dy.abs() {
-        (if dx >= 0.0 { 1 } else { 0 }, c.center.y)
-    } else {
-        (if dy >= 0.0 { 3 } else { 2 }, c.center.x)
-    }
-}
-
-/// The edge of the line's `to` rectangle `a` the line lands on (index
-/// 0 = left, 1 = right, 2 = top, 3 = bottom), and its `from` rectangle
-/// `c`'s key along that edge — `c.center.y` on a vertical edge,
-/// `c.center.x` on a horizontal one (the occupant ordering): the
-/// complement of [`from_edge_and_key`] — the **facing edge** of `a`
-/// along the dominant axis: a line is always connected between two
-/// **facing edges** of its two rectangles, and the segment arriving at
-/// `a` is perpendicular to its edge (a tie between the axes goes to
-/// x).
-pub(crate) fn to_edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
-    let dx = a.center.x - c.center.x;
-    let dy = a.center.y - c.center.y;
-    if dy == 0.0 || dx.abs() >= dy.abs() {
-        (if dx >= 0.0 { 0 } else { 1 }, c.center.y)
-    } else {
-        (if dy >= 0.0 { 2 } else { 3 }, c.center.x)
-    }
-}
-
 /// The on-screen shape of a line — the polyline the router produced
 /// (see [`crate::router`]): its points, starting at the endpoint on the
 /// `from` rectangle and ending at the endpoint on the `to` rectangle

@@ -55,6 +55,25 @@ classDiagram
         +save_inputs() Vec2)
         +apply_load(squares: Vec~Rectangle~, lines: Vec~Line~, view: Rect) void
     }
+    class Rail {
+        -center: Pos2
+        -dir: Vec2
+        -half: f32
+        +point(t: f32) Pos2
+    }
+    class Slot {
+        -rail: Rail
+        -t: f32
+        +point() Pos2
+    }
+    class End {
+        -rect: usize
+        -other: Pos2
+    }
+    class Derived {
+        -assign: Vec~Option<[usize; 2]>~
+        -pos: Vec~[Option<f32>; 2]~
+    }
     class ScreenAids {
         -hint: Option~RectangleHint~
         -line_hint: Option~u32~
@@ -73,6 +92,24 @@ classDiagram
         -preview_line: Option~(u32, u32, egui::Color32)~
         +screen(aids: ScreenAids, lines: &'a [Line]) Self
         +save(lines: &'a [Line]) Self
+    }
+    class GapLine {
+        -id: u32
+        -canon_end: (f32, f32, usize)
+        -canon_coord: f32
+        -vertical: bool
+        -canon_axis: f32
+        -outward: f32
+        -far_axis: f32
+        -ideal: Option~f32~
+        -from_pos: Pos2
+        -from_stub: usize
+        -to_pos: Pos2
+        -to_stub: usize
+    }
+    class StubMouth {
+        -node: usize
+        -line: u32
     }
     class Feedback {
         +time: f64
@@ -98,7 +135,8 @@ classDiagram
         +mark(path: &[usize]) void
         +segment_free(from: usize, dir: usize) Option~usize~
         +neighbor(from: usize, dir: usize) Option~usize~
-        +find_path(start: usize, goal: usize, start_dir: usize, goal_dir: usize, corridor: Option~(bool, f32)~) Option~Vec<usize>~
+        +guard_hit(guard: &[(usize, i64)], node: usize) i64
+        +find_path(start: usize, goal: usize, start_dir: usize, goal_dir: usize, corridor: Option~(bool, f32)~, guard: &[(usize, i64)]) Option~Vec<usize>~
     }
     class Item {
         -rev_f: Reverse~i64~
@@ -258,6 +296,10 @@ classDiagram
         +is_full_screen(ctx: Context) bool
         +toggle_full_screen(ctx: Context) void
     }
+    class Topo {
+        -assign: Vec~Option<[usize; 2]>~
+        -dashed: Vec~bool~
+    }
     class PointerFrame {
         -primary_pressed: bool
         -primary_released: bool
@@ -299,6 +341,7 @@ classDiagram
     image_view_ImageView --> Document
     image_view_ImageView --> image_view_RenderState
     image_view_ImageView --> image_view_InteractionState
+    Slot --> Rail
     ScreenAids --> RectangleHint
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint

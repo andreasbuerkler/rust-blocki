@@ -10,13 +10,11 @@
 //! [`route_all`], the pipeline the app runs): grid routing with the
 //! least bends possible, perpendicular stubs one [`CLEARANCE`] (5)
 //! away from the rectangle edges, the keep-out spacing, the equally
-//! spaced connection points (with the extension that makes the equal
-//! spacing land on the grid), the automatic rectangle extension
-//! ([`effective_sizes`]), the crossing/overlap exclusion between two
-//! routed lines, the edge-alternative search (a badly-routed line may
-//! reconnect to perpendicular edges — and the plan carries the sizes
-//! of its final assignment), and the dashed fallback for the
-//! unroutable cases.
+//! spaced connection points in the boundary order of the center lines
+//! (with the extension that makes the equal spacing land on the grid),
+//! the automatic rectangle extension ([`effective_sizes`]), the
+//! crossing/overlap exclusion between two routed lines, and the dashed
+//! fallback for the unroutable cases.
 
 use super::*;
 use crate::model::INITIAL_SIDE;
@@ -118,8 +116,8 @@ fn the_route_keeps_the_clearance_from_a_blocking_rectangle() {
     // a → b along the row y 0..25, with c (50..75 × 0..25) in between:
     // the straight route would run straight through c — the line
     // instead detours around it, keeping CLEARANCE (5) from every
-    // point of c (the crossing exactly 5 away is the closest one
-    // allowed):
+    // point of c (the points exactly 5 away are the closest ones
+    // allowed — the route hugs c's keep-out boundary):
     let a = sq(1, 0.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
     let b = sq(2, 100.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
     let c = sq(3, 50.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
@@ -134,70 +132,79 @@ fn the_route_keeps_the_clearance_from_a_blocking_rectangle() {
         let too_close = 45.0 < p.x && p.x < 80.0 && -5.0 < p.y && p.y < 30.0;
         assert!(!too_close, "point {p:?} violates the clearance of c");
     }
-    // The U-shape around c used to cost 4 bends — the edge-alternative
-    // search now reconnects both endpoints to their rectangle's
-    // **top** edge (perpendicular to the facing right/left edges): the
-    // route runs along the row y = -5 — exactly CLEARANCE above c —
-    // with 2 bends:
-    assert_eq!(bends(&shape), 2);
+    // The detour around c is a U-shape with 4 bends (out of the row,
+    // along a clearance column, along a clearance row, back into the
+    // row) — the route touches c's keep-out boundary exactly 5 away:
+    assert_eq!(bends(&shape), 4);
+    assert!(
+        shape
+            .points
+            .iter()
+            .any(|p| p.x == 45.0 || p.x == 80.0 || p.y == 30.0 || p.y == -5.0),
+        "the detour hugs c's keep-out boundary: {:?}",
+        shape.points
+    );
     assert!(all_on_grid(&shape));
 }
 
 #[test]
-fn an_edge_swap_leaves_the_corridor_stack_and_reverts_the_extension() {
+fn two_lines_detour_around_a_blocker_on_opposite_sides() {
     // Two lines between the same facing pair (a's right, b's left),
-    // with the blocker c (50..75 × 0..25) in the gap: both lines
-    // detour around c with 4 bends each, and both rectangles extend
-    // to height 30 (two lines on the facing edges — the equal-spacing
-    // extension). The edge-alternative search reconnects line 1 to
-    // a's and b's **top** edges — 2 bends along the row y = -5 (the
-    // vertical stubs make the detour cheap); line 1 **leaves the
-    // corridor stack** (a swapped line cannot ride the facing gap's
-    // stack), so line 2 re-stacks **alone** on the facing edges
-    // (connection points at the middle, y = 15) and still detours
-    // below c with its 4 bends (the horizontal stubs force the extra
-    // direction changes) — and with one line gone from each facing
-    // edge, the extension **reverts** to the base sizes: the plan
-    // carries the sizes of its *final* assignment (not the baseline
-    // count):
+    // with the blocker c (50..75 × 0..25) in the gap: the topology
+    // keeps both lines on the facing edges (the center-line exits are
+    // the facing ones here), so both rectangles extend to height 30
+    // (the equal-spacing extension — two lines per facing edge) and
+    // the corridor stack spans the gap. Both columns of the stack sit
+    // inside c's keep-out, so both lines detour around c — the
+    // corridor simulation hands them **opposite** sides (line 1 above,
+    // line 2 below — the connection points one spacing apart at y 10
+    // and 20): no crossing, each hugging c's clearance, 4 bends each.
+    // The extension **stays** (the topology never moves a line off its
+    // facing edges — no swap to revert):
     let a = sq(1, 0.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
     let b = sq(2, 100.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
     let c = sq(3, 50.0, 0.0, INITIAL_SIDE, INITIAL_SIDE);
     let squares = [a, b, c];
     let l1 = line(1, 1, 2);
     let l2 = line(2, 2, 1);
-    // the baseline (facing edges, two lines each) extends both
-    // rectangles to height 30:
-    let base_sizes = effective_sizes(&squares, &[l1, l2]);
+    let sizes = effective_sizes(&squares, &[l1, l2]);
     assert_eq!(
-        base_sizes,
+        sizes,
         vec![egui::vec2(25.0, 30.0), egui::vec2(25.0, 30.0), egui::vec2(25.0, 25.0)]
     );
     let plan = route_all(&squares, &[l1, l2]);
-    // the plan carries the sizes of the **final** assignment: line 1
-    // swapped off the facing edges (top only, one line — no extension
-    // needed), line 2 alone on each facing edge (no extension):
-    assert_eq!(
-        plan.sizes(),
-        &[
-            egui::vec2(25.0, 25.0),
-            egui::vec2(25.0, 25.0),
-            egui::vec2(25.0, 25.0)
-        ]
-    );
+    // the plan carries the extended sizes — the topology keeps both
+    // lines on the facing edges, so the extension stays:
+    assert_eq!(plan.sizes(), sizes.as_slice());
     let s1 = plan.shape_of(&l1).expect("line 1 routes");
     let s2 = plan.shape_of(&l2).expect("line 2 routes");
     assert!(!s1.dashed && !s2.dashed);
-    // line 1 rides the top edges (perpendicular to the facing
-    // right/left edges — never the opposite ones):
-    assert_eq!(s1.points[0].y, 0.0);
-    assert_eq!(*s1.points.last().unwrap(), egui::pos2(115.0, 0.0));
-    assert_eq!(bends(&s1), 2);
-    // line 2 keeps the facing edges (alone now — the middle
-    // connection points; it runs b → a, so it starts on b's left
-    // edge) and detours below c:
-    assert_eq!(s2.points[0], egui::pos2(100.0, 15.0));
-    assert_eq!(*s2.points.last().unwrap(), egui::pos2(25.0, 15.0));
+    // line 1 (connection point y = 10 on both facing edges) detours
+    // **above** c — along the row y = −5, exactly CLEARANCE above it:
+    assert_eq!(
+        s1.points,
+        vec![
+            egui::pos2(25.0, 10.0),
+            egui::pos2(45.0, 10.0),
+            egui::pos2(45.0, -5.0),
+            egui::pos2(80.0, -5.0),
+            egui::pos2(80.0, 10.0),
+            egui::pos2(100.0, 10.0),
+        ]
+    );
+    // line 2 (y = 20 — the next connection point) detours **below** c:
+    assert_eq!(
+        s2.points,
+        vec![
+            egui::pos2(100.0, 20.0),
+            egui::pos2(80.0, 20.0),
+            egui::pos2(80.0, 30.0),
+            egui::pos2(45.0, 30.0),
+            egui::pos2(45.0, 20.0),
+            egui::pos2(25.0, 20.0),
+        ]
+    );
+    assert_eq!(bends(&s1), 4);
     assert_eq!(bends(&s2), 4);
     assert!(all_on_grid(&s1) && all_on_grid(&s2));
     for p1 in &s1.points {
@@ -832,8 +839,8 @@ fn the_reported_squares_svg_layout_routes_every_line_with_its_least_bends() {
         l6.points,
         vec![
             egui::pos2(40.0, 120.0),
-            egui::pos2(115.0, 120.0),
-            egui::pos2(115.0, 65.0),
+            egui::pos2(120.0, 120.0),
+            egui::pos2(120.0, 65.0),
             egui::pos2(160.0, 65.0),
         ],
         "line 6 routes straight through, riser hugging the stack"
@@ -843,8 +850,8 @@ fn the_reported_squares_svg_layout_routes_every_line_with_its_least_bends() {
         l7.points,
         vec![
             egui::pos2(45.0, 25.0),
-            egui::pos2(60.0, 25.0),
-            egui::pos2(60.0, 45.0),
+            egui::pos2(65.0, 25.0),
+            egui::pos2(65.0, 45.0),
             egui::pos2(70.0, 45.0),
         ],
         "line 7 no longer detours around rect 3"
@@ -864,5 +871,882 @@ fn the_reported_squares_svg_layout_routes_every_line_with_its_least_bends() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn the_reported_squares_svg_routes_every_line_solid() {
+    // The reported squares.svg: rect 1 (30..55 × 70..95), rect 2
+    // (70..95 × 25..50), rect 3 (55..80 × 130..155), two lines between
+    // each pair (1→2 ×2, 3→1 ×2, 3→2 ×2). Regression: rect 2's bottom
+    // edge carries four connection points (both the 1→2 and the 3→2
+    // bundle land there). Their order must be the **boundary order of
+    // the center lines** — the 1→2 lines exit the bottom edge at
+    // x ≈ 71.4 (left), the 3→2 lines at x ≈ 80.7 (right) — so the 1→2
+    // bundle takes the left slots (75, 80) and the 3→2 bundle the right
+    // ones (85, 90). The raw angular order reversed this (the bottom
+    // edge flips the angular order — y grows down), which put the 1→2
+    // corridor row (y = 55, the centered stack) straight through the
+    // 3→2 lines' stub crossings and dashed both of them. With the
+    // boundary order every line routes solid on the grid:
+    let squares = [
+        sq(1, 30.0, 70.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(2, 70.0, 25.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(3, 55.0, 130.0, INITIAL_SIDE, INITIAL_SIDE),
+    ];
+    let lines = [
+        line(1, 1, 2),
+        line(2, 1, 2),
+        line(3, 3, 1),
+        line(4, 3, 1),
+        line(5, 3, 2),
+        line(6, 3, 2),
+    ];
+    let plan = route_all(&squares, &lines);
+    for l in &lines {
+        let s = plan.shape_of(l).expect("shape");
+        assert!(!s.dashed, "line {} routes solid", l.id);
+        assert_eq!(bends(s), 2, "line {}: least bends", l.id);
+        assert!(all_on_grid(s), "line {} on the grid", l.id);
+    }
+    // The 3→2 bundle lands on rect 2's bottom edge **right** of the
+    // 1→2 bundle (the boundary order — where the center lines exit):
+    let s1 = plan.shape_of(&lines[0]).expect("line 1");
+    let s5 = plan.shape_of(&lines[4]).expect("line 5");
+    assert!(
+        s1.points.last().unwrap().x < s5.points.last().unwrap().x,
+        "the 1→2 bundle exits rect 2's bottom edge left of the 3→2 bundle"
+    );
+    // The exact routes (the previously-dashed 3→2 lines now ride the
+    // grid as corridor Zs, rows 80/85 of the band stack):
+    assert_eq!(
+        s5.points,
+        vec![
+            egui::pos2(70.0, 130.0),
+            egui::pos2(70.0, 80.0),
+            egui::pos2(85.0, 80.0),
+            egui::pos2(85.0, 50.0),
+        ]
+    );
+    // no two lines share a point (the router's no-touch invariant):
+    let shapes: Vec<&LineShape> = lines.iter().filter_map(|l| plan.shape_of(l)).collect();
+    for a in 0..shapes.len() {
+        for b in (a + 1)..shapes.len() {
+            for p1 in &shapes[a].points {
+                for p2 in &shapes[b].points {
+                    assert!(
+                        (p1.x - p2.x).abs() > 1e-3 || (p1.y - p2.y).abs() > 1e-3,
+                        "lines {} and {} share the point {p1:?}",
+                        lines[a].id,
+                        lines[b].id
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_reported_squares_svg_v2_routes_every_line_solid() {
+    // The reported squares.svg (the v0.3.2 document): rect 1 (-5..20 ×
+    // 70..95), rect 2 (120..145 × 70..95), rect 3 (55..80 × 75..105)
+    // between them on the same row, and the three bidirectional pairs
+    // (1↔2, 3↔2, 3↔1). The topology is planar (the triangle embeds —
+    // zero topological dashes) and an **all-solid grid plan exists**:
+    // the 1↔2 detour pair rides two parallel routes over rect 3 — the
+    // 2→1 line on the keep-out boundary row 5 above it (y = 70), the
+    // 1→2 line one row beyond that (y = 65). The slot-direction
+    // search finds it: the base order's ascending 1↔2 gap routes the
+    // 1→2 line first, whose over-the-top route plus the 3↔2 line's
+    // run island the 2→1 line's stub between them — flipping the
+    // gap's run (the 2→1 line first) leaves it the boundary row:
+    let squares = [
+        sq(1, -5.0, 70.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(2, 120.0, 70.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(3, 55.0, 75.0, INITIAL_SIDE, INITIAL_SIDE),
+    ];
+    let lines = [
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 3, 2),
+        line(4, 2, 3),
+        line(5, 3, 1),
+        line(6, 1, 3),
+    ];
+    let plan = route_all(&squares, &lines);
+    let solid_points: [(u32, Vec<egui::Pos2>); 6] = [
+        (
+            1,
+            vec![
+                egui::pos2(20.0, 75.0),
+                egui::pos2(45.0, 75.0),
+                egui::pos2(45.0, 65.0),
+                egui::pos2(90.0, 65.0),
+                egui::pos2(90.0, 75.0),
+                egui::pos2(120.0, 75.0),
+            ],
+        ), // over the top of rect 3, one row beyond the 2→1 line
+        (
+            2,
+            vec![
+                egui::pos2(120.0, 80.0),
+                egui::pos2(85.0, 80.0),
+                egui::pos2(85.0, 70.0),
+                egui::pos2(50.0, 70.0),
+                egui::pos2(50.0, 80.0),
+                egui::pos2(20.0, 80.0),
+            ],
+        ), // the keep-out boundary row 5 above rect 3
+        (
+            3,
+            vec![egui::pos2(80.0, 85.0), egui::pos2(120.0, 85.0)],
+        ), // straight
+        (
+            4,
+            vec![
+                egui::pos2(120.0, 90.0),
+                egui::pos2(85.0, 90.0),
+                egui::pos2(85.0, 95.0),
+                egui::pos2(80.0, 95.0),
+            ],
+        ),
+        (
+            5,
+            vec![egui::pos2(55.0, 85.0), egui::pos2(20.0, 85.0)],
+        ), // straight
+        (
+            6,
+            vec![
+                egui::pos2(20.0, 90.0),
+                egui::pos2(50.0, 90.0),
+                egui::pos2(50.0, 95.0),
+                egui::pos2(55.0, 95.0),
+            ],
+        ),
+    ];
+    for (id, points) in solid_points {
+        let l = lines.iter().find(|l| l.id == id).expect("line");
+        let s = plan.shape_of(l).expect("shape");
+        assert!(!s.dashed, "line {} routes solid", id);
+        assert!(all_on_grid(s), "line {} on the grid", id);
+        assert_eq!(s.points, points, "line {}", id);
+    }
+    // no two lines share a point:
+    let shapes: Vec<&LineShape> = lines.iter().filter_map(|l| plan.shape_of(l)).collect();
+    for a in 0..shapes.len() {
+        for b in (a + 1)..shapes.len() {
+            for p1 in &shapes[a].points {
+                for p2 in &shapes[b].points {
+                    assert!(
+                        (p1.x - p2.x).abs() > 1e-3 || (p1.y - p2.y).abs() > 1e-3,
+                        "lines {} and {} share the point {p1:?}",
+                        lines[a].id,
+                        lines[b].id
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_squares_svg_v2_plan_is_order_independent() {
+    // The same document under permuted line ids: the routing order
+    // (who gets the grid first) and the slot-direction search are
+    // functions of the geometry alone, so the outcome is invariant:
+    // **every line solid** under every permutation — the slot order's
+    // own id tie-break for the collinear 1↔2 center lines (the two
+    // lines' center lines are *identical*, [`crate::topology`]) may
+    // swap which line takes which slot, but the search evaluates both
+    // within-gap directions either way and finds the all-solid plan:
+    let squares = [
+        sq(1, -5.0, 70.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(2, 120.0, 70.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(3, 55.0, 75.0, INITIAL_SIDE, INITIAL_SIDE),
+    ];
+    let perms: [[u32; 6]; 4] = [
+        [1, 2, 3, 4, 5, 6], // identity
+        [6, 5, 4, 3, 2, 1], // reversed
+        [3, 1, 6, 2, 5, 4], // scrambled
+        [4, 6, 2, 5, 1, 3], // scrambled again
+    ];
+    for perm in perms {
+        let lines = [
+            line(perm[0], 1, 2),
+            line(perm[1], 2, 1),
+            line(perm[2], 3, 2),
+            line(perm[3], 2, 3),
+            line(perm[4], 3, 1),
+            line(perm[5], 1, 3),
+        ];
+        let plan = route_all(&squares, &lines);
+        for l in &lines {
+            let s = plan.shape_of(l).expect("shape");
+            assert!(!s.dashed, "ids {:?}: line {} routes solid", perm, l.id);
+            assert!(all_on_grid(s), "ids {:?}: line {} on the grid", perm, l.id);
+        }
+    }
+}
+
+#[test]
+fn the_reported_squares_svg_v3_routes_every_line_solid() {
+    // The reported squares.svg (the v0.3.3 document): rect 1 (10..35 ×
+    // 70..95), rect 2 (60..85 × 80..105), rect 3 (110..135 × 65..90)
+    // — the zig-zag row with rect 2 sitting below the 3↔1 center
+    // lines — and the three bidirectional pairs (2↔3, 3↔1, 1↔2). The
+    // all-solid plan: the 3↔1 pair runs over rect 2's keep-out and
+    // drops into the pocket between the two keep-outs (rect 1's
+    // boundary column x = 40, rect 2's x = 55). The slot-direction
+    // search flips the 3↔1 gap: in the base order the upper line's
+    // run along the keep-out boundary row (y = 75) plus the 1↔2
+    // pair's runs wall the lower line's stub pocket in:
+    let squares = [
+        sq(1, 10.0, 70.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(2, 60.0, 80.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(3, 110.0, 65.0, INITIAL_SIDE, INITIAL_SIDE),
+    ];
+    let lines = [
+        line(1, 2, 3),
+        line(2, 3, 1),
+        line(3, 1, 2),
+        line(4, 2, 3),
+        line(5, 3, 1),
+        line(6, 1, 2),
+    ];
+    let plan = route_all(&squares, &lines);
+    let solid_points: [(u32, Vec<egui::Pos2>); 6] = [
+        (
+            1,
+            vec![
+                egui::pos2(85.0, 90.0),
+                egui::pos2(90.0, 90.0),
+                egui::pos2(90.0, 80.0),
+                egui::pos2(110.0, 80.0),
+            ],
+        ),
+        (
+            2,
+            vec![
+                egui::pos2(110.0, 70.0),
+                egui::pos2(50.0, 70.0),
+                egui::pos2(50.0, 75.0),
+                egui::pos2(35.0, 75.0),
+            ],
+        ), // drops into the pocket at x = 50
+        (
+            3,
+            vec![
+                egui::pos2(35.0, 85.0),
+                egui::pos2(55.0, 85.0),
+                egui::pos2(55.0, 90.0),
+                egui::pos2(60.0, 90.0),
+            ],
+        ),
+        (
+            4,
+            vec![
+                egui::pos2(85.0, 100.0),
+                egui::pos2(95.0, 100.0),
+                egui::pos2(95.0, 85.0),
+                egui::pos2(110.0, 85.0),
+            ],
+        ),
+        (
+            5,
+            vec![
+                egui::pos2(110.0, 75.0),
+                egui::pos2(55.0, 75.0),
+                egui::pos2(55.0, 80.0),
+                egui::pos2(35.0, 80.0),
+            ],
+        ), // over rect 2's boundary row, drops at x = 55
+        (
+            6,
+            vec![
+                egui::pos2(35.0, 90.0),
+                egui::pos2(50.0, 90.0),
+                egui::pos2(50.0, 100.0),
+                egui::pos2(60.0, 100.0),
+            ],
+        ),
+    ];
+    for (id, points) in solid_points {
+        let l = lines.iter().find(|l| l.id == id).expect("line");
+        let s = plan.shape_of(l).expect("shape");
+        assert!(!s.dashed, "line {} routes solid", id);
+        assert!(all_on_grid(s), "line {} on the grid", id);
+        assert_eq!(s.points, points, "line {}", id);
+    }
+    // no two lines share a point:
+    let shapes: Vec<&LineShape> = lines.iter().filter_map(|l| plan.shape_of(l)).collect();
+    for a in 0..shapes.len() {
+        for b in (a + 1)..shapes.len() {
+            for p1 in &shapes[a].points {
+                for p2 in &shapes[b].points {
+                    assert!(
+                        (p1.x - p2.x).abs() > 1e-3 || (p1.y - p2.y).abs() > 1e-3,
+                        "lines {} and {} share the point {p1:?}",
+                        lines[a].id,
+                        lines[b].id
+                    );
+                }
+            }
+        }
+    }
+}
+#[test]
+fn the_reported_squares_svg_v5_routes_every_line_solid() {
+    // The reported squares.svg (the v0.3.3 document, the three rects
+    // back on the row: rect 1 (10..35 × 60..85), rect 2 (65..90 ×
+    // 60..85 — extended to height 30 for its two-per-edge lines),
+    // rect 3 (115..140 × 70..95)) and the three bidirectional pairs.
+    // The all-solid plan needs the **stub guard** (`stub_guard`): an
+    // all-solid plan exists (every line on its free bend count), but
+    // the 1↔2 line's riser tie-breaks onto its corridor column
+    // x = 45 — which runs straight through the 3↔1 upper line's
+    // approach cell (45,75) and the 3↔1 lower line's stub mouth
+    // (45,80) — and the 3↔1 upper line's descent tie-breaks onto
+    // x = 40, stepping onto the 3↔1 lower line's stub crossing
+    // (40,80). The guard (above the corridor preference, below a
+    // bend) pushes the riser to x = 50, the descent follows to
+    // x = 45 (its corridor column is closer there), and the lower
+    // 3→1 line runs underneath at x = 40:
+    let squares = [
+        sq(1, 10.0, 60.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(2, 65.0, 60.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(3, 115.0, 70.0, INITIAL_SIDE, INITIAL_SIDE),
+    ];
+    let lines = [
+        line(1, 1, 2),
+        line(2, 2, 3),
+        line(3, 3, 1),
+        line(4, 1, 2),
+        line(5, 2, 3),
+        line(6, 3, 1),
+    ];
+    let plan = route_all(&squares, &lines);
+    let solid_points: [(u32, Vec<egui::Pos2>); 6] = [
+        (
+            1,
+            vec![
+                egui::pos2(35.0, 65.0),
+                egui::pos2(60.0, 65.0),
+                egui::pos2(60.0, 70.0),
+                egui::pos2(65.0, 70.0),
+            ],
+        ),
+        (
+            2,
+            vec![
+                egui::pos2(90.0, 70.0),
+                egui::pos2(95.0, 70.0),
+                egui::pos2(95.0, 75.0),
+                egui::pos2(115.0, 75.0),
+            ],
+        ),
+        // under rect 2, drops into the pocket at x = 45:
+        (
+            3,
+            vec![
+                egui::pos2(115.0, 85.0),
+                egui::pos2(95.0, 85.0),
+                egui::pos2(95.0, 95.0),
+                egui::pos2(50.0, 95.0),
+                egui::pos2(50.0, 75.0),
+                egui::pos2(35.0, 75.0),
+            ],
+        ),
+        // the riser moved off the corridor column (the stub guard):
+        (
+            4,
+            vec![
+                egui::pos2(35.0, 70.0),
+                egui::pos2(55.0, 70.0),
+                egui::pos2(55.0, 80.0),
+                egui::pos2(65.0, 80.0),
+            ],
+        ),
+        (5, vec![egui::pos2(90.0, 80.0), egui::pos2(115.0, 80.0)]), // straight
+        // underneath everything, drops at x = 45:
+        (
+            6,
+            vec![
+                egui::pos2(115.0, 90.0),
+                egui::pos2(100.0, 90.0),
+                egui::pos2(100.0, 100.0),
+                egui::pos2(45.0, 100.0),
+                egui::pos2(45.0, 80.0),
+                egui::pos2(35.0, 80.0),
+            ],
+        ),
+    ];
+    for (id, points) in solid_points {
+        let l = lines.iter().find(|l| l.id == id).expect("line");
+        let s = plan.shape_of(l).expect("shape");
+        assert!(!s.dashed, "line {} routes solid", id);
+        assert!(all_on_grid(s), "line {} on the grid", id);
+        assert_eq!(s.points, points, "line {}", id);
+    }
+    // no two lines share a point:
+    let shapes: Vec<&LineShape> = lines.iter().filter_map(|l| plan.shape_of(l)).collect();
+    for a in 0..shapes.len() {
+        for b in (a + 1)..shapes.len() {
+            for p1 in &shapes[a].points {
+                for p2 in &shapes[b].points {
+                    assert!(
+                        (p1.x - p2.x).abs() > 1e-3 || (p1.y - p2.y).abs() > 1e-3,
+                        "lines {} and {} share the point {p1:?}",
+                        lines[a].id,
+                        lines[b].id
+                    );
+                }
+            }
+        }
+    }
+}
+
+
+#[test]
+fn the_checked_in_squares_svg_row_baseline() {
+    // The **baseline** of the checked-in squares.svg (step 0.1 of the
+    // virtual-line routing plan — see
+    // doc/PLAN_VIRTUAL_LINE_ROUTING.md): the three equal rects back on
+    // one row — rect 2 (10..35 × 75..100), rect 1 (85..110 × 75..100),
+    // rect 3 (155..180 × 75..100) — with the three bidirectional pairs
+    // (1↔2, 2↔3, 1↔3). The pin was set by the pre-virtual-line
+    // pipeline (3 of the 6 lines dashed — the 2→3 upper, both 1↔3
+    // lines); the **virtual-line clamp planning** (the current
+    // routing) is equal-or-better and the pin records it: the 2→3 line
+    // routes solid over the top (row 70) instead of dashed through
+    // rect 1's band, the 1↔2 upper line routes straight (the fan puts
+    // its slots in the topology's order), and the 1↔3 pair stays
+    // dashed (2 of the 6 lines). This test is updated only when the
+    // plan improves further.
+    let squares = [
+        sq(1, 85.0, 75.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(2, 10.0, 75.0, INITIAL_SIDE, INITIAL_SIDE),
+        sq(3, 155.0, 75.0, INITIAL_SIDE, INITIAL_SIDE),
+    ];
+    let lines = [
+        line(1, 1, 2),
+        line(2, 2, 3),
+        line(3, 3, 1),
+        line(4, 1, 2),
+        line(5, 2, 3),
+        line(6, 1, 3),
+    ];
+    let plan = route_all(&squares, &lines);
+    // rect 1 carries four per-edge lines → extends to height 30:
+    assert_eq!(plan.sizes(), &[egui::vec2(25.0, 30.0), egui::vec2(25.0, 25.0), egui::vec2(25.0, 25.0)]);
+    let pinned: [(u32, bool, Vec<egui::Pos2>); 6] = [
+        (1, false, vec![egui::pos2(85.0, 85.0), egui::pos2(35.0, 85.0)]),
+        (
+            2,
+            false,
+            vec![
+                egui::pos2(35.0, 80.0),
+                egui::pos2(80.0, 80.0),
+                egui::pos2(80.0, 70.0),
+                egui::pos2(115.0, 70.0),
+                egui::pos2(115.0, 80.0),
+                egui::pos2(155.0, 80.0),
+            ],
+        ),
+        (3, true, vec![egui::pos2(155.0, 85.0), egui::pos2(110.0, 85.0)]),
+        (
+            4,
+            false,
+            vec![
+                egui::pos2(85.0, 95.0),
+                egui::pos2(80.0, 95.0),
+                egui::pos2(80.0, 90.0),
+                egui::pos2(35.0, 90.0),
+            ],
+        ),
+        (
+            5,
+            false,
+            vec![
+                egui::pos2(35.0, 95.0),
+                egui::pos2(75.0, 95.0),
+                egui::pos2(75.0, 110.0),
+                egui::pos2(115.0, 110.0),
+                egui::pos2(115.0, 90.0),
+                egui::pos2(155.0, 90.0),
+            ],
+        ),
+        (6, true, vec![egui::pos2(110.0, 95.0), egui::pos2(155.0, 95.0)]),
+    ];
+    for (id, dashed, points) in pinned {
+        let l = lines.iter().find(|l| l.id == id).expect("line");
+        let s = plan.shape_of(l).expect("shape");
+        assert_eq!(s.dashed, dashed, "line {}", id);
+        assert_eq!(s.points, points, "line {}", id);
+    }
+}
+
+
+#[test]
+fn the_reported_squares_svg_v034_track_assignment_baseline() {
+    // The reported squares.svg (the v0.3.4 document): rect 1
+    // (100..125 × 35..60), rect 2 (30..55 × 105..130), rect 3
+    // (85..110 × 85..110), the three bidirectional pairs. The pin
+    // records the plan under the **band-based corridor spacing**: rect
+    // 2's right edge carries four per-edge lines (both the 1↔2 and the
+    // 2↔3 pair), so the stack counts all of them — one band of four
+    // tracks at the connection spacing 5, columns 65/70/75/80 — instead
+    // of two per-gap stacks of two at spacing 10 that collided. All 6
+    // lines route **solid**, each with 2 bends:
+    let squares = [
+        sq(1, 100.0, 35.0, 25.0, 25.0),
+        sq(2, 30.0, 105.0, 25.0, 25.0),
+        sq(3, 85.0, 85.0, 25.0, 25.0),
+    ];
+    let lines = [
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 1, 3),
+        line(4, 3, 1),
+        line(5, 2, 3),
+        line(6, 3, 2),
+    ];
+    let plan = route_all(&squares, &lines);
+    assert_eq!(plan.sizes(), &[egui::vec2(30.0, 30.0), egui::vec2(25.0, 25.0), egui::vec2(30.0, 30.0)]);
+    let pinned: [(u32, bool, Vec<egui::Pos2>); 6] = [
+        (
+            1,
+            false,
+            vec![
+                egui::pos2(100.0, 45.0),
+                egui::pos2(65.0, 45.0),
+                egui::pos2(65.0, 110.0),
+                egui::pos2(55.0, 110.0),
+            ],
+        ),
+        (
+            2,
+            false,
+            vec![
+                egui::pos2(55.0, 115.0),
+                egui::pos2(70.0, 115.0),
+                egui::pos2(70.0, 55.0),
+                egui::pos2(100.0, 55.0),
+            ],
+        ),
+        (
+            3,
+            false,
+            vec![
+                egui::pos2(110.0, 65.0),
+                egui::pos2(110.0, 70.0),
+                egui::pos2(95.0, 70.0),
+                egui::pos2(95.0, 85.0),
+            ],
+        ),
+        (
+            4,
+            false,
+            vec![
+                egui::pos2(105.0, 85.0),
+                egui::pos2(105.0, 80.0),
+                egui::pos2(120.0, 80.0),
+                egui::pos2(120.0, 65.0),
+            ],
+        ),
+        (
+            5,
+            false,
+            vec![
+                egui::pos2(55.0, 120.0),
+                egui::pos2(75.0, 120.0),
+                egui::pos2(75.0, 95.0),
+                egui::pos2(85.0, 95.0),
+            ],
+        ),
+        (
+            6,
+            false,
+            vec![
+                egui::pos2(85.0, 105.0),
+                egui::pos2(80.0, 105.0),
+                egui::pos2(80.0, 125.0),
+                egui::pos2(55.0, 125.0),
+            ],
+        ),
+    ];
+    for (id, dashed, points) in pinned {
+        let l = lines.iter().find(|l| l.id == id).expect("line");
+        let s = plan.shape_of(l).expect("shape");
+        assert_eq!(s.dashed, dashed, "line {}", id);
+        assert_eq!(s.points, points, "line {}", id);
+    }
+}
+
+
+
+#[test]
+fn the_reported_squares_svg_v034_plan_is_order_independent() {
+    // The reported layout under permuted line ids: the routing order,
+    // the slot-direction search and the repair layer's track
+    // assignment (line id only as the tie-break) are functions of the
+    // geometry alone, so the outcome is invariant — **every line
+    // solid**, each with 2 bends, under every permutation, and the
+    // **set of routed polylines** identical to the identity's: which
+    // line of a symmetric pair takes the outer track and which the
+    // inner may swap (the id tie-break), but the plan as a whole does
+    // not:
+    let squares = [
+        sq(1, 100.0, 35.0, 25.0, 25.0),
+        sq(2, 30.0, 105.0, 25.0, 25.0),
+        sq(3, 85.0, 85.0, 25.0, 25.0),
+    ];
+    let conns: [(u32, u32); 6] = [(1, 2), (2, 1), (1, 3), (3, 1), (2, 3), (3, 2)];
+    let perms: [[u32; 6]; 4] = [
+        [1, 2, 3, 4, 5, 6], // identity
+        [6, 5, 4, 3, 2, 1], // reversed
+        [3, 1, 6, 2, 5, 4], // scrambled
+        [4, 6, 2, 5, 1, 3], // scrambled again
+    ];
+    let mut identity: Option<Vec<(f32, f32)>> = None;
+    for perm in perms {
+        let lines: Vec<Line> = conns
+            .iter()
+            .enumerate()
+            .map(|(k, &(f, t))| line(perm[k], f, t))
+            .collect();
+        let plan = route_all(&squares, &lines);
+        let mut pts: Vec<(f32, f32)> = Vec::new();
+        for l in &lines {
+            let s = plan.shape_of(l).expect("shape");
+            assert!(!s.dashed, "ids {:?}: line {} routes solid", perm, l.id);
+            assert!(all_on_grid(s), "ids {:?}: line {} on the grid", perm, l.id);
+            assert_eq!(bends(s), 2, "ids {:?}: line {} keeps 2 bends", perm, l.id);
+            pts.extend(s.points.iter().map(|p| (p.x, p.y)));
+        }
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        match &identity {
+            None => identity = Some(pts),
+            Some(base) => assert_eq!(
+                &pts, base,
+                "ids {:?}: the set of routed polylines matches the identity's", perm
+            ),
+        }
+    }
+}
+
+#[test]
+fn the_reported_squares_svg_v035_track_assignment_baseline() {
+    // The reported squares.svg (the v0.3.5 document): rect 1
+    // (35..65 × 100..130), rect 2 (40..70 × 45..75), rect 3
+    // (105..130 × 40..65), the three bidirectional pairs. The pin was
+    // set by the **band-based corridor spacing**: rect 3's left edge
+    // carries four per-edge lines (both the 1↔3 and the 2↔3 pair land
+    // there), so the track band between the two rectangles counts all
+    // of them — one stack of four tracks at the connection spacing 5,
+    // columns 80/85/90/95, nested in the stubs' order on the shared
+    // edge — instead of two per-gap stacks of two at spacing 10 that
+    // collided in the same columns (the 3→2 line's corridor lay inside
+    // the zone walled by the 1↔3 pair's legs, and every A* order dashed
+    // it). All 6 lines route **solid**, each with 2 bends:
+    let squares = [
+        sq(1, 35.0, 100.0, 25.0, 25.0),
+        sq(2, 40.0, 45.0, 25.0, 25.0),
+        sq(3, 105.0, 40.0, 25.0, 25.0),
+    ];
+    let lines = [
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 1, 3),
+        line(4, 3, 1),
+        line(5, 2, 3),
+        line(6, 3, 2),
+    ];
+    let plan = route_all(&squares, &lines);
+    assert_eq!(plan.sizes(), &[egui::vec2(30.0, 30.0), egui::vec2(30.0, 30.0), egui::vec2(25.0, 25.0)]);
+    let pinned: [(u32, bool, Vec<egui::Pos2>); 6] = [
+        (
+            1,
+            false,
+            vec![
+                egui::pos2(45.0, 100.0),
+                egui::pos2(45.0, 85.0),
+                egui::pos2(50.0, 85.0),
+                egui::pos2(50.0, 75.0),
+            ],
+        ),
+        (
+            2,
+            false,
+            vec![
+                egui::pos2(60.0, 75.0),
+                egui::pos2(60.0, 95.0),
+                egui::pos2(55.0, 95.0),
+                egui::pos2(55.0, 100.0),
+            ],
+        ),
+        (
+            3,
+            false,
+            vec![
+                egui::pos2(65.0, 110.0),
+                egui::pos2(90.0, 110.0),
+                egui::pos2(90.0, 55.0),
+                egui::pos2(105.0, 55.0),
+            ],
+        ),
+        (
+            4,
+            false,
+            vec![
+                egui::pos2(105.0, 60.0),
+                egui::pos2(95.0, 60.0),
+                egui::pos2(95.0, 120.0),
+                egui::pos2(65.0, 120.0),
+            ],
+        ),
+        (
+            5,
+            false,
+            vec![
+                egui::pos2(70.0, 55.0),
+                egui::pos2(80.0, 55.0),
+                egui::pos2(80.0, 45.0),
+                egui::pos2(105.0, 45.0),
+            ],
+        ),
+        (
+            6,
+            false,
+            vec![
+                egui::pos2(105.0, 50.0),
+                egui::pos2(85.0, 50.0),
+                egui::pos2(85.0, 65.0),
+                egui::pos2(70.0, 65.0),
+            ],
+        ),
+    ];
+    for (id, dashed, points) in pinned {
+        let l = lines.iter().find(|l| l.id == id).expect("line");
+        let s = plan.shape_of(l).expect("shape");
+        assert_eq!(s.dashed, dashed, "line {}", id);
+        assert_eq!(s.points, points, "line {}", id);
+    }
+}
+
+#[test]
+fn the_reported_squares_svg_v035_plan_is_order_independent() {
+    // The v0.3.5 layout under permuted line ids: the routing order,
+    // the slot-direction search and the band grouping are functions of
+    // the geometry alone (the line id only the collinear tie-break), so
+    // the outcome is invariant — **every line solid**, each with 2
+    // bends, under every permutation, and the **set of routed
+    // polylines** identical to the identity's (which line of a
+    // symmetric pair takes which track may swap via the id tie-break,
+    // the plan as a whole does not):
+    let squares = [
+        sq(1, 35.0, 100.0, 25.0, 25.0),
+        sq(2, 40.0, 45.0, 25.0, 25.0),
+        sq(3, 105.0, 40.0, 25.0, 25.0),
+    ];
+    let conns: [(u32, u32); 6] = [(1, 2), (2, 1), (1, 3), (3, 1), (2, 3), (3, 2)];
+    let perms: [[u32; 6]; 4] = [
+        [1, 2, 3, 4, 5, 6], // identity
+        [6, 5, 4, 3, 2, 1], // reversed
+        [3, 1, 6, 2, 5, 4], // scrambled
+        [4, 6, 2, 5, 1, 3], // scrambled again
+    ];
+    let mut identity: Option<Vec<(f32, f32)>> = None;
+    for perm in perms {
+        let lines: Vec<Line> = conns
+            .iter()
+            .enumerate()
+            .map(|(k, &(f, t))| line(perm[k], f, t))
+            .collect();
+        let plan = route_all(&squares, &lines);
+        let mut pts: Vec<(f32, f32)> = Vec::new();
+        for l in &lines {
+            let s = plan.shape_of(l).expect("shape");
+            assert!(!s.dashed, "ids {:?}: line {} routes solid", perm, l.id);
+            assert!(all_on_grid(s), "ids {:?}: line {} on the grid", perm, l.id);
+            assert_eq!(bends(s), 2, "ids {:?}: line {} keeps 2 bends", perm, l.id);
+            pts.extend(s.points.iter().map(|p| (p.x, p.y)));
+        }
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        match &identity {
+            None => identity = Some(pts),
+            Some(base) => assert_eq!(
+                &pts, base,
+                "ids {:?}: the set of routed polylines matches the identity's", perm
+            ),
+        }
+    }
+}
+
+
+#[test]
+fn diag_squares_svg() {
+    let squares = [
+        sq(1, 30.0, 95.0, 25.0, 25.0),
+        sq(2, -10.0, 20.0, 90.0, 25.0),
+        sq(3, 95.0, 45.0, 25.0, 25.0),
+    ];
+    let lines = [
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 1, 3),
+        line(4, 3, 1),
+        line(5, 2, 3),
+        line(6, 3, 2),
+    ];
+    let (assign, topo_dashed, order) = assignments(&squares, &lines);
+    for li in 0..lines.len() {
+        println!(
+             "line {}: {:?}->{:?} assign={:?} topo_dashed={}",
+            lines[li].id, lines[li].from, lines[li].to,
+            assign[li].map(|a| (a.from_edge as u8, a.to_edge as u8)),
+            topo_dashed[li]
+        );
+    }
+    let eff = effective_sizes_from(&squares, &lines, &assign);
+    let eff_rects: Vec<egui::Rect> = squares
+        .iter()
+        .zip(&eff)
+        .map(|(sq, e)| egui::Rect::from_min_size(sq.base_rect().min, *e))
+        .collect();
+    let eff_by_id: HashMap<u32, egui::Rect> = squares.iter().zip(&eff_rects).map(|(s, r)| (s.id, *r)).collect();
+    println!("eff_rects: {:?}", eff_rects);
+    let groups = slot_groups(&squares, &lines, &assign, &order);
+    let conns = connection_points_from(&groups, &eff_rects, lines.len());
+    for li in 0..lines.len() {
+        println!("line {} conns: {:?} {:?}", lines[li].id,
+            conns[li].0.as_ref().map(|c| c.pos), conns[li].1.as_ref().map(|c| c.pos));
+    }
+    let slots = gap_slots(&lines, &assign, &topo_dashed, &conns, &eff_by_id);
+    for li in 0..lines.len() {
+        println!("line {} slots: {:?}", lines[li].id, slots[li].as_ref().map(|(ends, c)| (c, ends.iter().map(|(a,b,d)| (a,b,*d as i32)).collect::<Vec<_>>() )));
+    }
+    let base_order = routing_order(&lines, &assign, &topo_dashed, &conns, &eff_rects, &slots);
+    println!("base_order: {:?}", base_order.iter().copied().map(|li| lines[li].id).collect::<Vec<_>>());
+    let order = best_order(&lines, &assign, &topo_dashed, &conns, &eff_rects, &eff_by_id, &base_order, &slots);
+    println!("best_order: {:?}", order.iter().copied().map(|li| lines[li].id).collect::<Vec<_>>());
+    let corridors = corridor_targets(&lines, &assign, &topo_dashed, &eff_by_id, &eff_rects, &conns, &order);
+    for li in 0..lines.len() {
+        println!("line {} corridor: {:?}", lines[li].id, corridors[li]);
+    }
+    let shapes = route_pass(
+        &lines, &assign, &topo_dashed, &eff_by_id, &conns, &corridors, &order,
+        &HashMap::new(), RoutingGrid::new(&eff_rects),
+    );
+    for l in &lines {
+        if let Some(s) = shapes.get(&l.id) {
+            println!("line {} dashed={} points={:?}", l.id, s.dashed, s.points);
+        }
+    }
+    // track plan repair
+    let (gap_lines, mouths) = track_inputs(&lines, &assign, &topo_dashed, &conns, &eff_by_id, &slots, &corridors);
+    let (predicted, _grid) = crate::trackplan::predict(&eff_rects, &gap_lines, &mouths);
+    println!("trackplan predicted keys: {:?}", predicted.keys().collect::<Vec<_>>());
+    for (id, s) in &predicted {
+        println!("predicted {} points={:?}", id, s.points);
     }
 }

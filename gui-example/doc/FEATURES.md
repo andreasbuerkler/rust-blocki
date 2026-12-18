@@ -122,64 +122,86 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     allowed — each gets its own slot on the shared edges. The tool only *adds* lines — removing a placed line is the Delete
     tool's job. A new line gets the **Color** tool's currently selected
 color, and the dashed preview shows it (at 50% opacity) before the
-commit. **Routing rules** (the `router` module): lines follow a
-**5-unit routing grid** over the placeable region and are drawn as
-`<path>` elements below the squares in their own color — every line is
-connected between the two **facing edges** of its rectangles (the edge
-each faces along the dominant axis of the center-to-center direction) —
-**except when its route would be too complex** (3 or more bends, or no
-valid grid route): an endpoint may then reconnect to one of the two
-edges **perpendicular** to its facing edge (never the opposite one —
-the other two edges are always closer), when that improves the whole
-plan;
-they never cross or overlap another line (two lines never touch the
-same grid crossing), never overlap a rectangle and keep **5 units of
-distance** from it (the only exemption is the connection stub); the
-route has **as few bends as possible** (an A\* search — least bends,
-then the route hugging the line's **corridor line** — the lines
-between a pair **stay the same distance apart along their whole
-paths**: their corridor lines form a stack at the **connection
-spacing**, **centered in the facing edges' gap** (a lone line on the
-gap's snapped middle), so the distance between two lines is the same
-between their bend legs as in their stub sections and the legs sit at
-the center of the gap; which line takes which line of the stack is
-chosen by simulation so every line lands on its corridor line — then
-shortest, deterministic; a route only bends off its corridor line
-when that line is blocked or taken by an earlier line — and then
-**hugs it as closely as the occupancy allows** (the off-corridor
-penalty weighs the detour's distance, so a forced detour never
-settles far from the stack while a column beside it is free); the line **leaves
-each rectangle edge perpendicular** (a one-step stub) and its bends
-sit at least 5 units from the edge; the connection points are
-**equally spaced on an edge** — with several lines, all the gaps are
-equal: between the lines *and* between the lines and the edge ends,
-each gap a multiple of the grid step (one line → the middle);
-**which line takes which slot on a shared edge is free and may be
-reordered** to route the lines better — a bounded search attacks
-every badly-routed line (3+ bends or dashed, worst first) in three
-phases: move it to each other slot on its edges; then — because a
-route threads the slots of *both* of a line's edges — move it to a
-slot on one edge *and* a slot on the other at once (the paired move);
-and — when no move of any bad line helps (they are walled in by the
-lines around them) — reorder those other lines around them; every
-candidate is kept when it improves the overall plan (no dashed line,
-then fewer total bends, then shorter total length), and the search
-repeats while any line still routes badly. A line that still routes
-badly afterwards may also **swap edges**: a second bounded search
-reconnects each bad line's endpoints to the edges **perpendicular** to
-their facing edges (never the opposite one — the perpendicular edges
-are always closer), re-running the whole pipeline per candidate — the
-auto-resize follows the swapped edges, the swapped line **leaves the
-corridor stack** (a line on a different edge cannot ride the facing
-gap's stack) and the remaining lines re-stack around it — and keeps a
-swap only when the whole plan improves, so a swap never dashes or
-worsens another line. An edge that cannot provide the equal spacing
-extends the rectangle **auto-resizing in one direction only** (that
-axis to the smallest multiple of `5·(n+1)` at or above its length —
-the user-selected size is kept, the extension reverts when no longer
-needed); when no valid grid route exists the line is drawn **dashed**,
-connecting the two rectangles in the shortest way (the Z-shape's bends
-on the corridor line), not following the grid. Lines are saved
+commit. **Routing rules** (the `router` + `topology` + `slotplan`
+modules): lines follow a
+ **5-unit routing grid** over the placeable region and are drawn as
+ `<path>` elements below the squares in their own color — **which edges a
+ line connects, and whether it can be connected at all, is decided by the
+ topology** (the connection-graph formulation of *Shortest Non-Crossing
+ Walks in the Plane*, Erickson & Nayyeri — the `topology` module): every
+ endpoint keeps the edge its rectangle's **center-to-center segment
+ exits** through (for equal-sized rectangles the facing edge, for
+ elongated ones the genuinely closer edge — the segment leaving and
+ arriving at a rectangle is perpendicular to its edge), and a line the
+ connection graph's rotation system shows **no non-crossing walk** for
+ (the planarity decision — face-traced rotation system + Euler check,
+ repaired greedily by dashing the involved lines) is drawn **dashed** —
+ the largest routable subset stays solid. The **slot planning** (the
+ `slotplan` module — the virtual-line approach) then derives *where*
+ each endpoint sits: every endpoint gets a slot on the rail through
+ its rectangle's center (perpendicular to the center-to-center
+ segment); the slots are fanned in rotation order and **clamped** —
+ a slot whose temporary line crosses a foreign one slides to its
+ nearest conflict-free position, or displaces the crossing-causing
+ line's slot instead — and the connection points' order is derived
+ from where the clamped temporary lines cross the boundaries. The
+ topology's exit edges are the invariant (a line whose derived exits
+ disagree falls back to them), and a layout the planning cannot
+ resolve falls back whole to the pre-planning behavior;
+ they never cross or overlap another line (two lines never touch the
+ same grid crossing), never overlap a rectangle and keep **5 units of
+ distance** from it (the only exemption is the connection stub); the
+ route has **as few bends as possible** (an A\* search — least bends,
+ then the route hugging the line's **corridor line** — the lines
+ crossing the same **track band** (the union of the gaps sharing a
+ (rectangle, edge) endpoint — the **number of lines routed between
+ the facing edges fixes the required spacing between the tracks**, not
+ one gap's share) **stay the same distance apart along their whole
+ paths**: their corridor lines form a stack at the **connection
+ spacing**, **centered in the band** (a lone line on the band's snapped
+ middle; a line on non-opposing edges has no corridor), so the distance
+ between two lines is the same
+ between their bend legs as in their stub sections and the legs sit at
+ the center of the band; which line takes which line of the stack is
+ chosen by simulation — the stack in routing order, reversed, and on a
+ shared edge the stub nesting and its reverse — so every line lands on
+ its corridor line — then
+ shortest, deterministic; a route only bends off its corridor line
+ when that line is blocked or taken by an earlier line — and then
+ **hugs it as closely as the occupancy allows** (the off-corridor
+ penalty weighs the detour's distance, so a forced detour never
+ settles far from the stack while a column beside it is free); the line **leaves
+ each rectangle edge perpendicular** (a one-step stub) and its bends
+ sit at least 5 units from the edge; the connection points are
+ **equally spaced on an edge** — with several lines, all the gaps are
+ equal: between the lines *and* between the lines and the edge ends,
+ each gap a multiple of the grid step (one line → the middle);
+  **which line takes which slot on a shared edge is the slot
+  planning's derived order** — the coordinate along the edge at which
+  each endpoint's temporary line crosses it (ties by the line id) —
+  which by construction reproduces the **boundary order of the center
+  lines** (`slot_projection` — the coordinate along the edge at which
+  each center-to-center segment crosses it: the rotation system's
+  cyclic order linearized at the edge, so the stubs sit where the
+  center lines actually exit and never twist — *not* the raw angular
+  order, which the bottom edge reverses; also the planning's fallback
+  order). An
+  edge that cannot provide the equal spacing
+ extends the rectangle **auto-resizing in one direction only** (that
+ axis to the smallest multiple of `5·(n+1)` at or above its length —
+ the user-selected size is kept, the extension reverts when no longer
+ needed); when the A\* search cannot route a layout solid at all
+ (its first-come-first-served artifact — the reported squares.svg
+ v0.3.4; the v0.3.5 layout the band spacing fixed directly), the
+ **predictive track assignment** (`trackplan` module) repairs it — the gap lines' bends are assigned, not searched (pass 1
+ corridor-aimed, pass 2 outward-nesting, all-or-nothing; tracks shared
+ only across disjoint leg spans, never across a neighbour's stub
+ mouth) — and the predicted plan wins only where it routes strictly
+ fewer lines dashed, so a layout the search routes solid never changes
+ (**no regression possible**); when no valid grid route exists the
+ line is drawn **dashed**, connecting the two rectangles in the
+ shortest way (the Z-shape's bends on the corridor line), not
+ following the grid. Lines are saved
 with the file (the line's color is part of the saved metadata; the
 route is derived at render time and not stored). While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
@@ -273,7 +295,7 @@ route is derived at render time and not stored). While Line is active, the curso
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.3.0`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.3.5`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -513,13 +535,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.3.0"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.3.5"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.3.0"`); otherwise the file name
+  fresh session reads `"not saved — 0.3.5"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -555,14 +577,12 @@ a button.
   between the grid and the squares — below them — as the polyline
   `route_all` (the `router` module) produces: the least-bend grid route
   between the two rectangles' equally spaced connection points (on
-  their facing edges — or on **perpendicular** edges when the
-  edge-alternative search moved a too-complex route there; see the
+  their topology-assigned edges (the center-line exits — see the
   Line-tool bullet), perpendicular one-step stubs at the edges, 5
   units of clearance from every rectangle, no shared grid crossing
   between lines, the lines keeping their connection spacing between
-  their bend legs, dashed corridor-Z fallback when
-  unroutable — see the
-  Line-tool bullet), compressed to its corners, in the line's own
+  their bend legs, dashed corridor-Z fallback when unroutable — see
+  the Line-tool bullet), compressed to its corners, in the line's own
   color @ `LINE_WIDTH`; a line with a missing endpoint is skipped. With the Line tool active, the pending
   rectangle gets the pending-endpoint fill (`FILL_PENDING`) and a dashed
   preview line from it
@@ -589,6 +609,55 @@ a button.
   transparent and the panel shows through. The grid is emitted only for the
   on-screen render (`build_screen_svg`); the saved file is built by
   `build_save_svg` (squares and lines).
+- **Topology (`topology` module):** *where* the endpoints sit and *which*
+  lines can connect at all — the polynomial part of the connection-graph
+  formulation in *Shortest Non-Crossing Walks in the Plane* (Erickson &
+  Nayyeri): `plan(squares, lines)` builds the **connection graph** (a
+  node per rectangle, an arc per line) with the **rotation system** of
+  each node's incident arcs in the counterclockwise angular order of the
+  directions to the other endpoint's center (ties by line id — reversed
+  at the arc's `to` endpoint, so a collinear bundle embeds as a bigon
+  chain and stays planar), decides **planarity** by tracing the faces of
+  the rotation system (the dart permutation) and checking the Euler
+  count `F = 2 − V + E` per connected component — non-crossing walks
+  exist iff the graph is planar — and **repairs** a non-planar graph by
+  dashing the first line whose removal restores planarity (or, when no
+  single removal helps, the most-connected line; deterministic), so only
+  the topologically involved lines go dashed. It also assigns every
+  line's **exit edges** (`exit_edge` — the edge the center-to-center
+  segment leaves its rectangle through; ties go to the vertical edge)
+  and exposes the **slot angle** (`slot_angle` — the rotation system's
+  cyclic order) and the **slot projection** (`slot_projection` — the
+  boundary order of the center lines on an edge, which the connection
+  points follow). The full paper algorithm (shortest
+  non-crossing walks) is doubly-exponential in the hole number and is
+  **not** run per preview frame — only this polynomial decision is.
+- **Slot planning (`slotplan` module):** the virtual-line approach —
+  *where* on each edge the endpoints sit. `clamp_slots(squares, lines,
+  active)` runs the continuous planning phase: every endpoint gets a
+  **slot** on its **rail** (the line through the rectangle's center,
+  perpendicular to the center-to-center segment, clipped to the base
+  rectangle, parameterized `t ∈ [−1, 1]`); the slots of a fan group
+  (the endpoints sharing a rail line) spread in the rotation order
+  around the center line's boundary crossing, each kept inside its
+  **stable window** (the `t`s where the derivation still exits through
+  the topology's edge — one-sided at a corner exit, where the group
+  instead stays coincident); a **sweep** then resolves the conflicts —
+  a real segment–segment crossing of a slot's temporary line with a
+  foreign one: the slot slides to the midpoint of its nearest
+  conflict-free rail interval (the critical parameters subdivide the
+  rail; a rotational-sweep argument), and when no interval is free the
+  crossing-causing line's nearer slot is displaced instead. Fully
+  overlapping temporary lines (a bundle on its center line) are not a
+  conflict — the router separates them at the connection points. The
+  lines are processed in line-id order (order independence); a stuck
+  sweep or a blocked displacement fails the planning (`None` — the
+  caller falls back to the pre-planning behavior). `derive(...)`
+  turns the clamped slots into the router's input: per line the
+  `(from_edge, to_edge)` pair (where each endpoint's temporary line
+  crosses the base boundary — enforced to equal the topology's exit
+  edges) and per endpoint the crossing coordinate (the slot order,
+  ties by the line id).
 - **Routing (`router` module):** the line-routing engine — a
   `RoutingGrid` over the placeable region `[-240, 400]²` at
   `GRID_STEP = 5` (129×129 crossings) held in **byte arrays**: one byte
@@ -597,7 +666,9 @@ a button.
   and its required spacing) and one per crossing (`crossings`: occupied
   by a routed line — the "no shared crossing" rule). `route_all` runs
   the whole pipeline per SVG build (also every line hit test and Line
-  preview): facing-edge assignment on the base geometry → the effective
+  preview): the **topology plan** (`topology::plan` — the exit-edge
+  assignment and the topologically dashed lines, on the base geometry) →
+  the effective
   sizes (several lines on one edge are equally spaced — all gaps
   equal, line-to-line *and* line-to-edge, each a grid multiple — so an
   edge with `n ≥ 2` lines extends to the smallest multiple of
@@ -605,40 +676,100 @@ a button.
   placement under the capacity rule: an edge of length `L` offers
   `L/5 − 1` interior connection points, overflow extends that axis to
   `5·(n+1)` — right/bottom edges extend the height, top/bottom the
-  width) → the equally spaced, grid-snapped connection points → the
-  **corridor lines** (`corridor_targets` — the lines between one
-  rectangle pair stacked at the connection spacing `L/(n+1)` of the
-  shorter facing edge, **centered in the gap**; a lone line on the
-  snapped gap middle; the stack direction chosen by a per-group
-  simulation so every line lands on its corridor line) → one
-  A\* per line in id order (state
+  width) → the equally spaced, grid-snapped connection points **in the
+  slot planning's derived order** (the temporary lines' boundary
+  crossings, ties by the line id — `slot_projection` for the inactive
+  lines and the planning's fallback) → the
+  **corridor lines** (`corridor_targets` — the lines crossing the same
+  **gap** (the same pair of opposing rectangle edges, either direction)
+  stacked at the connection spacing `L/(n+1)` of the
+  shorter edge, **centered in the gap**; a lone line on the
+  snapped gap middle; a line on non-opposing edges or a topologically
+  dashed one has no corridor; the stack direction chosen by a per-group
+  simulation so every line lands on its corridor line) → the
+  **routing order** (`routing_order` — each gap's lines routed
+  **together** in the gap's canonical order (ungrouped lines first),
+  the least-free line of a gap first (the bends of its route in the
+  *empty* grid — the rectangles' keep-outs only, one A* per line; a
+  gap stays contiguous, the freedom pass never splits it — the
+  reported squares.svg v4: the 3→1 line whose every free route bends
+  around the moved rectangle used to sort behind its own slot
+  neighbour and out of the gap's block, and its stub pocket went
+  dashed), then the **slot order** on its canonical edge — refined by the
+  **slot-direction search** (`best_order`: each multi-line gap's run
+  reversed or not, every combination evaluated with a full simulated
+  pass, the one routing the most lines solid winning, ties keeping the
+  base order — a function of the geometry alone, never of the creation
+  order, so the plan is **order independent**: each gap's lines claim
+  their block's grid together (the least-free line of a gap first — a
+  line whose free route is straight has no detour room, its stub sits
+  where a detour around the blocking rectangle must turn), and no
+  single within-gap slot direction can be
+  right for every layout — a gap whose corridor-preferred routes wall
+  a slot neighbour's stub in (the reported squares.svg v2/v3) is
+  searched in both directions, a gap whose lines stay near their slots
+  (the earlier reported layouts) keeps the base order) → one
+  A\* per line in that order (state
   `(crossing, direction)`, cost `bends × 10_000_000_000 + off-corridor
-  distance × 100_000 + steps` — least bends including the stub turns,
-  then the route hugging the line's corridor line — every step pays
-  `OFF_STEP_PENALTY` times its distance from the corridor line, so a
-  forced detour hugs it as closely as possible, Manhattan heuristic
+  distance × 100_000 + stub-guard hits × 200_000 + steps` — least
+  bends including the stub turns, then the route hugging the line's
+  corridor line — every step pays `OFF_STEP_PENALTY` times its
+  distance from the corridor line, so a forced detour hugs it as
+  closely as possible — but a step onto another line's **stub guard**
+  (`stub_guard`: its stub crossing, weight 2, or the crossing one
+  step outboard of it, weight 1 — the cells its route leaves and
+  arrives through) pays `2 × OFF_STEP_PENALTY` per weight point,
+  *above* the corridor preference: walling a neighbour's stub in —
+  the line going dashed — is worse than a riser a few units off its
+  corridor column (the reported squares.svg v5: an all-solid plan
+  existed, but the 1↔2 riser tie-broke onto its corridor column
+  x = 45, which runs through the 3↔1 upper line's approach cell and
+  the 3↔1 lower line's stub mouth, and the 3↔1 upper descent
+  tie-broke onto x = 40, stepping onto the lower line's stub — the
+  guard moves the riser to x = 50, the descent follows to x = 45,
+  the lower line runs underneath at x = 40, all six solid), and
+  *below* a bend, Manhattan heuristic
   plus a one-bend lower bound when the goal is off the state's forward
   ray — admissible, so it only prunes states that cannot beat the
   optimal route — deterministic `(f, node, dir)` tie-break), each routed line marking
-  its crossings occupied; a line without a valid route (blocked/occupied stub or no
-  path) gets the dashed `fallback_points` shape (the straight segment
+  its crossings occupied; a **topologically dashed** line skips the
+  search and takes the dashed fallback directly; a line without a valid
+  grid route (blocked/occupied stub or no
+  path) gets the dashed `fallback_points` shape too (the straight segment
   when the connection points align, otherwise the Z with both bends on
-  the corridor line); a line still routing badly afterwards (3+ bends,
-  dashed) then goes through the **edge-alternative search**
-  (`optimize_edge_alternatives` — each bad line's endpoints reconnect
-  to edges **perpendicular** to their facing edges, never the opposite
-  ones; the whole pipeline re-runs per candidate — the extension
-  follows the swapped edges, the swapped line leaves the corridor
-  stack; a swap is kept only when the whole plan improves — and the
-  plan carries the effective sizes of its **final** assignment).
+  the corridor line).
   `Document::reroute` runs the plan on every `show_svg` — it sets each
-  rectangle's `route_size` from the plan's final sizes (so the
-  auto-resize follows swapped edges); the routes are derived state,
+  rectangle's `route_size` from the plan's sizes (the topology's
+  assignment drives the extension); the routes are derived state,
   never stored. The plan is
   **memoized** per exact document: the app queries it far more often
   than the document changes (the line hit test on every pointer move,
   the Line tool's live preview), and an unchanged document answers
   from the memo instead of re-routing.
+- **Track assignment (`trackplan` module):** the predictive bend
+  placement — the **repair layer** for the layouts the greedy A\*
+  search cannot route solid (the reported squares.svg v0.3.4: the
+  2→1 line's stub sealed between two committed legs — all 720 line
+  permutations were measured dashed). `route_all` runs the A\* pass
+  first; only where a line went dashed does `trackplan::predict`
+  place the gap lines' bends **without any search**, in two
+  all-or-nothing passes over a fresh grid: **pass 1 corridor-aimed**
+  (each line takes the free candidate track nearest its corridor
+  line — the centered stack's column/row), **pass 2 outward-nesting**
+  (tracks in the gap's slot order from the canonical edge — the
+  feasible order for dense shared edges, where the corridor stack's
+  spacing overestimates the real stub spacing). A candidate is
+  skipped when another line's **stub mouth** lies within the leg span
+  or an **allocated track's** leg span overlaps (tracks shared only
+  across disjoint spans); each polyline is **validated** against the
+  grid before its crossings are committed. A pass leaving any gap
+  line unplaced is discarded whole (a partial prediction would wall
+  the fallback lines' routes); the predicted plan replaces the A\*
+  one only where it routes **strictly fewer** lines dashed — a
+  document the search routes solid keeps its plan untouched. A pure
+  function of the geometry (processing order: canonical end, slot
+  coordinate, line id as the collinear tie-break), so the plan is
+  order independent by construction.
 - **Top button rows:** two rows — `button_rows(width)` (see
   *Buttons* above): row 1 (y 10–38, top right) is Minimize x 400–428
   (28×28), Fullscreen x 435–463 (28×28), Close x 470–498 (28×28) with
