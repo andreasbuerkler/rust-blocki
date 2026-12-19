@@ -459,8 +459,9 @@ pub struct Buttons {
     /// image remove the highlighted (frontmost) square under the cursor
     /// — or a placed line in empty image space (the delete target is
     /// highlighted on hover with the shared hover highlight — the
-    /// 50%-opaque `#808080` rect on top of the item, expanded 5 px, with
-    /// 5-px rounded corners) (`ImageView::update_delete`); `Line` makes a left click on a
+    /// 50%-opaque `#808080` cue on top of the item: a rect for a square,
+    /// a transparent round-capped line following the line itself for a
+    /// line) (`ImageView::update_delete`); `Line` makes a left click on a
     /// rectangle connect it with the pending rectangle (their facing
     /// edges) (`ImageView::update_line`); `Color` makes a left click on
     /// a rectangle — or on a placed line in empty image space (the

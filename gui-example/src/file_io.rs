@@ -17,11 +17,12 @@
 //!
 //! The saved format is versioned: the writer stamps
 //! `FILE_FORMAT_VERSION` (`major.minor.patch`) into the metadata JSON
-//! (`version` field) and the loader accepts only files whose stored
-//! version matches it exactly (`check_version`) — bump the constant
-//! with every change (the patch component when no major or minor bump
-//! is warranted), which immediately makes files from other versions
-//! unloadable.
+//! (`version` field) and the loader accepts files whose stored **major
+//! and minor** match it — the patch is ignored (`check_version`). Bump
+//! the patch component with every change, the minor component when
+//! something in the saved file changes and the major component only on
+//! user request — a minor or major bump immediately makes files from
+//! the other version unloadable, a patch bump does not.
 
 use std::collections::HashMap;
 
@@ -38,13 +39,13 @@ use crate::view::clamp_view;
 /// shown next to the file name in row 1.
 ///
 /// **Bump this with every change** — the patch component on every
-/// change that does not warrant a major or minor bump (a major or minor
-/// bump only when warranted, e.g. a change to the saved-file format —
-/// the `svg_metadata` schema, including the `MetaDoc`/`MetaRect`/
-/// `MetaLine` field set): a file loads only when its stored version
-/// matches this one exactly (see [`check_version`]), so a bump
-/// immediately makes files from other versions unloadable.
-pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 3);
+/// change, the minor component when something in the saved file
+/// changes (e.g. the [`MetaDoc`]/[`MetaRect`]/[`MetaLine`] schema),
+/// the major component only on user request. The load gate compares
+/// major and minor only ([`check_version`]): a patch bump keeps every
+/// file loadable, a minor or major bump immediately makes files from
+/// the other version unloadable.
+pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 2, 6);
 
 /// `FILE_FORMAT_VERSION` as the `major.minor.patch` string — the form
 /// the metadata stores and the row-1 label shows.
@@ -57,10 +58,11 @@ pub(crate) fn file_format_version_string() -> String {
 
 /// Check a stored `version` (the metadata's `version` field) against
 /// the current [`FILE_FORMAT_VERSION`]: it must be exactly three
-/// non-negative integer components (major, minor, patch), all matching
-/// — a different version, a non-numeric or missing component, or an
-/// extra one rejects the file. (The loader no longer tolerates files
-/// from older versions.)
+/// non-negative integer components (major, minor, patch), and its
+/// **major and minor** must match — the patch is ignored, so files
+/// from another patch of the same major.minor still load. A different
+/// major or minor, a non-numeric or missing component, or an extra one
+/// rejects the file.
 fn check_version(stored: &str) -> Result<(), String> {
     let mut parts = stored.split('.');
     let mut got = [0_u32; 3];
@@ -75,9 +77,9 @@ fn check_version(stored: &str) -> Result<(), String> {
             "invalid version \"{stored}\" (expected major.minor.patch)"
         ));
     }
-    if (got[0], got[1], got[2]) != FILE_FORMAT_VERSION {
+    if (got[0], got[1]) != (FILE_FORMAT_VERSION.0, FILE_FORMAT_VERSION.1) {
         return Err(format!(
-            "version mismatch: file version {stored}, app version {} — the file was created with a different version of the app",
+            "version mismatch: file version {stored}, app version {} — the file must carry the same major.minor version",
             file_format_version_string()
         ));
     }
@@ -189,9 +191,10 @@ impl FileIo {
     /// between the same pair are kept) and its color, the saved
     /// `viewBox` is restored (clamped into the zoom/placement limits),
     /// and the texture is rebuilt on the next frame (`content_dirty`).
-    /// Files without a parseable metadata element, files from a
-    /// different format version (see [`FILE_FORMAT_VERSION`]) or files
-    /// whose rectangle fills or line colors do not parse are rejected.
+    /// Files without a parseable metadata element, files whose stored
+    /// major.minor version differs from the app's (see
+    /// [`FILE_FORMAT_VERSION`]) or files whose rectangle fills or line
+    /// colors do not parse are rejected.
     /// The outcome is reported briefly on the Load button
     /// (`load_feedback`).
     pub fn load(&mut self, ctx: &egui::Context, view: &mut ImageView) {
@@ -296,7 +299,8 @@ pub(crate) fn svg_metadata(squares: &[Rectangle], lines: &[Line], view: egui::Re
     let doc = MetaDoc {
         format: "squares-svg".into(),
         // The format-version gate: a file loads only when this matches
-        // the app's `FILE_FORMAT_VERSION` exactly (see `check_version`).
+        // the app's `FILE_FORMAT_VERSION` in major and minor (the
+        // patch is ignored — see `check_version`).
         version: file_format_version_string(),
         generator: "gui-example".into(),
         view_box: [
@@ -392,8 +396,8 @@ pub(crate) struct MetaDoc {
     /// The format identifier (`"squares-svg"`; informational).
     format: String,
     /// The format version, `major.minor.patch` (see
-    /// [`FILE_FORMAT_VERSION`]) — a file with a different version is
-    /// rejected at load.
+    /// [`FILE_FORMAT_VERSION`]) — a file whose major or minor differs
+    /// is rejected at load (the patch is ignored).
     version: String,
     /// The generator name (informational).
     generator: String,
@@ -484,9 +488,10 @@ pub(crate) fn metadata_text(svg: &str) -> Option<&str> {
 /// the saved view (the `viewBox`, size clamped to `MIN_VIEW`–`MAX_VIEW`,
 /// then [`clamp_view`]-ed into the placeable region).
 ///
-/// **Version gate**: the metadata's `version` must equal the app's
-/// [`FILE_FORMAT_VERSION`] exactly (`major.minor.patch`, all three
-/// components) — files from other versions are rejected. The schema is
+/// **Version gate**: the metadata's `version` must be exactly
+/// `major.minor.patch` and match the app's [`FILE_FORMAT_VERSION`] in
+/// its major and minor components — the patch is ignored, files from
+/// another major or minor are rejected. The schema is
 /// strict (every field required) and an unparseable rectangle `fill`
 /// or line `color` rejects the file.
 ///

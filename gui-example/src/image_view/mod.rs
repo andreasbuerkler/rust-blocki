@@ -159,10 +159,10 @@ struct InteractionState {
     /// Delete- and Color-tool (screen aid): the id of the placed line
     /// the cursor is over (in empty image space — no square under the
     /// pointer). Drawn by [`crate::svg::build_screen_svg`] with the
-    /// shared hover highlight (a 50%-opaque `#808080` rect over the
-    /// line's bounding box, expanded by 5 screen pixels, with 5-px
-    /// rounded corners — the
-    /// `HOVER_HIGHLIGHT*` consts), so the user sees which line a left
+    /// shared hover highlight **along the line itself** — a transparent
+    /// round-capped `#808080` `<line>` at 50% opacity, widened by the
+    /// same `HOVER_HIGHLIGHT_MARGIN_PX` margin (5 screen px) on each
+    /// side, so the user sees which line a left
     /// press would remove (Delete) or recolor (Color).
     /// Co-owned by `update_delete` and `update_color` (the same idiom as
     /// the shared `hint` above): each is set on its tool's active path

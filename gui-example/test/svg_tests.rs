@@ -329,8 +329,11 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     // view 160 × raster 640 → 2 screen px per SVG unit (the 2×
-    // oversample) — the 5-px highlight margin and radius are 2.5 SVG units:
-    let hl = r##"<rect x="87.50" y="77.50" width="25.00" height="45.00" rx="2.50" fill="#808080" fill-opacity="0.50"/>"##;
+    // oversample) — the 5-px highlight margin is 2.5 SVG units. The
+    // line highlight: a transparent round-capped `<line>` along the
+    // hovered segment (line 1: (90,80)–(110,120)), widened by the same
+    // margin on each side → stroke width 2 × 2.5 = 5.0:
+    let hl = r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#808080" stroke-opacity="0.50" stroke-width="5.0" stroke-linecap="round"/>"##;
     // no hint → both lines at the default stroke and width (both pairs
     // are ties — |dx| == |dy| — so both go horizontal: line 1 from
     // sq1's right-edge midpoint to sq2's left-edge midpoint, line 2
@@ -351,8 +354,8 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     ));
     assert!(!svg.contains(hl));
     // a hint on line 1 → the line keeps its own color and width — the
-    // shared hover highlight is drawn after the squares (on top), the
-    // other line is untouched:
+    // shared hover highlight follows the segment, drawn after the
+    // squares (on top), the other line is untouched:
     let svg = build_screen_svg(
         &squares,
         &lines,
@@ -370,11 +373,11 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(hl));
-    // on top of every square: the highlight is the last <rect> in the
-    // document:
+    // on top of every square: the highlight comes after the last
+    // square's `<rect>` in the document:
     assert!(
         svg.rfind("<rect")
-            .is_some_and(|i| i == svg.find(hl).unwrap())
+            .is_some_and(|i| i < svg.find(hl).unwrap())
     );
     // a hint on a non-existent line id highlights nothing:
     let svg = build_screen_svg(
@@ -397,7 +400,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
 }
 
 #[test]
-fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
+fn a_placed_line_keeps_its_color_and_the_hint_highlights_along_it() {
     // sq1 at (80, 80), sq2 at (120, 120) — the same pair as
     // `placed_lines_connect_the_facing_edges_below_the_squares`, but the
     // line carries a non-default color (80, 200, 220 → #50c8dc):
@@ -418,8 +421,11 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
     }];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     // view 160 × raster 640 → 2 screen px per SVG unit (the 2×
-    // oversample) — the 5-px highlight margin and radius are 2.5 SVG units:
-    let hl = r##"<rect x="87.50" y="77.50" width="25.00" height="45.00" rx="2.50" fill="#808080" fill-opacity="0.50"/>"##;
+    // oversample) — the 5-px highlight margin is 2.5 SVG units; the
+    // line highlight is a transparent round-capped `<line>` along the
+    // hovered segment, widened by the same margin on each side →
+    // stroke width 5.0:
+    let hl = r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#808080" stroke-opacity="0.50" stroke-width="5.0" stroke-linecap="round"/>"##;
     let line = r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#50c8dc" stroke-width="0.8"/>"##;
     // the line renders in its own color at the default width, no
     // highlight:
@@ -432,7 +438,7 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
     );
     assert!(svg.contains(line));
     assert!(!svg.contains(hl));
-    // hovering (the Delete/Color tool's line hint) highlights *around*
+    // hovering (the Delete/Color tool's line hint) highlights *along*
     // the line — the line itself keeps its own color and width:
     let svg = build_screen_svg(
         &squares,
@@ -446,11 +452,11 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
     );
     assert!(svg.contains(line));
     assert!(svg.contains(hl));
-    // on top of every square: the highlight is the last <rect> in the
-    // document:
+    // on top of every square: the highlight comes after the last
+    // square's `<rect>` in the document:
     assert!(
         svg.rfind("<rect")
-            .is_some_and(|i| i == svg.find(hl).unwrap())
+            .is_some_and(|i| i < svg.find(hl).unwrap())
     );
     // the saved file carries the line's own color (it is part of the
     // image, not a screen aid):

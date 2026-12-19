@@ -39,12 +39,16 @@ pub(crate) const LINE_WIDTH: f32 = 0.8_f32;
 
 /// The one hover cue all hover cases share — the square hover (center
 /// → around the square, edge → one bar per selected edge) and the
-/// Delete/Color tools' line hover (around the segment's bounding box) —
-/// the `hint` / `line_hint` screen aids (on-screen builds only, see
-/// `build_svg`): a `#808080` rect drawn on top of the hovered part and
-/// expanded by `HOVER_HIGHLIGHT_MARGIN_PX` in all directions (corner
-/// radius `HOVER_HIGHLIGHT_RADIUS_PX`), so the user sees exactly what a
-/// left press will act on.
+/// Delete/Color tools' line hover (along the segment) — the `hint` /
+/// `line_hint` screen aids (on-screen builds only, see `build_svg`): a
+/// 50%-opaque `#808080` cue drawn on top of the hovered part, so the
+/// user sees exactly what a left press will act on. For a square it is
+/// a rect expanded by `HOVER_HIGHLIGHT_MARGIN_PX` in all directions
+/// (corner radius `HOVER_HIGHLIGHT_RADIUS_PX`); for a line it is a
+/// transparent `<line>` following the segment itself, widened by the
+/// **same** margin on each side with round caps — the same stadium the
+/// edge bars are (`HOVER_HIGHLIGHT_RADIUS_PX` equals the margin, so
+/// their rounded ends have the same radius as the line's caps).
 pub(crate) const HOVER_HIGHLIGHT: (u8, u8, u8) = (128, 128, 128); // #808080
 
 /// Opacity of the hover highlight (see `HOVER_HIGHLIGHT`): 50% — the
@@ -60,7 +64,8 @@ pub(crate) const HOVER_HIGHLIGHT_MARGIN_PX: f32 = 5.0_f32;
 
 /// Corner radius of the hover highlight rect, in **screen pixels**
 /// (the same unit and conversion as `HOVER_HIGHLIGHT_MARGIN_PX`) —
-/// the highlight's rounded corners.
+/// the highlight's rounded corners. Equal to the margin, so the edge
+/// bars (and the line highlight's round caps) are full stadiums.
 pub(crate) const HOVER_HIGHLIGHT_RADIUS_PX: f32 = 5.0_f32;
 
 /// `#rrggbb` from a `Color32` (`r()`/`g()`/`b()` are methods in egui 0.29).
@@ -245,17 +250,19 @@ impl<'a> BuildOptions<'a> {
 ///
 /// Every square carries an outline 30% darker than its own fill
 /// (`outline_color`). `hint` (the hovered square + edges, a screen aid —
-/// never passed by the save path) and `line_hint` (the hovered placed
-/// line, a screen aid — never passed by the save path) are drawn
-/// *inside the SVG* with the one shared hover highlight (see
-/// `HOVER_HIGHLIGHT`): a `#808080` rect at 50% opacity, on top of the
-/// hovered part and expanded by `HOVER_HIGHLIGHT_MARGIN_PX` (screen
-/// pixels — converted to SVG units with the current scale) in all
-/// directions (corner radius `HOVER_HIGHLIGHT_RADIUS_PX`): for a
-/// square, around the square (center hover) or one
+/// never passed by the save path) is drawn *inside the SVG* with the one
+/// shared hover highlight (see `HOVER_HIGHLIGHT`): a `#808080` rect at
+/// 50% opacity, on top of the hovered part and expanded by
+/// `HOVER_HIGHLIGHT_MARGIN_PX` (screen pixels — converted to SVG units
+/// with the current scale) in all directions (corner radius
+/// `HOVER_HIGHLIGHT_RADIUS_PX`): around the square (center hover) or one
 /// bar per selected edge (edge/corner hover — a press would resize
-/// them); for a line, around the segment's bounding box, drawn after
-/// (on top of) the squares, since the lines render below them. `pending` (the Line tool's first
+/// them). `line_hint` (the hovered placed line, a screen aid — never
+/// passed by the save path) gets the same cue *along* the segment: a
+/// transparent round-capped `<line>` following the line itself, widened
+/// by the same `HOVER_HIGHLIGHT_MARGIN_PX` margin on each side (see
+/// `line_hover_highlight`), drawn after (on top of) the squares, since
+/// the lines render below them. `pending` (the Line tool's first
 /// endpoint, a screen aid — never passed by the save path) is filled
 /// with the pending-endpoint highlight (`FILL_PENDING`). `preview` (the
 /// Add tool's placement
@@ -277,6 +284,27 @@ fn hover_highlight(r: egui::Rect, margin: f32, radius: f32) -> String {
         radius,
         hex_rgb(HOVER_HIGHLIGHT),
         HOVER_HIGHLIGHT_OPACITY
+    )
+}
+
+/// The hovered line's highlight (the `line_hint` screen aid): the one
+/// shared hover highlight (`HOVER_HIGHLIGHT` at
+/// `HOVER_HIGHLIGHT_OPACITY`) **along** the segment — a transparent
+/// `<line>` from `from_p` to `to_p` following the hovered line itself,
+/// widened by `margin` (the same `HOVER_HIGHLIGHT_MARGIN_PX` the square
+/// highlight uses, already converted to SVG units) on each side
+/// (stroke width `2 × margin`) with round caps of radius `margin` —
+/// the same full stadium as the square's edge bars.
+fn line_hover_highlight(from_p: egui::Pos2, to_p: egui::Pos2, margin: f32) -> String {
+    format!(
+        r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-linecap="round"/>"##,
+        from_p.x,
+        from_p.y,
+        to_p.x,
+        to_p.y,
+        hex_rgb(HOVER_HIGHLIGHT),
+        HOVER_HIGHLIGHT_OPACITY,
+        2.0 * margin
     )
 }
 
@@ -447,20 +475,16 @@ pub(crate) fn build_svg(
         }
     }
     // The hovered line (the `line_hint` screen aid — never passed by the
-    // save path): the shared hover highlight over the segment's bounding
-    // box, drawn after the squares — the lines render below them, so
-    // the highlight must come after them to be visible:
+    // save path): the shared hover highlight *along* the segment — a
+    // transparent gray `<line>` following the hovered line itself (see
+    // `line_hover_highlight`), drawn after the squares — the lines
+    // render below them, so the highlight must come after them to be
+    // visible:
     let hovered_line = line_hint
         .and_then(|hinted_id| lines.iter().find(|l| l.id == hinted_id))
         .and_then(|line| endpoints.endpoints_of(line));
     if let Some((from_p, to_p)) = hovered_line {
-        let min = egui::pos2(from_p.x.min(to_p.x), from_p.y.min(to_p.y));
-        let max = egui::pos2(from_p.x.max(to_p.x), from_p.y.max(to_p.y));
-        svg.push_str(&hover_highlight(
-            egui::Rect::from_min_max(min, max),
-            hover_margin,
-            hover_radius,
-        ));
+        svg.push_str(&line_hover_highlight(from_p, to_p, hover_margin));
     }
     // Add-tool placement preview (a screen aid — never saved): drawn
     // after the squares, i.e. on top — a 50%-opacity dashed ghost in the

@@ -62,10 +62,12 @@ works, the geometry, the mechanisms, and the test list) are in
 - **Select** (default): move/resize.
 - **Delete:** click removes the hinted frontmost square, or a placed
   line in empty image space. The delete target is highlighted on hover
-  with the one shared hover highlight (a 50%-opaque `#808080` rect on
-  top of the item, expanded 5 px, with 5-px rounded corners — around
-  the **whole** hovered square (never its edge(s) — a delete acts on
-  the square as a whole) or the hovered line's bounding box) — screen
+  with the one shared hover highlight (a 50%-opaque `#808080` cue on
+  top of the item — around the **whole** hovered square as a rect
+  expanded 5 px with 5-px rounded corners (never its edge(s) — a
+  delete acts on the square as a whole); for the hovered line, a
+  transparent round-capped line following the line itself, widened
+  the same 5 px on each side) — screen
   aids, never saved.
 - **Line:** two clicks → line between the two rectangles, from the
   midpoint of each rectangle's facing edge (the pair of edges facing
@@ -121,17 +123,19 @@ works, the geometry, the mechanisms, and the test list) are in
   background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
 - **Versioning:** the metadata stores the saved-file format version as
-  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.3`) — the
-  constant is bumped with every change: the patch component on every
-  change that does not warrant a major or minor bump (a major or minor
-  bump only when warranted).
+  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.6`) — the
+  constant is bumped with **every change**: the patch component on every
+  change, the minor component when something in the saved file changes,
+  the major component only on user request.
 - **Load** **replaces** the image (ids `1..n`, lines remapped — several
   lines between the same pair kept — view clamped + aspect-refit) and
-  only accepts files whose stored version matches the current one
-  exactly — files from other versions, malformed versions, and files
-  without usable metadata are rejected. The saved schema is strict:
-  every metadata field is required, and a rectangle's `fill` and a
-  line's `color` must parse — violations reject the file.
+  only accepts files whose stored **major.minor** matches the current
+  one — the patch is ignored, so files from another patch of the same
+  major.minor still load — while files from another major or minor
+  version, malformed versions, and files without usable metadata are
+  rejected. The saved schema is strict: every metadata field is
+  required, and a rectangle's `fill` and a line's `color` must parse —
+  violations reject the file.
 
 ## Claims
 

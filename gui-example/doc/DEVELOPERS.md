@@ -40,7 +40,7 @@ split into small modules:
 | [src/image_view/mod.rs](../src/image_view/mod.rs) | the `ImageView` class (over the `Document`): the render state (the SVG texture + its screen-aid content), view manipulation (zoom/pan, the double-click reset), the IO bridge (`save_inputs`, `apply_load`), `image_rect`, the per-frame tool-input bundle (`ToolFrame` + `ColorTool`), and the `tools` submodule |
 | [src/image_view/tools.rs](../src/image_view/tools.rs) | the `ImageView` tool interactions: the 12 left-click methods (the `update_square_drag`/`update_add`/`update_delete`/`update_line`/`update_color` updates and their grab/hint/drag helpers, the `clear_*` cleanups, `update_tool_cursor`), as methods on `ImageView` |
 | [src/input.rs](../src/input.rs) | the shared pointer-input layer: `PointerFrame` (the per-frame pointer snapshot), the pure `primary_really_held` gate (real hold vs. phantom hold), and `GrabRelease` (the `Window`'s phantom-hold state after a native move/resize) |
-| [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the strict `<metadata>` JSON schema and its parser — version-gated by `FILE_FORMAT_VERSION` (bump with every saved-format change), `file_format_version_string`, `check_version`) and the Save/Load feedback status |
+| [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the strict `<metadata>` JSON schema and its parser — version-gated by `FILE_FORMAT_VERSION` (bump: patch with every change, minor when the saved file changes, major on user request; load compares major.minor only), `file_format_version_string`, `check_version`) and the Save/Load feedback status |
 | [src/layout.rs](../src/layout.rs) | window layout geometry: the shared button-rows/image margins, row height, row gaps and bottom margin — the single source of truth for the y 10–38 / y 48–76 button rows and the y 86 image top |
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
 | [src/icons.rs](../src/icons.rs) | the ten button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments (the Add and Color draws take the selected color while their tool is active, the button foreground otherwise) |
@@ -112,9 +112,11 @@ color)); saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints and color, plus the
 format `version`) and its parsing (round-trip load — including each
-line's color —, the stored `version` pinned to `0.2.3`, the version
-gate (a file from a different version — `0.0.9`/`0.1.0`/`0.2.2`/`1.0.0`
-— or with a malformed one —
+line's color —, the stored `version` pinned to `0.2.6`, the version
+gate (major and minor only: a file from a different major or minor —
+`0.0.9`/`0.1.0`/`0.3.0`/`1.0.0` — is rejected, a different patch of the
+same major.minor — `0.2.0`/`0.2.2`/`0.2.99` — loads, and a malformed
+one —
 non-numeric components, an extra component, a missing field, a numeric
 value — is rejected), orphan/self lines dropped on load (several lines
 between the same pair kept), a line with a missing endpoint id rejecting
@@ -151,7 +153,8 @@ and the Delete tool's line-removal hit test
 (`hit_line` hits a placed line's on-screen segment within `LINE_HIT_PX`
 and misses beyond it), the Delete tool's line hover hint (the hovered
 placed line keeps its own color — the shared hover highlight is drawn
-around its bounding box after the squares — while the other lines keep
+along its segment after the squares (a transparent round-capped line
+widened by the same 5 px per side) — while the other lines keep
 theirs and the save path never carries the highlight), and the
 hint-clearing invariant (the
 `update_delete` and `update_color` early returns both clear the hint,
@@ -161,7 +164,7 @@ each only while the other owner is also inactive;
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
 starts `None`, so a fresh session shows `"not saved"` (the label always
-appends the format version — `"not saved — 0.2.3"`); `truncate_to_width`,
+appends the format version — `"not saved — 0.2.6"`); `truncate_to_width`,
 `file_name_label` and the `Tooltips` draw are egui-font-dependent and
 untested by the repo's no-`Context` convention).
 
@@ -253,13 +256,15 @@ notes](FEATURES.md#implementation-notes)):
   metadata round-trip.
 - Bump `FILE_FORMAT_VERSION` in
   [src/file_io.rs](../src/file_io.rs) (major, minor, patch) with
-  **every change** — the patch component on every change that does not
-  warrant a major or minor bump (a major or minor bump only when
-  warranted, e.g. a saved-file format change) — and update the
-  version-pinned tests (`file_io_tests.rs`, `image_view_tests.rs`). The
-  version gate in `check_version` makes files saved by any other version
-  unloadable immediately, so the bump is part of the change, not an
-  afterthought.
+  **every change** — the patch component on every change, the minor
+  component when something in the saved file changes (e.g. the
+  metadata schema), the major component only on user request — and
+  update the version-pinned tests (`file_io_tests.rs`,
+  `image_view_tests.rs`). The version gate in `check_version` compares
+  **major and minor only** (the patch is ignored), so a patch bump keeps
+  every file loadable, while a minor or major bump makes files from the
+  other version unloadable immediately — the bump is part of the change,
+  not an afterthought.
 - After **each code change**, regenerate the class diagram: run
   `auto-uml --lang rust --code-block --destination doc/DIAGRAM.md
   --source-code src` from [gui-example/](../) (its paths are relative) so

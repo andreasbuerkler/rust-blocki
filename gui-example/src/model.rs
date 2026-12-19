@@ -315,8 +315,9 @@ impl RectangleHint {
 /// - [`Tool::Delete`]: a left click on the image removes the highlighted
 ///   (frontmost) square under the cursor, or a placed line in empty image
 ///   space — the delete target is highlighted on hover with the shared
-///   hover highlight (a 50%-opaque `#808080` rect on top of the item,
-///   expanded 5 px, with 5-px rounded corners) (see `update_delete`).
+///   hover highlight (a 50%-opaque `#808080` cue on top of the item — a
+///   rect for a square, a transparent round-capped line following the
+///   line itself for a line) (see `update_delete`).
 /// - [`Tool::Line`]: a left click on a rectangle starts a line from it;
 ///   a second click on another rectangle commits the line between the
 ///   two rectangles' facing edges, a click on the first rectangle (or on
@@ -337,8 +338,9 @@ pub(crate) enum Tool {
     /// Remove squares and lines: a left click on the image deletes the
     /// square under the cursor, or a placed line in empty image space —
     /// the delete target is highlighted on hover with the shared hover
-    /// highlight (a 50%-opaque `#808080` rect on top of the item,
-    /// expanded 5 px, with 5-px rounded corners).
+    /// highlight (a 50%-opaque `#808080` cue on top of the item — a rect
+    /// for a square, a transparent round-capped line following the line
+    /// itself for a line).
     Delete,
     /// Draw lines between rectangles (add-only — removing a line is the
     /// Delete tool's job): a left click on one rectangle starts the line,

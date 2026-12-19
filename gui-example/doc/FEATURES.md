@@ -94,8 +94,9 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     a click would remove (a deleted square also loses any lines connected
     to it); while no square is under the pointer, a placed line in empty
     image space (within 3 px of it) is highlighted the same shared way as
-    the square (the 50%-opaque `#808080` rect on top of the line's
-    bounding box, expanded 5 px, with 5-px rounded corners — the same
+    the square (a transparent `#808080` `<line>` at 50% opacity following
+    the line itself, widened the same 5 px on each side, with
+    round caps — the same
     screen aid) and a click on it
     removes it: the only way to delete a line; a click
     in space that hits neither does nothing, and the hint is cleared
@@ -142,8 +143,9 @@ part of the saved metadata). While Line is active, the cursor over the
     visible before the click: the frontmost rectangle under the cursor
     gets the shared hover highlight (the same 50%-opaque `#808080` rect
     the Select and Delete tools use), and, while no rectangle is under
-    the pointer, the line under the cursor gets it around its bounding
-    box. A press over the open
+    the pointer, the line under the cursor gets it along itself (a
+    transparent round-capped line widened the same 5 px per side). A press
+    over the open
     dropdown — or in empty image space that hits neither — does
     nothing. The 9 choices (`COLOR_CHOICES`) are the named
     palette, ordered lightest to darkest — Platinum, Vanilla Custard,
@@ -183,7 +185,9 @@ part of the saved metadata). While Line is active, the cursor over the
   the whole-square variant (never the edge bars: these tools have no
   edge action), and while no square is under the pointer, the placed
   line under the cursor gets it
-  around its bounding box (drawn after the squares, since the lines
+  **along the line itself** — a transparent round-capped `#808080`
+  `<line>` at 50% opacity, widened by the same 5-px margin on each
+  side (drawn after the squares, since the lines
   render below them; the line keeps its own color and width); the
   **Line** tool fills its pending endpoint with the pending-endpoint
   highlight (`FILL_PENDING`) — a state marker, not a hover case — plus a
@@ -209,7 +213,7 @@ part of the saved metadata). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.2.3`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.2.6`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -231,15 +235,16 @@ part of the saved metadata). While Line is active, the cursor over the
   aspect (e.g. a file loaded into a non-square image), it is
   aspect-corrected on the next frame with center and zoom level
   preserved.
-  The loader only accepts files saved by this app at the current format
-  version: the metadata's `version` must match `FILE_FORMAT_VERSION`
-  exactly (major, minor and patch all equal), and the metadata schema is
-  strict — every field is required, a rectangle's `fill` and a line's
-  `color` must be parseable `#rrggbb` colors (any violation rejects the
-  file, the error shown in the `Failed` status); a line whose endpoint
+  The loader only accepts files saved by this app at a compatible
+  format version: the metadata's `version` must match `FILE_FORMAT_VERSION`
+  in its **major and minor** components — the patch is ignored, so files
+  from another patch of the same major.minor still load — and the metadata
+  schema is strict — every field is required, a rectangle's `fill` and a
+  line's `color` must be parseable `#rrggbb` colors (any violation rejects
+  the file, the error shown in the `Failed` status); a line whose endpoint
   id does not reference one of the file's rectangles, or a self-loop,
   is dropped. Files without usable app metadata are rejected as well —
-  the app no longer loads files from older versions.
+  the app no longer loads files from another major or minor version.
   While the attempt is still fresh, a `Loaded`/`Failed` status appears next
   to the button (hover shows the error message for a failed attempt), then
   disappears.
@@ -449,13 +454,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.2.3"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.2.6"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.2.3"`); otherwise the file name
+  fresh session reads `"not saved — 0.2.6"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -706,10 +711,13 @@ a button.
   `apply_load`; `clear_non_select_state` must not clear it, because both
   also run every frame while their tool is active)
   from the placed line under the cursor
-  (the shared `hit_line` test): `build_screen_svg` draws the same shared
-  hover highlight (see the `HOVER_HIGHLIGHT` consts) around that line's
-  bounding box — a `#808080` rect at 50% opacity, expanded 5 screen px,
-  with 5-px rounded corners, after (on top of) the squares, since the
+  (the shared `hit_line` test): `build_screen_svg` draws the shared
+  hover highlight (see the `HOVER_HIGHLIGHT` consts) **along** that line
+  — a transparent `#808080` `<line>` at 50% opacity following the
+  segment itself, stroke width `2 × HOVER_HIGHLIGHT_MARGIN_PX` (the
+  same 5-px margin per side as the square highlight, converted to SVG
+  units) with round caps, after (on top of)
+  the squares, since the
   lines render below them —
   while the hovered line keeps its own color @ 0.8 and so do the other
   lines. The square hint wins
@@ -777,8 +785,9 @@ a button.
   `svg_metadata` — `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/
   `stroke`/`stroke-width` per rectangle, `from`/`to` rectangle ids and
   `color` per line, plus the format `version` (`FILE_FORMAT_VERSION` as
-  `major.minor.patch` — bump it with every change: the patch component
-  on every change that does not warrant a major or minor bump),
+  `major.minor.patch` — bump it with every change: the patch component,
+  the minor component when something in the saved file changes, the
+  major component only on user request),
   `viewBox` and canvas size;
   all numbers are rounded to at most 2 decimals — the same precision as
   the `{:.2}` `<rect>` attributes, since the `f32 → f64` conversion would
@@ -805,8 +814,10 @@ a button.
   serializes (one schema source — and a strict one: every field is
   required, a missing or unknown field rejects the file). The
   `version` is gated first by `check_version`: it must be exactly
-  `major.minor.patch` and equal to `FILE_FORMAT_VERSION` in all three
-  components — files from other app versions no longer load. The other
+  `major.minor.patch` and equal to `FILE_FORMAT_VERSION` in its major
+  and minor components (the patch is ignored — files from another patch
+  of the same major.minor still load) — files from another major or
+  minor no longer load. The other
   unused fields (`format`, `generator`, `canvas`, and per rectangle
   `shape`, `rx`, `stroke`, `stroke-width`) are read and discarded;
   `fill` is parsed by `color_from_hex` (short and long hex forms) — an
