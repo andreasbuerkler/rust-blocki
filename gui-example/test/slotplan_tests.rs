@@ -432,3 +432,252 @@ fn the_derivation_skips_the_inactive_lines() {
     assert!(d.assign[0].is_some());
     assert!(d.assign[1].is_none() && d.pos[1] == [None, None]);
 }
+
+// — The reported elongated layout (the false coincident-fan
+// fixture) —
+
+/// The checked-in squares.svg layout at the time of the dashed-3→2
+/// report: rect 1 (−25..0 × 90..115), rect 2 (−10..80 × 20..45) —
+/// the elongated one — and rect 3 (95..120 × 45..70), with the 1↔2
+/// and 1↔3 pairs plus the 2↔3 pair:
+fn elongated_fixture() -> (Vec<Rectangle>, Vec<Line>, Vec<bool>) {
+    let squares = vec![
+        sq(1, -25.0, 90.0, 25.0, 25.0),
+        sq(2, -10.0, 20.0, 90.0, 25.0),
+        sq(3, 95.0, 45.0, 25.0, 25.0),
+    ];
+    let lines = vec![
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 1, 3),
+        line(4, 3, 1),
+        line(5, 2, 3),
+        line(6, 3, 2),
+    ];
+    (squares, lines, vec![true; 6])
+}
+
+#[test]
+fn the_elongated_squares_svg_clamps_to_a_non_touching_plan() {
+    // The dashed-3→2 report: the old group-level coincident test
+    // mapped rect 1's pair's fan band through the linearized slot map
+    // — with the center line's crossing far from the rail's center
+    // relative to the span, the whole band left the stable window, the
+    // group pinned to the rectangle's center (a pivot every rail
+    // passes through), and the sweep deadlocked. The clamp must now
+    // resolve every touch:
+    let (squares, lines, active) = elongated_fixture();
+    let slots = clamp_slots(&squares, &lines, &active).expect("the plan resolves");
+    assert!(no_temporary_lines_touch(&lines, &active, &slots));
+}
+
+#[test]
+fn the_elongated_squares_svg_derive_is_order_independent() {
+    // The derivation assigns every active line, and the whole plan
+    // stays a pure function of the geometry and the ids — permuting
+    // the lines array moves every result with the line id:
+    let (squares, lines, active) = elongated_fixture();
+    let slots = clamp_slots(&squares, &lines, &active).expect("the plan");
+    let d = derive(&squares, &lines, &slots, &active).expect("the derivation");
+    for li in 0..lines.len() {
+        let [ef, et] = d.assign[li].expect("the assignment");
+        assert!(ef < 4 && et < 4, "line {} edges {} {}", lines[li].id, ef, et);
+        assert!(d.pos[li][0].is_some() && d.pos[li][1].is_some(), "line {} positions", lines[li].id);
+    }
+    // The permutation (the ids travel with the lines):
+    let mut perm = lines.clone();
+    perm.swap(0, 1);
+    perm.swap(2, 5);
+    let mut active_perm = active.clone();
+    active_perm.swap(0, 1);
+    active_perm.swap(2, 5);
+    let slots_perm = clamp_slots(&squares, &perm, &active_perm).expect("the plan");
+    let d_perm = derive(&squares, &perm, &slots_perm, &active_perm).expect("the derivation");
+    for (idx, l) in lines.iter().enumerate() {
+        let other = perm.iter().position(|pl| pl.id == l.id).expect("the permuted plan has the line");
+        assert_eq!(d.assign[idx], d_perm.assign[other], "line {} assignment", l.id);
+        for side in 0..2 {
+            assert!(
+                close(d.pos[idx][side].expect("pos"), d_perm.pos[other][side].expect("pos")),
+                "line {} pos {}",
+                l.id,
+                side
+            );
+            assert!(
+                close(slots[idx][side].t, slots_perm[other][side].t),
+                "line {} slot {}",
+                l.id,
+                side
+            );
+        }
+    }
+}
+
+
+// — The corner nudge (the last placement rule) —
+
+/// The corner-nudge fixture's first line: A (50..75 × 50..75) and
+/// B (100..125 × 25..50) — B up and to the right, so A's rail toward
+/// B runs through the corner (75, 50)'s neighbourhood. The slot at
+/// `t = -1/7` puts the temporary line's boundary crossing **exactly
+/// at the corner** (75, 50): the segment (61.607, 60.714) →
+/// (106.25, 25) passes through it. The nudge candidates are the two
+/// edges meeting there: right (1) and top (2).
+fn corner_fixture() -> (Vec<Rectangle>, Vec<Line>) {
+    let squares = vec![
+        sq(1, 50.0, 50.0, 25.0, 25.0),
+        sq(2, 100.0, 25.0, 25.0, 25.0),
+    ];
+    let lines = vec![line(1, 1, 2)];
+    (squares, lines)
+}
+
+/// The corner fixture's line-1 slots: the cornered end at `t0` on A's
+/// rail and the partner end at `s1` on B's rail (the constructor's
+/// documented positions).
+fn corner_slots(squares: &[Rectangle], t0: f32, s1: f32) -> Vec<[Slot; 2]> {
+    let ra = rail(&squares[0], squares[1].center).expect("the rail");
+    let rb = rail(&squares[1], squares[0].center).expect("the rail");
+    vec![[Slot { rail: ra, t: t0 }, Slot { rail: rb, t: s1 }]]
+}
+
+#[test]
+fn the_corner_nudge_picks_the_edge_with_fewer_connection_points() {
+    // The corner crossing (75, 50) is ambiguous — both the right and
+    // the top edge contain it. A second line's connection point sits
+    // **strictly inside the top edge**, so the top edge carries two
+    // connection points against the right edge's one: the nudge moves
+    // the cornered end **minimally** so its crossing falls strictly
+    // inside the right edge (the +side ladder step lands there — the
+    // crossing slides down the corner onto the edge). The target is
+    // the lighter edge whichever way the corner's float tie falls:
+    // e_now right → 1 ≤ 2 keeps it; e_now top → 2 > 1 flips to right.
+    let (mut squares, mut lines) = corner_fixture();
+    // The extra line: C directly above A, its temporary line leaving A
+    // through the top edge at (65.99, 50) — strictly inside:
+    squares.push(sq(3, 50.0, 0.0, 25.0, 25.0));
+    lines.push(line(3, 1, 3));
+    let mut slots = corner_slots(&squares, -1.0 / 7.0, 1.0);
+    // The third line's slot on A: t = 0.4 on the rail toward C:
+    let rc = rail(&squares[0], squares[2].center).expect("the rail");
+    let rcc = rail(&squares[2], squares[0].center).expect("the rail");
+    slots.push([
+        Slot { rail: rc, t: 0.4 },
+        Slot { rail: rcc, t: 0.0 },
+    ]);
+    // The precondition: line 1's side-0 crossing sits exactly at the
+    // corner (75, 50) — a corner crossing, candidates {1, 2}:
+    let (e0, c0) = exit_through(&squares[0], slots[0][0].point(), slots[0][1].point()).expect("exit");
+    let cand = corner_edges(&squares[0], e0, c0).expect("the corner");
+    let mut cs = [cand.0, cand.1];
+    cs.sort();
+    assert_eq!(cs, [1, 2], "the corner candidates");
+    // The other line's crossing is strictly inside the top edge:
+    let (e3, c3) = exit_through(&squares[0], slots[1][0].point(), slots[1][1].point()).expect("exit");
+    assert_eq!(e3, 2);
+    assert!(corner_edges(&squares[0], e3, c3).is_none());
+    // The nudge:
+    let id_order = [0, 1];
+    nudge_corners(&squares, &lines, &mut slots, &id_order);
+    let (e, c) = exit_through(&squares[0], slots[0][0].point(), slots[0][1].point()).expect("exit");
+    assert_eq!(e, 1, "the fewer-connection-points edge");
+    assert!(corner_edges(&squares[0], e, c).is_none(), "strictly inside");
+    // Minimal: the first ladder step (1e-4, +side) lands it:
+    assert!((slots[0][0].t - (-1.0 / 7.0)).abs() < 1e-2, "the minimal move");
+    // The other line stands (its crossing was never a corner):
+    assert!(close(slots[1][0].t, 0.4));
+}
+
+#[test]
+fn the_corner_nudge_tie_keeps_the_exit_tie_rule_edge() {
+    // The single cornered line: its corner crossing counts under both
+    // candidate edges (1 against 1 — a tie), so the nudge keeps the
+    // edge the exit tie rule picks (the vertical-edge convention):
+    let (squares, lines) = corner_fixture();
+    let t0 = -1.0 / 7.0;
+    let mut slots = corner_slots(&squares, t0, 1.0);
+    let (e_now, c_now) = exit_through(&squares[0], slots[0][0].point(), slots[0][1].point()).expect("exit");
+    assert!(corner_edges(&squares[0], e_now, c_now).is_some(), "the corner precondition");
+    nudge_corners(&squares, &lines, &mut slots, &[0]);
+    let (e, c) = exit_through(&squares[0], slots[0][0].point(), slots[0][1].point()).expect("exit");
+    assert_eq!(e, e_now, "the tie keeps the exit tie rule's edge");
+    assert!(corner_edges(&squares[0], e, c).is_none(), "strictly inside");
+}
+
+#[test]
+fn the_corner_nudge_rolls_the_line_back_when_the_target_is_unreachable() {
+    // The all-or-nothing rollback: the cornered end sits at the rail
+    // **end** (t = 1, the corner (75, 75) itself — B down and to the
+    // right on the diagonal), and another line's connection point sits
+    // strictly inside the **right** edge, so the corner's fewer-
+    // connection-points edge is the **bottom** — which no slot on the
+    // rail can reach (the partner sits above; the temporary line never
+    // crosses the bottom edge). The nudge fails and the line's corners
+    // stand (the exit tie rule resolves them):
+    let squares = vec![
+        sq(1, 50.0, 50.0, 25.0, 25.0),
+        sq(2, 80.0, 20.0, 25.0, 25.0),
+        sq(3, 87.5, 0.0, 25.0, 25.0),
+    ];
+    let lines = vec![line(1, 1, 2), line(3, 1, 3)];
+    // Line 1: the cornered end at the rail end (75, 75), the partner
+    // end at B's rail centre; line 3: strictly inside the right edge:
+    let mut slots = corner_slots(&squares, 1.0, 0.0);
+    let rc = rail(&squares[0], squares[2].center).expect("the rail");
+    let rcc = rail(&squares[2], squares[0].center).expect("the rail");
+    slots.push([Slot { rail: rc, t: 0.4 }, Slot { rail: rcc, t: 0.0 }]);
+    // The preconditions: line 1's side-0 crossing is the corner
+    // (75, 75) — candidates {1, 3} — and line 3's crossing is
+    // strictly inside the right edge:
+    let (e0, c0) = exit_through(&squares[0], slots[0][0].point(), slots[0][1].point()).expect("exit");
+    let mut cs = [0; 2];
+    if let Some((a, b)) = corner_edges(&squares[0], e0, c0) {
+        cs = [a, b];
+        cs.sort();
+    }
+    assert_eq!(cs, [1, 3], "the corner candidates");
+    let (e3, c3) = exit_through(&squares[0], slots[1][0].point(), slots[1][1].point()).expect("exit");
+    assert_eq!(e3, 1);
+    assert!(corner_edges(&squares[0], e3, c3).is_none());
+    // The rollback: both t's stand:
+    let before = [slots[0][0].t, slots[0][1].t];
+    nudge_corners(&squares, &lines, &mut slots, &[0, 1]);
+    assert!(close(slots[0][0].t, before[0]) && close(slots[0][1].t, before[1]), "the rollback");
+    let (e, c) = exit_through(&squares[0], slots[0][0].point(), slots[0][1].point()).expect("exit");
+    assert!(corner_edges(&squares[0], e, c).is_some(), "the corner stands");
+}
+
+#[test]
+fn the_edge_drift_restore_puts_every_end_back_on_its_intended_edge() {
+    // The **edge-drift restore** regression (the elongated squares.svg
+    // deadlock): the sweep's free slide can carry an endpoint's
+    // crossing past a corner onto a neighbouring edge — or (the
+    // reported layout) move a whole line's stub pair onto a neighbouring
+    // facing pair the rectangle extension pinches to one grid step,
+    // where the sealed pocket has no route at all. The restore pulls
+    // every drifted end back to the edge the **center line** leaves
+    // through (the fan's pass-0 window edge, measured against the
+    // partner centers): after the clamp, every active line end crosses
+    // its rectangle through exactly that edge:
+    let (squares, lines, active) = elongated_fixture();
+    let slots = clamp_slots(&squares, &lines, &active).expect("the plan");
+    let idx_of = |id: u32| squares.iter().position(|s| s.id == id).expect("the rectangle");
+    for li in 0..lines.len() {
+        if !active[li] {
+            continue;
+        }
+        for side in 0..2 {
+            let (rid, vid) = if side == 0 {
+                (lines[li].from, lines[li].to)
+            } else {
+                (lines[li].to, lines[li].from)
+            };
+            let (ri, vi) = (idx_of(rid), idx_of(vid));
+            let e_want = crate::topology::exit_edge(&squares[ri], squares[vi].center);
+            let (e_now, _) =
+                exit_through(&squares[ri], slots[li][side].point(), slots[li][1 - side].point())
+                    .expect("the crossing");
+            assert_eq!(e_now, e_want, "line {} side {}", lines[li].id, side);
+        }
+    }
+}

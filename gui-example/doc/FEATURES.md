@@ -128,26 +128,31 @@ modules): lines follow a
  `<path>` elements below the squares in their own color — **which edges a
  line connects, and whether it can be connected at all, is decided by the
  topology** (the connection-graph formulation of *Shortest Non-Crossing
- Walks in the Plane*, Erickson & Nayyeri — the `topology` module): every
- endpoint keeps the edge its rectangle's **center-to-center segment
- exits** through (for equal-sized rectangles the facing edge, for
- elongated ones the genuinely closer edge — the segment leaving and
- arriving at a rectangle is perpendicular to its edge), and a line the
- connection graph's rotation system shows **no non-crossing walk** for
- (the planarity decision — face-traced rotation system + Euler check,
- repaired greedily by dashing the involved lines) is drawn **dashed** —
- the largest routable subset stays solid. The **slot planning** (the
- `slotplan` module — the virtual-line approach) then derives *where*
- each endpoint sits: every endpoint gets a slot on the rail through
- its rectangle's center (perpendicular to the center-to-center
- segment); the slots are fanned in rotation order and **clamped** —
- a slot whose temporary line crosses a foreign one slides to its
- nearest conflict-free position, or displaces the crossing-causing
- line's slot instead — and the connection points' order is derived
- from where the clamped temporary lines cross the boundaries. The
- topology's exit edges are the invariant (a line whose derived exits
- disagree falls back to them), and a layout the planning cannot
- resolve falls back whole to the pre-planning behavior;
+ Walks in the Plane*, Erickson & Nayyeri — the `topology` module) keeps
+ only the planarity/dashed decision: a line the connection graph's
+ rotation system shows **no non-crossing walk** for (face-traced
+ rotation system + Euler check, repaired greedily by dashing the
+ involved lines) is drawn **dashed** — the largest routable subset
+ stays solid. The **slot planning** (the `slotplan` module — the
+ virtual-line approach) decides *where* each endpoint sits: every
+ endpoint gets a slot on the rail through its rectangle's center
+ (perpendicular to the center-to-center segment); the slots are fanned
+ in rotation order and **clamped** — a slot whose temporary line
+ crosses a foreign one slides to its nearest conflict-free position,
+ or displaces the crossing-causing line's slot instead — and the
+ connection points' order is derived from where the clamped temporary
+ lines cross the boundaries. **The edges are defined solely by those
+ crossings** — there is no reference-edge invariant; a temporary line
+ may slide until it leaves through a different edge. Two placement
+ refinements follow the sweep (each per-line all-or-nothing): the
+ **edge-drift restore** pulls an end whose crossing drifted off the
+ edge the **center line** leaves its rectangle through back to the
+ nearest conflict-free position strictly inside that edge, and the
+ **corner nudge** moves an end whose crossing lands **exactly at a
+ corner** minimally so the crossing falls strictly inside the corner's
+ edge with **fewer connection points** (a tie keeps the exit tie
+ rule's edge). A layout the planning cannot resolve falls back
+ whole-document to the pre-planning behavior;
  they never cross or overlap another line (two lines never touch the
  same grid crossing), never overlap a rectangle and keep **5 units of
  distance** from it (the only exemption is the connection stub); the
@@ -295,7 +300,7 @@ route is derived at render time and not stored). While Line is active, the curso
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.3.5`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.3.7`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -535,13 +540,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.3.5"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.3.7"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.3.5"`); otherwise the file name
+  fresh session reads `"not saved — 0.3.7"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -641,22 +646,58 @@ a button.
   (the endpoints sharing a rail line) spread in the rotation order
   around the center line's boundary crossing, each kept inside its
   **stable window** (the `t`s where the derivation still exits through
-  the topology's edge — one-sided at a corner exit, where the group
-  instead stays coincident); a **sweep** then resolves the conflicts —
+  the topology's edge). A member is placed through the **linearized
+  mapping** while the group's fan band lands inside the members'
+  windows; when the band leaves a window the mapping's anchor (the
+  rail's center coordinate, not the crossing) is misleading — the
+  member is placed through the **true exit map** instead (the boundary
+  coordinate at which the slot's ray to the partner leaves the
+  rectangle through the topology's edge — monotone in `t` within the
+  window, `f(0) = c` exactly; a corner exit or a collapsed window,
+  where no fan exists, stays coincident at `t = 0`); a **sweep** then
+  resolves the conflicts —
   a real segment–segment crossing of a slot's temporary line with a
   foreign one: the slot slides to the midpoint of its nearest
   conflict-free rail interval (the critical parameters subdivide the
   rail; a rotational-sweep argument), and when no interval is free the
-  crossing-causing line's nearer slot is displaced instead. Fully
+  escapes kick in — displacing a touching foreign line's nearer slot
+  (every touching line in id order), then swinging the segment from
+  its own other end. Fully
   overlapping temporary lines (a bundle on its center line) are not a
   conflict — the router separates them at the connection points. The
-  lines are processed in line-id order (order independence); a stuck
-  sweep or a blocked displacement fails the planning (`None` — the
-  caller falls back to the pre-planning behavior). `derive(...)`
+  **sweep is free** — a slot may slide anywhere on its rail, and the
+  windows only guide the fan's placement, they are no invariant. When
+  the sweep converges, two **placement refinements** run (each
+  per-line all-or-nothing — an unreachable target or a final geometry
+  that does not hold the targets rolls the line's moves back): the
+  **edge-drift restore** (`restore_edge_crossings` — a sweep slide can
+  carry an end's crossing past a corner onto a neighbouring edge, or
+  onto a neighbouring facing pair the rectangle extension pinches to
+  one grid step; the intended edge is the **center line's** exit edge
+  (`topology::exit_edge` against the partner **center**), and the end
+  moves to the nearest conflict-free `t` — an exact
+  corner-rays/exit-edges scan (`stable_intervals`) — whose crossing
+  lands strictly inside that edge), and the **corner nudge**
+  (`nudge_corners` — an end whose crossing lands **exactly at a
+  corner** moves its slot minimally — a delta ladder, +side first —
+  so the crossing falls strictly inside the corner's edge with
+  **fewer connection points**; a tie keeps the exit tie rule's edge).
+  The
+  lines are processed in line-id order (order independence); a pass
+  that ends without a move and with a stuck slot left (or the sweep
+  cap) fails the planning (`None` — the
+  caller falls back whole-document to the pre-planning behavior).
+  `clamp_slots` tries
+  a fixed escalation of fan strategies — (linearized mapping, true
+  exit map) × (full, half, quarter band) — and keeps the first plan
+  that resolves, so the
+  result stays a pure, order-independent function of the geometry and
+  the ids. `derive(...)`
   turns the clamped slots into the router's input: per line the
-  `(from_edge, to_edge)` pair (where each endpoint's temporary line
-  crosses the base boundary — enforced to equal the topology's exit
-  edges) and per endpoint the crossing coordinate (the slot order,
+  `(from_edge, to_edge)` pair — **where each endpoint's temporary line
+  crosses the base boundary; the crossings *are* the edges** (there is
+  no reference-edge invariant) — and per endpoint the crossing
+  coordinate (the slot order,
   ties by the line id).
 - **Routing (`router` module):** the line-routing engine — a
   `RoutingGrid` over the placeable region `[-240, 400]²` at
@@ -715,20 +756,26 @@ a button.
   bends including the stub turns, then the route hugging the line's
   corridor line — every step pays `OFF_STEP_PENALTY` times its
   distance from the corridor line, so a forced detour hugs it as
-  closely as possible — but a step onto another line's **stub guard**
-  (`stub_guard`: its stub crossing, weight 2, or the crossing one
-  step outboard of it, weight 1 — the cells its route leaves and
-  arrives through) pays `2 × OFF_STEP_PENALTY` per weight point,
-  *above* the corridor preference: walling a neighbour's stub in —
-  the line going dashed — is worse than a riser a few units off its
-  corridor column (the reported squares.svg v5: an all-solid plan
-  existed, but the 1↔2 riser tie-broke onto its corridor column
-  x = 45, which runs through the 3↔1 upper line's approach cell and
-  the 3↔1 lower line's stub mouth, and the 3↔1 upper descent
-  tie-broke onto x = 40, stepping onto the lower line's stub — the
-  guard moves the riser to x = 50, the descent follows to x = 45,
-  the lower line runs underneath at x = 40, all six solid), and
-  *below* a bend, Manhattan heuristic
+  closely as possible — but another line's **stub guard**
+  (`stub_guard`) acts on two levels: its **stub crossing itself**
+  (weight 2) is a **hard block** — stepping onto it would mark the
+  crossing occupied and wall the neighbour line in (a walled-in stub
+  goes dashed; `find_path` never routes through it, the search's own
+  start/goal stubs the only carve-out — the reported elongated
+  squares.svg: a route pricing the stub hit below the bends to detour
+  around it walled the next line's stub in) — while the crossing one
+  step **outboard** of a stub (weight 1 — the cells its route leaves
+  and arrives through) stays a soft charge of `2 × OFF_STEP_PENALTY`
+  per weight point, *above* the corridor preference: a riser on a
+  neighbour's approach cell or stub mouth costs more than a riser a
+  few units off its corridor column (the reported squares.svg v5: an
+  all-solid plan existed, but the 1↔2 riser tie-broke onto its
+  corridor column x = 45, which runs through the 3↔1 upper line's
+  approach cell and the 3↔1 lower line's stub mouth, and the 3↔1
+  upper descent tie-broke onto x = 40, stepping onto the lower line's
+  stub — the guard moves the riser to x = 50, the descent follows to
+  x = 45, the lower line runs underneath at x = 40, all six solid),
+  and the soft charge sits *below* a bend, Manhattan heuristic
   plus a one-bend lower bound when the goal is off the state's forward
   ray — admissible, so it only prunes states that cannot beat the
   optimal route — deterministic `(f, node, dir)` tie-break), each routed line marking

@@ -762,3 +762,4 @@ fn a_fallback_line_renders_dashed() {
         r##"<path d="M25.00 15.00L35.00 15.00" fill="none" stroke="#d6d6d6" stroke-width="0.8" stroke-dasharray="4 3"/>"##
     ));
 }
+

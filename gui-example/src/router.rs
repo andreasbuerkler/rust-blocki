@@ -46,10 +46,11 @@
 //!   `CLEARANCE` from the edge, never closer.
 //! - Lines are routed with the **least bends possible** (the A* cost is
 //!   `bends × BEND_PENALTY + off-corridor distance × OFF_STEP_PENALTY +
-//!   stub-guard hits × STUB_GUARD_PENALTY + steps`, so the bend count
-//!   dominates, the corridor-hugging distance comes next — but a hit
-//!   on another line's **stub guard** ([`stub_guard`]: its stub
-//!   crossing, or the crossing one step outboard of it) outweighs the
+//!   stub-guard hits × STUB_GUARD_PENALTY + steps`, so a hit on
+//!   another line's **stub guard** ([`stub_guard`]: its stub
+//!   crossing, or the crossing one step outboard of it) outweighs
+//!   every bend, the bend count dominates, and the corridor-hugging
+//!   distance comes next — the guard outweighs the
 //!   corridor preference, so no route walls a neighbour's stub in to
 //!   hug its corridor column — and the path length breaks the
 //!   remaining ties),
@@ -194,24 +195,23 @@ const OFF_STEP_PENALTY: i64 = 100_000;
 /// `[WORLD_MIN, WORLD_MAX]²` (640 units) at [`GRID_STEP`], inclusive.
 const NODES: usize = ((WORLD_MAX - WORLD_MIN) / GRID_STEP) as usize + 1;
 
-/// The A* **stub-guard** charge: every step onto a guarded crossing
-/// (see [`stub_guard`]) costs this much **times the crossing's guard
-/// weight** (2 = onto another line's stub crossing itself — the step
-/// kills that line outright, 1 = onto the crossing one step outboard
-/// of it — grazing it costs the neighbour a bend or a longer
-/// approach). The scale sits **above the corridor preference and
-/// below a bend**: one stub hit (4 corridor units) outweighs any
-/// detour of up to that many corridor units, because walling a stub
-/// in — a line going dashed — is a worse outcome than a riser a few
-/// units off its corridor column, while the bend count still
-/// dominates everything (the reported squares.svg v5: an all-solid
-/// plan existed, but the 1→2 line's riser sat on its corridor column
-/// x = 45, which runs straight through the 3→1 line's approach cell
-/// and the 3→1 neighbour's stub mouth — the guard pushes the riser to
-/// x = 50 and the 3→1 line's descent follows to x = 45, and every
-/// line routes solid). Every single hit outweighs any step count, so
-/// among the bend-equal, corridor-equal routes the guard picks which
-/// one to take.
+/// The A* **stub-guard** charge for a **grazing** step (see
+/// [`stub_guard`]): stepping onto the crossing one step outboard of
+/// another line's stub costs this much **times the crossing's guard
+/// weight** (1) — grazing costs the neighbour a bend or a longer
+/// approach, a soft preference that ranks among the bend-equal
+/// routes (the reported squares.svg v5: an all-solid plan existed,
+/// but the 1→2 line's riser sat on its corridor column x = 45, which
+/// runs straight through the 3→1 line's approach cell and the 3→1
+/// neighbour's stub mouth — the guard pushes the riser to x = 50 and
+/// the 3→1 line's descent follows to x = 45, and every line routes
+/// solid). The heavier guard (another line's **stub crossing itself**,
+/// weight 2) is not a charge but a **hard block**: stepping onto it
+/// marks the crossing occupied, and a walled-in stub goes dashed —
+/// [`find_path`] never routes through it (the reported elongated
+/// squares.svg: rect2's bottom-edge stub row carries three lines, and
+/// a route along that row that priced the stub hit below the bends
+/// needed to detour around it walling the next line's stub in).
 const STUB_GUARD_PENALTY: i64 = 2 * OFF_STEP_PENALTY;
 
 /// The number of unit grid-line segments per orientation (horizontal
@@ -574,6 +574,9 @@ impl RoutingGrid {
             if self.lines[seg] != 0 || self.crossings[next] != 0 {
                 continue;
             }
+            if next != goal && Self::guard_hit(guard, next) >= 2 {
+                continue;
+            }
             let st = next * 4 + dir;
             let cost = 1
                 + if dir != start_dir { BEND_PENALTY } else { 0 }
@@ -618,6 +621,9 @@ impl RoutingGrid {
                     continue;
                 };
                 if self.lines[seg] != 0 || self.crossings[next] != 0 {
+                    continue;
+                }
+                if next != goal && Self::guard_hit(guard, next) >= 2 {
                     continue;
                 }
                 // A turn costs the penalty — and so does stepping into
@@ -1125,10 +1131,37 @@ fn corridor_targets(
             }
         }
         for (k, &li) in group.iter().enumerate() {
-            out[li] = best
-                .as_ref()
-                .expect("at least one candidate")
-                .1[k];
+            let col = best.as_ref().expect("at least one candidate").1[k];
+            // The band's stack may sit outside a band **member's own
+            // gap**: the merged extent spans every gap of the band, and
+            // a gap the extension pinched to a step wide (the reported
+            // elongated squares.svg's 2→3 line: its two facing edges
+            // 5 apart, no column between) owns no column at all — a
+            // corridor column inside a neighbouring rectangle is not a
+            // preference the line can serve (its stubs sit on the far
+            // side of the wall), and steering it toward one drags its
+            // route through the bands' real traffic. The line keeps the
+            // column only when it lies strictly inside **its own** gap
+            // (one step clear of the edges); otherwise it routes
+            // without a corridor preference:
+            out[li] = match (col, &assign[li]) {
+                (Some((v, c)), Some(a)) => {
+                    let fr = eff_by_id.get(&lines[li].from);
+                    let tr = eff_by_id.get(&lines[li].to);
+                    if let (Some(fr), Some(tr)) = (fr, tr) {
+                        let (e1, e2) = (coord(*fr, a.from_edge), coord(*tr, a.to_edge));
+                        let (lo, hi) = (e1.min(e2), e1.max(e2));
+                        if c >= lo + GRID_STEP && c <= hi - GRID_STEP {
+                            Some((v, c))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
         }
     }
     out
@@ -1147,20 +1180,25 @@ struct Assign {
 /// the **slot order keys** — `None` for a line without a shape (a
 /// missing endpoint rectangle or a self-loop).
 ///
-/// The assignment comes from the **slot planning** (the virtual-line
-/// approach — [doc/PLAN_VIRTUAL_LINE_ROUTING.md](../../doc/PLAN_VIRTUAL_LINE_ROUTING.md)):
-/// the [`crate::topology`] planarity decision runs first (its dashed
-/// flags stand), then [`slotplan`] clamps the slots and derives the
-/// `(edge, order)` from where the temporary lines cross the boundaries.
-/// When the planning fails for the whole document (a clamp contradiction
-/// or an un derivable exit — the safety net), today's behavior stands:
-/// the center-line exit edges and the [`topology::slot_projection`]
-/// order (the `None` keys). Computed from the **base** geometry (the
-/// user-selected sizes), so nothing flips because of the router's own
-/// extension: stable frame to frame.
+/// The assignment comes **only** from the slot planning (the
+/// virtual-line approach — [doc/PLAN_VIRTUAL_LINE_ROUTING.md](../../doc/PLAN_VIRTUAL_LINE_ROUTING.md)):
+/// an active line's edge is where its clamped **temporary line**
+/// crosses the rectangle's boundary — the derivation, step 2 only, no
+/// topology exit-edge invariant and no per-line fallback (a temporary
+/// line that moves until it leaves through a different edge is
+/// fine). The [`crate::topology`] plan still runs first, but only its
+/// planarity decision stands (the dashed flags, and the active mask);
+/// its exit edges are planning geometry inside the topology, not the
+/// routed edges. When the planning fails for the whole document (the
+/// clamp contradiction or an underivable exit — the safety net),
+/// today's behavior stands: the center-line exit edges and the
+/// [`topology::slot_projection`] order (the `None` keys). Computed
+/// from the **base** geometry (the user-selected sizes), so nothing
+/// flips because of the router's own extension: stable frame to
+/// frame.
 fn assignments(squares: &[Rectangle], lines: &[Line]) -> (Vec<Option<Assign>>, Vec<bool>, Vec<[Option<f32>; 2]>) {
     let topo = topology::plan(squares, lines);
-    let assign: Vec<Option<Assign>> = topo
+    let mut assign: Vec<Option<Assign>> = topo
         .assign
         .iter()
         .map(|a| a.map(|[from_edge, to_edge]| Assign { from_edge, to_edge }))
@@ -1169,19 +1207,15 @@ fn assignments(squares: &[Rectangle], lines: &[Line]) -> (Vec<Option<Assign>>, V
     let mut order: Vec<[Option<f32>; 2]> = vec![[None, None]; lines.len()];
     if let Some(slots) = slotplan::clamp_slots(squares, lines, &active) {
         if let Some(d) = slotplan::derive(squares, lines, &slots, &active) {
+            // The derived crossings **are** the edges and the order
+            // for the active lines:
             for li in 0..lines.len() {
-                if let (Some([ef, et]), Some(a)) = (d.assign[li], assign[li]) {
-                    // The derived exit edges must **be** the topology's
-                    // (the requirement: every endpoint keeps the edge
-                    // its center-to-center segment exits through). The
-                    // fan keeps them so by construction, but the sweep
-                    // may slide a slot past its stable window — such a
-                    // line falls back whole (the topology's edges and
-                    // the projection order — today's behavior, so no
-                    // regression):
-                    if ef == a.from_edge && et == a.to_edge {
-                        order[li] = d.pos[li];
-                    }
+                if !active[li] {
+                    continue;
+                }
+                if let Some([ef, et]) = d.assign[li] {
+                    assign[li] = Some(Assign { from_edge: ef, to_edge: et });
+                    order[li] = d.pos[li];
                 }
             }
         }
@@ -2066,6 +2100,63 @@ fn route_uncached(squares: &[Rectangle], lines: &[Line]) -> RoutePlan {
             if dashed_of(&repaired) < dashed_of(&shapes) {
                 shapes = repaired;
             }
+        }
+    }
+    // 5d. The **rescue pass** — lines still dashed may be dashed by a
+    // routing-order artifact, not by blocked geometry: a line whose
+    // only routes are long detours (its stubs sit in a pocket the
+    // keep-outs seal — the elongated layout's 2→3 line, whose gap the
+    // rectangle extension pinched to the width of one grid step) sorts
+    // last by the gap's canonical ends, and the earlier lines' runs
+    // wall its detours in — on a fresh grid the line routes fine (the
+    // dashed line's own routes are the detours the others took). The
+    // rescue reroutes on a fresh grid with the **dashed lines first**
+    // (line-id order), the rest in the routing order: the dashed lines
+    // claim the grid before the runs that sealed them. Deterministic
+    // (the dashed set and both orders are functions of the geometry
+    // and the ids), and strictly-fewer-dashed replaces — the rescue
+    // can never regress a working plan (the pattern of the track
+    // repair above):
+    if shapes.values().any(|s| s.dashed) {
+        let dashed_set: std::collections::HashSet<u32> = shapes
+            .iter()
+            .filter(|(_, s)| s.dashed)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut rescue_order: Vec<usize> = (0..lines.len())
+            .filter(|&li| !topo_dashed[li] && dashed_set.contains(&lines[li].id))
+            .collect();
+        rescue_order.sort_by_key(|&li| lines[li].id);
+        let in_rescue: std::collections::HashSet<usize> = rescue_order.iter().copied().collect();
+        rescue_order.extend(
+            order
+                .iter()
+                .copied()
+                .filter(|&li| !in_rescue.contains(&li)),
+        );
+        let corridors = corridor_targets(
+            lines,
+            &assign,
+            &topo_dashed,
+            &eff_by_id,
+            &eff_rects,
+            &conns,
+            &rescue_order,
+        );
+        let rescued = route_pass(
+            lines,
+            &assign,
+            &topo_dashed,
+            &eff_by_id,
+            &conns,
+            &corridors,
+            &rescue_order,
+            &HashMap::new(),
+            RoutingGrid::new(&eff_rects),
+        );
+        let dashed_of = |m: &HashMap<u32, LineShape>| m.values().filter(|s| s.dashed).count();
+        if dashed_of(&rescued) < dashed_of(&shapes) {
+            shapes = rescued;
         }
     }
     RoutePlan { shapes, sizes: eff }
