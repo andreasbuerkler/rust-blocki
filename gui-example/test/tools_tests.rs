@@ -29,9 +29,9 @@ fn image() -> ImageView {
 /// first placed line whose on-screen segment lies within `LINE_HIT_PX`
 /// of the point — the only way to remove a line (the Line tool only
 /// adds). With the default full-canvas view (`0 0 160 160`) and a
-/// 160×160 image rect, SVG units and screen px are 1:1, so the segment
-/// from the facing-edge midpoints (70, 60) to (90, 60) is the screen
-/// segment of the same coordinates.
+/// 160×160 image rect, SVG units and screen px are 1:1, so the routed
+/// segment — parallel to the center line (60, 60)–(100, 60), one
+/// lattice step above it — is the screen segment (60, 58)–(100, 58).
 #[test]
 fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
     let mut image = image();
@@ -49,13 +49,13 @@ fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
     });
     image
         .doc
-        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, endpoints (70, 60) and (90, 60)
+        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, routed segment (60, 58)–(100, 58)
     let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     // on the segment (its midpoint) and within tolerance…
-    assert_eq!(image.hit_line(egui::pos2(80.0, 60.0), img_rect), Some(1));
-    assert_eq!(image.hit_line(egui::pos2(80.0, 62.5), img_rect), Some(1));
+    assert_eq!(image.hit_line(egui::pos2(80.0, 58.0), img_rect), Some(1));
+    assert_eq!(image.hit_line(egui::pos2(80.0, 60.5), img_rect), Some(1));
     // …but a point beyond `LINE_HIT_PX` (3 px) misses:
-    assert_eq!(image.hit_line(egui::pos2(80.0, 63.5), img_rect), None);
+    assert_eq!(image.hit_line(egui::pos2(80.0, 62.0), img_rect), None);
 }
 
 #[test]
@@ -283,7 +283,8 @@ fn color_frame(
 }
 
 /// A two-rectangle fixture with one line between them (line id 1, on
-/// the on-screen segment (70, 60)–(90, 60) under the default view).
+/// the on-screen routed segment (60, 58)–(100, 58) under the default
+/// view — parallel to the center line, one lattice step above it).
 fn two_rects_and_a_line(image: &mut ImageView) {
     image.doc.squares.push(Rectangle {
         id: 1,
@@ -315,7 +316,7 @@ fn the_color_tool_recolors_the_line_under_the_cursor() {
     color_frame(
         &mut image,
         img_rect,
-        Some(egui::pos2(80.0, 60.0)), // on the on-screen segment (70, 60)–(90, 60)
+        Some(egui::pos2(80.0, 60.0)), // within 3 px of the routed segment (60, 58)–(100, 58)
         true,
         ColorTool {
             color: egui::Color32::from_rgb(80, 200, 220),

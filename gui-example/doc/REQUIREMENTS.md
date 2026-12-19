@@ -45,6 +45,9 @@ works, the geometry, the mechanisms, and the test list) are in
 - **SVG-only:** squares and lines are `<rect>`/`<line>` inside the built
   SVG, rasterized into one texture — **no egui widgets or painter shapes**
   for them (stated twice by the user).
+- **Draw order:** the squares sit in the **background**; the placed lines
+  are drawn **on top of them** — the routed segments inside the
+  rectangles (the anchors included) stay visible (user-confirmed).
 - **Rectangle outline:** 30% darker than the rectangle's own fill — per
   channel, 30% of the full 0–255 range; a channel too dark to be
   darkened is lightened by 30% instead (the lighten case is Carbon
@@ -62,21 +65,46 @@ works, the geometry, the mechanisms, and the test list) are in
 - **Select** (default): move/resize.
 - **Delete:** click removes the hinted frontmost square, or a placed
   line in empty image space. The delete target is highlighted on hover
-  with the one shared hover highlight (a 50%-opaque `#808080` rect on
-  top of the item, expanded 5 px, with 5-px rounded corners — around
-  the **whole** hovered square (never its edge(s) — a delete acts on
-  the square as a whole) or the hovered line's bounding box) — screen
-  aids, never saved.
-- **Line:** two clicks → line between the two rectangles, from the
-  midpoint of each rectangle's facing edge (the pair of edges facing
-  each other — dominant center axis; a tie goes horizontal); when
-  several lines share one rectangle's edge they are spaced evenly along
-  it — `edge length / (n + 1)` apart, ordered by their other
-  endpoint's position along the edge — the new line gets the
-  **Color** tool's selected color (the preview shows it); cancel by re-click or empty space; add-only — removing
+  with the hover highlight — screen
+  aids, never saved: for the **whole** hovered square (never its
+  edge(s) — a delete acts on the square as a whole) a 50%-opaque
+  `#808080` rect on top of it, expanded 5 px, with 5-px rounded
+  corners; for the hovered line the **same** highlight as the square's
+  edge bars — a 50%-opaque `#808080` round-capped stroke straddling
+  the line, 10 px wide (5-px cap radius), extended 5 px beyond each
+  end (user-confirmed — it replaces the old opaque 0.2-unit stroke).
+- **Line:** two clicks → line between the two rectangles, routed by the
+  perpendicular-chord scheme (replacing the old facing-edge / even-spacing
+  rules):
+  - a virtual **center line** connects the two rectangle centers;
+  - at each center a virtual **perpendicular chord** runs perpendicular to
+    the center line, cropped at the rectangle's edge — both chords live
+    inside the rectangles and are **never rendered**;
+  - the drawn line runs **parallel to the center line**, starting and
+    ending on the two chords (the endpoints stay inside the rectangles;
+    an anchor may take a position on the opposite side of its rectangle's
+    center — across the center line);
+  - no two drawn lines **cross outside** the rectangles (inside the
+    rectangle areas a crossing is fine);
+  - lines **never overlap**, and no line sits **on the center line**
+    between two rectangles — the offsets live on a lattice
+    `t = k · LINE_OFFSET_STEP`, `k ≠ 0`, chosen to **minimize crossings**;
+  - a **passing line** — a placed line that crosses a rectangle's chord
+    at parameter `s` with *neither endpoint inside that rectangle* (a
+    line anchored on the chord crosses the other chords right near its
+    own anchor — an artifact of the local anchor geometry, not passing
+    traffic; user-confirmed refinement) — crossing a chord at `s`
+    forbids anchors on that chord between the crossing and the
+    rectangle's edge: a conflict is *same sign and `|t| > |s|`*;
+  - a line with no feasible offset (or coinciding centers — no center
+    line) is **unroutable**: it is still created and saved, but drawn
+    **dashed** as the center-to-center fallback segment.
+
+  The new line gets the **Color** tool's selected color (the preview shows
+  it); cancel by re-click or empty space; add-only — removing
   a line is the Delete tool's job; deleting a rectangle removes its
-  lines; several lines between the same pair are allowed (each gets its
-  own slot on the shared edges).
+  lines; several lines between the same pair are allowed (each takes its
+  own lattice slot on the chords).
 - **Color:** left click on a rectangle — or on a placed line in empty
   image space (within 3 px of the cursor) — recolors it to the selected
   color (chosen on the Color button's 9-swatch dropdown, one row, ordered
@@ -85,7 +113,9 @@ works, the geometry, the mechanisms, and the test list) are in
   Delete (the **whole** rectangle — never an edge: a recolor acts on
   the rectangle as a whole), and while no rectangle is under the
   pointer the placed line
-  under the cursor gets the same shared hover highlight;
+  under the cursor gets the line hover highlight — the same
+  50%-opaque `#808080` round-capped bar as the square's edge bars,
+  straddling the line;
   a press over the open dropdown — or in empty image space that hits
   neither — does nothing.
 - Crosshair over the image for Add/Delete/Line/Color.
@@ -121,7 +151,7 @@ works, the geometry, the mechanisms, and the test list) are in
   background.
 - Grid, hover cues and previews are screen aids and are **never saved**.
 - **Versioning:** the metadata stores the saved-file format version as
-  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.3`) — the
+  `major.minor.patch` (`FILE_FORMAT_VERSION`, currently `0.2.8`) — the
   constant is bumped with every change: the patch component on every
   change that does not warrant a major or minor bump (a major or minor
   bump only when warranted).

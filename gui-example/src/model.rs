@@ -60,24 +60,79 @@ impl Rectangle {
     }
 }
 
+/// The lattice step of the routing offsets (SVG units): every routable
+/// line sits at a perpendicular offset of `k · LINE_OFFSET_STEP`
+/// (`k ≠ 0`) from the center line of its rectangle pair — so no line is
+/// ever placed *between* the two rectangles' centers (the offset 0 is
+/// not a slot), no two lines overlap (the step keeps consecutive slots
+/// apart), and the slot search has finitely many deterministic
+/// candidates.
+pub(crate) const LINE_OFFSET_STEP: f32 = 2.0_f32;
+
+/// Numerical slack of the routing math (SVG units / dimensionless):
+/// chord containment and the rule-9 sign comparisons use it so a slot
+/// exactly at a chord end or a crossing exactly at an anchor still
+/// counts as feasible instead of flipping on f32 noise.
+pub(crate) const ROUTE_EPS: f32 = 1e-4_f32;
+
+/// The resolved slot of one line: the two **drawn** endpoints and the
+/// routability flag (see [`LineEndpointLayout`]).
+#[derive(Clone, Copy, Debug)]
+struct LineSlot {
+    /// The endpoint drawn on the `line.from` rectangle.
+    from: egui::Pos2,
+    /// The endpoint drawn on the `line.to` rectangle.
+    to: egui::Pos2,
+    /// `true` when the line found a feasible offset (see the routing
+    /// rules on [`LineEndpointLayout`]); `false` when it is **unroutable**
+    /// — [`LineSlot::from`]/[`LineSlot::to`] then carry the two
+    /// rectangle centers (the dashed center-line fallback).
+    routable: bool,
+}
+
 /// The two endpoints of a line and the rule that resolves them —
 /// built once per pass over a document snapshot (`squares`, `lines`)
 /// and then queried per line:
 ///
-/// Each endpoint lies on its endpoint rectangle's **facing edge** — the
-/// pair of edges that face each other. The dominant axis of the
-/// center-to-center direction decides the pair: the left/right pair when
-/// the centers differ more along x, the top/bottom pair otherwise; a tie
-/// goes to the left/right pair. `line.from`'s rectangle gets the first
-/// endpoint, `line.to`'s the second.
+/// For every pair of connected rectangles the layout builds the routing
+/// frame: the **center line** connecting the two centers, and at each
+/// end the **perpendicular chord** — the line through the rectangle's
+/// center perpendicular to the center line, cropped at the rectangle's
+/// edges (virtual aids, never drawn). A **routing line** is parallel to
+/// the center line and starts and ends on the two chords — so it is
+/// fully described by its perpendicular offset `t` (both endpoints are
+/// `center + t · perp̂`), taken from the [`LINE_OFFSET_STEP`] lattice.
 ///
-/// When several lines share a rectangle's edge, they are spaced evenly
-/// along it instead of stacking in the middle: with `n` lines on the
-/// edge, the `i`-th — ordered by the other endpoint's position along
-/// the edge (ties by line id) — sits at `i / (n + 1)` of the way from
-/// the edge's start, so consecutive lines and both edge ends are
-/// `edge length / (n + 1)` apart. A line alone on its edge lands in the
-/// middle — the plain facing-edge midpoint.
+/// The offsets are assigned by a deterministic greedy pass — the lines
+/// in id order, each taking the feasible offset that **minimizes the
+/// crossings** with the already-placed lines, ties by the smallest
+/// `|t|`, then by `t` itself — under these rules:
+///
+/// - `t ≠ 0`: no line is placed at the center between the two
+///   rectangles (the lattice guarantees it),
+/// - lines never overlap (distinct lattice slots per pair),
+/// - two routing lines never **cross outside the rectangles** — a
+///   crossing inside any rectangle's area is fine,
+/// - **rule 9 (passing lines):** if a routing line *passes through* a
+///   rectangle — neither of its endpoints lies inside it — and crosses
+///   one of its chords at parameter `s`, the lines anchored on that
+///   chord may not be placed between the crossing and the rectangle's
+///   edge: an anchor `t` and a crossing `s` conflict when they share a
+///   sign and `|t| > |s|` (the anchor then sits between the crossing
+///   and the edge). A line anchored on the chord crosses the other
+///   chords right near its own anchor — an artifact of the local
+///   anchor geometry, not passing traffic — so such crossings do not
+///   count (user-confirmed refinement). Checked in both directions at
+///   placement time: an existing crossing forbids the new line's
+///   anchor beyond it, and a new line's crossing may not land beyond
+///   an existing anchor of the chord it crosses.
+///
+/// A line with **no feasible offset is unroutable**: it keeps existing
+/// (and saving) but is drawn as a dashed line between the two
+/// rectangle **centers** — the fallback the render and the hit test
+/// (`ImageView::hit_line`) read from [`LineEndpointLayout::endpoints_of`].
+/// Unroutable lines take no part in the routing: they place no anchor
+/// and cross no chord.
 ///
 /// The one place the rule is defined, used everywhere a line's
 /// endpoints are resolved at render time — the placed lines and the
@@ -85,130 +140,421 @@ impl Rectangle {
 /// line-removal hit test (`ImageView::hit_line`) — so they all agree on
 /// where a line touches a rectangle.
 ///
-/// Cost: the build is O(S log S + S·L + L log L) (S = squares, L =
-/// lines); each [`LineEndpointLayout::endpoints_of`] query is
-/// O(log S + log L) — a pass over all L lines costs O(S·L + L log L)
-/// instead of the O(L²·S) of re-scanning all lines for every endpoint.
-///
 /// Contract: [`LineEndpointLayout::endpoints_of`] expects `line` to be
 /// one of the `lines` passed to [`LineEndpointLayout::new`] — the Line
 /// tool's preview appends its candidate to a copy of `lines` before
-/// building, so it counts itself in the spacing (it shows the slot the
-/// line will have once placed). `endpoints_of` returns `None` if either
-/// endpoint rectangle is missing from `squares`.
-pub(crate) struct LineEndpointLayout<'a> {
-    /// `squares` sorted by id — the O(log S) endpoint-square lookup.
-    by_id: Vec<&'a Rectangle>,
-    /// Parallel to [`by_id`]: for each square, its four edges — index
-    /// 0 = left, 1 = right, 2 = bottom, 3 = top — each holding the
-    /// (key along the edge, line id) of the lines landing on that edge,
-    /// sorted, so a line's slot is its rank in the list.
-    edges: Vec<[Vec<(f32, u32)>; 4]>,
+/// building, so it counts itself in the slot search (it shows the slot
+/// the line will have once placed). `endpoints_of` returns `None` if
+/// either endpoint rectangle is missing from `squares`.
+pub(crate) struct LineEndpointLayout {
+    /// The resolved slot of every line whose both endpoint rectangles
+    /// exist, keyed by line id — the O(1) query answer.
+    slots: std::collections::HashMap<u32, LineSlot>,
 }
 
-impl<'a> LineEndpointLayout<'a> {
-    /// Build the per-edge occupant lists for `lines` over `squares`:
-    /// each line that touches a square lands exactly once, on the edge
-    /// that faces its other endpoint; a line whose other endpoint is
-    /// missing from `squares` is skipped (its endpoints resolve to
-    /// `None`).
-    pub(crate) fn new(squares: &'a [Rectangle], lines: &'a [Line]) -> Self {
+impl LineEndpointLayout {
+    /// Resolve the slot of every line (the greedy routing pass — see
+    /// the type docs): a line whose endpoint rectangle is missing from
+    /// `squares` gets no slot (`endpoints_of` returns `None` for it).
+    pub(crate) fn new(squares: &[Rectangle], lines: &[Line]) -> Self {
         let mut by_id: Vec<&Rectangle> = squares.iter().collect();
         by_id.sort_by_key(|a| a.id);
-        let mut edges = Vec::with_capacity(by_id.len());
-        for a in &by_id {
-            let mut list: [Vec<(f32, u32)>; 4] = Default::default();
-            for line in lines {
-                let other_id = match (line.from, line.to) {
-                    (f, t) if f == a.id => t,
-                    (f, t) if t == a.id => f,
-                    _ => continue,
-                };
-                let Some(i) = by_id.binary_search_by(|s| s.id.cmp(&other_id)).ok() else {
-                    continue;
-                };
-                let (edge, key) = edge_and_key(a, by_id[i]);
-                list[edge].push((key, line.id));
+        let index_of = |id: u32| by_id.binary_search_by(|s| s.id.cmp(&id)).ok();
+        // The pair frames, built on demand (a pair = the unordered
+        // endpoint-id tuple, sorted so `from`/`to` order does not
+        // matter): `None` when the pair's centers coincide (no center
+        // line → nothing to route against — every line of the pair is
+        // unroutable).
+        let mut frames: std::collections::HashMap<(u32, u32), Option<PairFrame>> =
+            std::collections::HashMap::new();
+        // Per pair: the offsets already taken by its placed (routable)
+        // lines — the no-overlap rule and the rule-9 anchor side.
+        let mut used: std::collections::HashMap<(u32, u32), Vec<f32>> =
+            std::collections::HashMap::new();
+        // The placed (routable) lines in placement order — the crossing
+        // and rule-9 constraints every candidate is checked against.
+        let mut placed: Vec<PlacedLine> = Vec::new();
+        let mut order: Vec<&Line> = lines.iter().collect();
+        // Deterministic placement order: the line ids (the preview's
+        // `u32::MAX` candidate lands last — it counts every placed
+        // line, so it shows the slot the line will really get).
+        order.sort_by_key(|l| l.id);
+        let mut slots = std::collections::HashMap::new();
+        for line in order {
+            let (Some(ia), Some(ib)) = (index_of(line.from), index_of(line.to)) else {
+                continue;
+            };
+            let (a, b) = (*by_id[ia], *by_id[ib]);
+            let pair = pair_key(a.id, b.id);
+            let frame = *frames.entry(pair).or_insert_with(|| PairFrame::new(a, b));
+            let Some(frame) = frame else {
+                // Coinciding centers: unroutable — the center line
+                // (the fallback) has zero length.
+                slots.insert(line.id, LineSlot { from: a.center, to: b.center, routable: false });
+                continue;
+            };
+            let limit = frame.half_a.min(frame.half_b);
+            // The candidate offsets, in the deterministic search
+            // order: |t| ascending, then t ascending (the negative
+            // side wins a tie).
+            let mut candidates: Vec<f32> = Vec::new();
+            let mut k = 1;
+            while (k as f32 * LINE_OFFSET_STEP) <= limit + ROUTE_EPS {
+                let t = k as f32 * LINE_OFFSET_STEP;
+                candidates.push(-t);
+                candidates.push(t);
+                k += 1;
             }
-            for edge in list.iter_mut() {
-                edge.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            candidates.sort_by(|x, y| x.abs().total_cmp(&y.abs()).then(x.total_cmp(y)));
+            // The offsets this pair's placed lines already took (a
+            // copy — the `used` map is borrowed immutably by the
+            // candidate checks below).
+            let taken: Vec<f32> = used.get(&pair).cloned().unwrap_or_default();
+            // Score every feasible candidate; keep the best (the first
+            // in the search order — the candidates are already sorted,
+            // so the fewest crossings wins, then the smallest |t|).
+            let mut best: Option<(f32, usize)> = None;
+            for &t in &candidates {
+                if taken.iter().any(|u| (u - t).abs() < ROUTE_EPS) {
+                    continue; // a line of the same pair already sits here
+                }
+                let p1 = egui::pos2(a.center.x + t * frame.perp.x, a.center.y + t * frame.perp.y);
+                let p2 = egui::pos2(b.center.x + t * frame.perp.x, b.center.y + t * frame.perp.y);
+                if let Some(cost) =
+                    slot_cost(t, p1, p2, &frame, &a, &b, pair, &placed, &used, squares, &frames)
+                    && best.is_none_or(|(_, c)| cost < c)
+                {
+                    best = Some((t, cost));
+                }
             }
-            edges.push(list);
+            match best {
+                Some((t, _)) => {
+                    let p1 =
+                        egui::pos2(a.center.x + t * frame.perp.x, a.center.y + t * frame.perp.y);
+                    let p2 =
+                        egui::pos2(b.center.x + t * frame.perp.x, b.center.y + t * frame.perp.y);
+                    used.entry(pair).or_default().push(t);
+                    placed.push(PlacedLine { pair, p1, p2 });
+                    slots.insert(line.id, LineSlot { from: p1, to: p2, routable: true });
+                }
+                // Unroutable: the dashed center-line fallback — no
+                // anchor, no segment for the other lines to avoid.
+                None => {
+                    slots.insert(line.id, LineSlot { from: a.center, to: b.center, routable: false });
+                }
+            }
         }
-        Self { by_id, edges }
+        Self { slots }
     }
 
-    /// `line`'s endpoints — one on each endpoint rectangle's facing
-    /// edge (the rule above), or `None` if either endpoint rectangle is
-    /// missing from the snapshot (checked first, as before).
+    /// `line`'s **drawn** endpoints — the routed slot (both endpoints on
+    /// the pair's perpendicular chords), or the two rectangle centers
+    /// when the line is unroutable — or `None` if either endpoint
+    /// rectangle is missing from the snapshot.
     pub(crate) fn endpoints_of(&self, line: &Line) -> Option<(egui::Pos2, egui::Pos2)> {
-        let from = self.index_of(line.from)?;
-        let to = self.index_of(line.to)?;
-        Some((
-            self.endpoint_on(from, to, line),
-            self.endpoint_on(to, from, line),
-        ))
+        let slot = self.slots.get(&line.id)?;
+        Some((slot.from, slot.to))
     }
 
-    /// `line`'s endpoint on the square at `a_idx`: the point of its
-    /// facing edge (the one facing the square at `b_idx`) where the
-    /// line's slot lands — O(log L) in the edge's occupant list.
-    fn endpoint_on(&self, a_idx: usize, b_idx: usize, line: &Line) -> egui::Pos2 {
-        let a = self.by_id[a_idx];
-        let (edge, key) = edge_and_key(a, self.by_id[b_idx]);
-        let occupants = &self.edges[a_idx][edge];
-        let rank = rank_in(occupants, key, line.id);
-        let fraction = (rank + 1) as f32 / (occupants.len() + 1) as f32;
-        let ra = a.rect();
-        match edge {
-            0 => egui::pos2(ra.min.x, ra.min.y + fraction * ra.height()),
-            1 => egui::pos2(ra.max.x, ra.min.y + fraction * ra.height()),
-            2 => egui::pos2(ra.min.x + fraction * ra.width(), ra.min.y),
-            3 => egui::pos2(ra.min.x + fraction * ra.width(), ra.max.y),
-            _ => unreachable!("edge_and_key returns an edge index 0..=3"),
+    /// Whether `line` got a feasible offset — `false` when it is
+    /// unroutable (drawn as the dashed center line) or when an endpoint
+    /// rectangle is missing (no slot at all).
+    pub(crate) fn routable_of(&self, line: &Line) -> bool {
+        self.slots.get(&line.id).is_some_and(|s| s.routable)
+    }
+}
+
+/// The pair key of two rectangle ids — the unordered tuple, sorted, so
+/// a line's `from`/`to` order does not matter.
+fn pair_key(a: u32, b: u32) -> (u32, u32) {
+    (a.min(b), a.max(b))
+}
+
+/// The routing frame of one rectangle pair: the center line's unit
+/// direction, its unit perpendicular (the chord direction and the
+/// offset axis), and the two rectangles' **chord half-lengths** — how
+/// far the perpendicular line through each center reaches before it is
+/// cropped at the rectangle's edge. `None` when the centers coincide
+/// (no center line — the pair cannot be routed).
+#[derive(Clone, Copy)]
+struct PairFrame {
+    /// Unit direction from the lower-id center to the higher-id one.
+    dir: egui::Vec2,
+    /// Unit perpendicular of `dir` (`(-dir.y, dir.x)`) — the chords'
+    /// direction and the routing lines' offset axis.
+    perp: egui::Vec2,
+    /// The lower id of the pair — its rectangle carries [`PairFrame::half_a`].
+    id_lo: u32,
+    /// The higher id of the pair — its rectangle carries [`PairFrame::half_b`].
+    id_hi: u32,
+    /// Chord half-length inside the lower-id rectangle.
+    half_a: f32,
+    /// Chord half-length inside the higher-id rectangle.
+    half_b: f32,
+}
+
+impl PairFrame {
+    /// The frame of the pair (`a`, `b`) — or `None` when their centers
+    /// coincide (see the struct docs).
+    fn new(a: Rectangle, b: Rectangle) -> Option<Self> {
+        let (a, b) = if a.id <= b.id { (a, b) } else { (b, a) };
+        let d = egui::vec2(b.center.x - a.center.x, b.center.y - a.center.y);
+        let len = d.length();
+        if len < ROUTE_EPS {
+            return None;
+        }
+        let dir = d / len;
+        let perp = egui::vec2(-dir.y, dir.x);
+        Some(Self {
+            dir,
+            perp,
+            id_lo: a.id,
+            id_hi: b.id,
+            half_a: chord_half(&a, perp),
+            half_b: chord_half(&b, perp),
+        })
+    }
+
+    /// The chord half-length inside the rectangle with id `id` (one of
+    /// the pair's two — see [`PairFrame::id_lo`] / [`PairFrame::id_hi`]).
+    fn half_of(&self, id: u32) -> f32 {
+        if id == self.id_lo {
+            self.half_a
+        } else {
+            self.half_b
         }
     }
-
-    /// The index of the square with `id` in the sorted `by_id` —
-    /// O(log S); `None` when the square is missing.
-    fn index_of(&self, id: u32) -> Option<usize> {
-        self.by_id.binary_search_by(|s| s.id.cmp(&id)).ok()
-    }
 }
 
-/// The edge of `a` that faces `c` (index 0 = left, 1 = right,
-/// 2 = bottom, 3 = top), and `c`'s key along that edge — `c.center.y`
-/// on a vertical edge, `c.center.x` on a horizontal one: the dominant
-/// axis of the center-to-center direction decides the pair (a tie →
-/// left/right), and within the pair the sign decides the side.
-fn edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
-    let dx = c.center.x - a.center.x;
-    let dy = c.center.y - a.center.y;
-    if dx.abs() >= dy.abs() {
-        (if dx >= 0.0 { 1 } else { 0 }, c.center.y)
+/// How far a line through `sq`'s center in the unit direction `u`
+/// reaches before it leaves the rectangle — the perpendicular chord's
+/// half-length (the crop at the rectangle's edge).
+fn chord_half(sq: &Rectangle, u: egui::Vec2) -> f32 {
+    let tx = if u.x.abs() > ROUTE_EPS {
+        (sq.size.x / 2.0_f32) / u.x.abs()
     } else {
-        (if dy >= 0.0 { 3 } else { 2 }, c.center.x)
+        f32::INFINITY
+    };
+    let ty = if u.y.abs() > ROUTE_EPS {
+        (sq.size.y / 2.0_f32) / u.y.abs()
+    } else {
+        f32::INFINITY
+    };
+    tx.min(ty)
+}
+
+/// A placed (routable) line — the segment every later candidate is
+/// checked against (the no-crossing rule and the rule-9 crossings).
+struct PlacedLine {
+    /// The pair key of the line's endpoint rectangles.
+    pair: (u32, u32),
+    /// The drawn segment's endpoints.
+    p1: egui::Pos2,
+    p2: egui::Pos2,
+}
+
+/// The cost of placing a line of the pair `pair` at the offset `t`
+/// (its drawn segment `p1`–`p2`): the number of crossings with the
+/// already-placed lines — the "minimize crossings" objective — or
+/// `None` when the slot is **infeasible** (off the chords, crossing a
+/// placed line outside the rectangles, or breaking rule 9 in either
+/// direction). See [`LineEndpointLayout`] for the rules.
+#[allow(clippy::too_many_arguments)]
+fn slot_cost(
+    t: f32,
+    p1: egui::Pos2,
+    p2: egui::Pos2,
+    frame: &PairFrame,
+    a: &Rectangle,
+    b: &Rectangle,
+    pair: (u32, u32),
+    placed: &[PlacedLine],
+    used: &std::collections::HashMap<(u32, u32), Vec<f32>>,
+    squares: &[Rectangle],
+    frames: &std::collections::HashMap<(u32, u32), Option<PairFrame>>,
+) -> Option<usize> {
+    // Rule 9 on the line's own chords: a placed line of another pair
+    // crossing chord `a` (or `b`) beyond the anchor puts the anchor
+    // between the crossing and the rectangle's edge.
+    for rect in [a, b] {
+        let half = frame.half_of(rect.id);
+        for pl in placed {
+            if pl.pair == pair {
+                continue; // same pair: parallel — it anchors on the chord, it does not cross it
+            }
+            // The crossing only counts when the line truly *passes* the
+            // rectangle: a line that starts or ends inside it (anchored
+            // on one of its chords) crosses the other chords right near
+            // its own anchor — an artifact of the local anchor geometry,
+            // not passing traffic (user-confirmed refinement).
+            if point_in_rect(pl.p1, rect.rect()) || point_in_rect(pl.p2, rect.rect()) {
+                continue;
+            }
+            if let Some(s) = chord_crossing(rect, frame.perp, frame.dir, pl.p1, pl.p2, half)
+                && rule9_conflict(t, s)
+            {
+                return None;
+            }
+        }
     }
+    // The no-crossing rule + the crossing count, in one pass over the
+    // placed lines.
+    let mut cost = 0usize;
+    for pl in placed {
+        if pl.pair == pair {
+            continue; // parallel — cannot cross
+        }
+        if let Some(x) = segments_intersect(p1, p2, pl.p1, pl.p2) {
+            cost += 1;
+            // A crossing is only forbidden outside the rectangles —
+            // inside any rectangle's area it is fine.
+            if !squares.iter().any(|sq| point_in_rect(x, sq.rect())) {
+                return None;
+            }
+        }
+    }
+    // Rule 9 the other way round: the new line's own segment crossing
+    // another chord beyond one of its anchors would put that anchor
+    // between the crossing and the rectangle's edge.
+    let bounds = egui::Rect::from_two_pos(p1, p2);
+    for (key, frame) in frames {
+        let Some(frame) = frame.as_ref() else { continue };
+        if *key == pair {
+            continue; // covered above (the line's own chords)
+        }
+        // The chord of this pair inside each of its two rectangles —
+        // a segment that does not reach the rectangle cannot cross it.
+        for &id in &[frame.id_lo, frame.id_hi] {
+            let Some(rect) = squares.iter().find(|s| s.id == id) else {
+                continue;
+            };
+            if !bounds.intersects(rect.rect()) {
+                continue;
+            }
+            // The same refinement, mirrored: the candidate crossing a
+            // chord of a rectangle it is itself anchored in (an endpoint
+            // inside it) starts on one chord and crosses another — it
+            // does not *pass* the rectangle, so the crossing does not
+            // count.
+            if point_in_rect(p1, rect.rect()) || point_in_rect(p2, rect.rect()) {
+                continue;
+            }
+            let half = frame.half_of(id);
+            if let Some(s) = chord_crossing(rect, frame.perp, frame.dir, p1, p2, half) {
+                // The anchors already taken on that chord: the placed
+                // lines of its pair — a conflict when the new crossing
+                // lands beyond one of them.
+                let anchors = used.get(key).map(Vec::as_slice).unwrap_or_default();
+                if anchors.iter().any(|anchor_t| rule9_conflict(*anchor_t, s)) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(cost)
 }
 
-/// `id`'s 0-based rank in a sorted occupant list (the sort order of
-/// [`LineEndpointLayout::new`]) — binary search by (key, id).
-fn rank_in(occupants: &[(f32, u32)], key: f32, id: u32) -> usize {
-    occupants
-        .binary_search_by(|(k, l)| k.total_cmp(&key).then(l.cmp(&id)))
-        .expect("LineEndpointLayout contract: `line` is one of `lines`")
+/// Rule 9's conflict test: a crossing at chord parameter `s` forbids
+/// anchors between it and the rectangle's edge — an anchor `t`
+/// conflicts when it shares the crossing's sign and sits **farther
+/// from the center** than the crossing (`|t| > |s|`). A crossing at
+/// the center (`s ≈ 0`) conflicts with every anchor (the whole chord
+/// minus the center lies between it and an edge).
+fn rule9_conflict(t: f32, s: f32) -> bool {
+    if s.abs() <= ROUTE_EPS {
+        return t.abs() > ROUTE_EPS;
+    }
+    t * s > 0.0 && t.abs() > s.abs() + ROUTE_EPS
 }
 
-/// A line drawn between two rectangles: its endpoints lie on the
-/// **facing edges** of the rectangles with ids `from` and `to` (the pair
-/// of edges facing each other, spaced evenly along the edge when several
-/// lines share it — see [`LineEndpointLayout`]). The endpoints are
-/// resolved at render time from the current rectangle positions — moving
-/// or deleting an endpoint rectangle moves or removes the line. The line
-/// is drawn inside the SVG (below the rectangles) in its own color
-/// ([`color`]), is never an egui widget, and is saved with the document
-/// (the `<metadata>` JSON carries the two endpoint ids and the color,
-/// see `file_io::svg_metadata`).
+/// The chord parameter `s` where the segment `q1`–`q2` crosses the
+/// perpendicular chord of `sq` — the line through `sq.center` in the
+/// direction `perp` (normal `dir`) — or `None` when the segment does
+/// not cross it, or the crossing falls off the chord (beyond `half`
+/// from the center — the crop at the rectangle's edge).
+fn chord_crossing(
+    sq: &Rectangle,
+    perp: egui::Vec2,
+    dir: egui::Vec2,
+    q1: egui::Pos2,
+    q2: egui::Pos2,
+    half: f32,
+) -> Option<f32> {
+    // Signed distance of the segment's endpoints from the chord's
+    // line: the crossing is where it changes sign (or touches zero).
+    let d1 = (q1 - sq.center).dot(dir);
+    let d2 = (q2 - sq.center).dot(dir);
+    let u = if (d2 - d1).abs() <= ROUTE_EPS {
+        // Parallel to the chord's line: only a touching crossing on
+        // the line itself counts.
+        if d1.abs() > ROUTE_EPS {
+            return None;
+        }
+        0.5_f32
+    } else {
+        let u = (-d1 / (d2 - d1)).clamp(0.0_f32, 1.0_f32);
+        // The crossing must fall *on* the segment (the clamp alone
+        // would also accept a crossing of its extension):
+        if u <= 0.0 || u >= 1.0 {
+            // A touch exactly at an endpoint still counts:
+            if !(d1.abs() <= ROUTE_EPS || d2.abs() <= ROUTE_EPS) {
+                return None;
+            }
+        }
+        u
+    };
+    let point = egui::pos2(q1.x + u * (q2.x - q1.x), q1.y + u * (q2.y - q1.y));
+    let s = (point - sq.center).dot(perp);
+    (s.abs() <= half + ROUTE_EPS).then_some(s)
+}
+
+/// Where the segments `p1`–`p2` and `q1`–`q2` cross, or `None` when
+/// they do not (parallel or disjoint; a crossing exactly at a shared
+/// endpoint counts, within [`ROUTE_EPS`]).
+fn segments_intersect(
+    p1: egui::Pos2,
+    p2: egui::Pos2,
+    q1: egui::Pos2,
+    q2: egui::Pos2,
+) -> Option<egui::Pos2> {
+    let r = egui::vec2(p2.x - p1.x, p2.y - p1.y);
+    let s = egui::vec2(q2.x - q1.x, q2.y - q1.y);
+    let denom = r.x * s.y - r.y * s.x;
+    if denom.abs() <= ROUTE_EPS {
+        return None; // parallel (or degenerate) — no single crossing
+    }
+    let qp = egui::vec2(q1.x - p1.x, q1.y - p1.y);
+    let u = (qp.x * s.y - qp.y * s.x) / denom;
+    let v = (qp.x * r.y - qp.y * r.x) / denom;
+    let slack = 1e-3_f32;
+    if !(0.0_f32 - slack <= u && u <= 1.0 + slack && 0.0 - slack <= v && v <= 1.0 + slack) {
+        return None;
+    }
+    Some(egui::pos2(p1.x + u * r.x, p1.y + u * r.y))
+}
+
+/// Whether the point `p` lies inside (or on) the rectangle `r` —
+/// inclusive on both edges, so a crossing exactly on a rectangle's
+/// boundary counts as "inside" (the crossing-allowed area).
+fn point_in_rect(p: egui::Pos2, r: egui::Rect) -> bool {
+    p.x >= r.min.x - ROUTE_EPS
+        && p.x <= r.max.x + ROUTE_EPS
+        && p.y >= r.min.y - ROUTE_EPS
+        && p.y <= r.max.y + ROUTE_EPS
+}
+
+/// A line drawn between two rectangles: its endpoints are resolved at
+/// render time by [`LineEndpointLayout`] — a segment **parallel to the
+/// center line** connecting the two rectangles, anchored on the
+/// perpendicular chords inside both rectangles at a lattice offset
+/// from the center line (never on it), or — when no crossing-free
+/// offset exists — the dashed center-line fallback between the two
+/// rectangle centers (unroutable). Moving or deleting an endpoint
+/// rectangle moves or removes the line. The line is drawn inside the
+/// SVG (below the rectangles) in its own color ([`color`]), is never
+/// an egui widget, and is saved with the document (the `<metadata>`
+/// JSON carries the two endpoint ids and the color, see
+/// `file_io::svg_metadata` — the offsets are derived, never stored).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Line {
     /// Stable id.
@@ -319,7 +665,8 @@ impl RectangleHint {
 ///   expanded 5 px, with 5-px rounded corners) (see `update_delete`).
 /// - [`Tool::Line`]: a left click on a rectangle starts a line from it;
 ///   a second click on another rectangle commits the line between the
-///   two rectangles' facing edges, a click on the first rectangle (or on
+///   two rectangles (routed parallel to their center line — see
+///   `LineEndpointLayout`), a click on the first rectangle (or on
 ///   empty image space) cancels it (see `update_line`).
 ///
 /// The tool only changes what the left button does over the image — the
@@ -342,10 +689,9 @@ pub(crate) enum Tool {
     Delete,
     /// Draw lines between rectangles (add-only — removing a line is the
     /// Delete tool's job): a left click on one rectangle starts the line,
-    /// a second click on another rectangle connects the two rectangles'
-    /// facing edges (spaced evenly along the edge when several lines
-    /// share it — see `LineEndpointLayout`), a click on the first rectangle
-    /// or on empty image space cancels.
+    /// a second click on another rectangle connects the two rectangles
+    /// (routed parallel to their center line — see `LineEndpointLayout`),
+    /// a click on the first rectangle or on empty image space cancels.
     Line,
     /// Recolor rectangles and lines: a left click on a rectangle or on
     /// a placed line in empty image space sets it to the currently
@@ -474,9 +820,9 @@ pub(crate) fn screen_to_svg(view: egui::Rect, img_rect: egui::Rect, pos: egui::P
 /// the image's aspect — see `fit_view_aspect` — so both axes use the same
 /// scale.)
 ///
-/// Used by the Delete tool to map a line's facing-edge endpoints
-/// into screen space for its line-removal hit test
-/// (`point_segment_distance` with the `LINE_HIT_PX` tolerance).
+/// Used by the Delete tool to map a line's resolved endpoints (see
+/// [`LineEndpointLayout`]) into screen space for its line-removal hit
+/// test (`point_segment_distance` with the `LINE_HIT_PX` tolerance).
 pub(crate) fn svg_to_screen(view: egui::Rect, img_rect: egui::Rect, pos: egui::Pos2) -> egui::Pos2 {
     egui::pos2(
         img_rect.min.x + (pos.x - view.min.x) * (img_rect.width() / view.width()),

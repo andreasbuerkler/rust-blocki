@@ -458,11 +458,15 @@ pub struct Buttons {
     /// (`ImageView::update_add`); `Delete` makes a left click on the
     /// image remove the highlighted (frontmost) square under the cursor
     /// — or a placed line in empty image space (the delete target is
-    /// highlighted on hover with the shared hover highlight — the
-    /// 50%-opaque `#808080` rect on top of the item, expanded 5 px, with
-    /// 5-px rounded corners) (`ImageView::update_delete`); `Line` makes a left click on a
-    /// rectangle connect it with the pending rectangle (their facing
-    /// edges) (`ImageView::update_line`); `Color` makes a left click on
+    /// highlighted on hover — squares with the shared hover highlight,
+    /// the 50%-opaque `#808080` rect on top of the item, expanded 5 px,
+    /// with 5-px rounded corners; lines with the same 50%-opaque
+    /// `#808080` bar as the edge bars — a round-capped stroke
+    /// straddling the line, 10 px wide (5-px cap radius), extended
+    /// 5 px beyond each end)
+    /// (`ImageView::update_delete`); `Line` makes a left click on a
+    /// rectangle connect it with the pending rectangle (routed parallel
+    /// to their center line — `ImageView::update_line`); `Color` makes a left click on
     /// a rectangle — or on a placed line in empty image space (the
     /// recolor target is highlighted on hover, like the Delete tool's)
     /// — recolor it to the currently selected color (one of
@@ -549,8 +553,8 @@ impl Buttons {
         // "Line" tool button (row 2, right of Add, left of Select):
         // selects the Line tool — while it is the active tool, a left
         // click on a rectangle sets or cancels the pending endpoint, a
-        // left click on a second rectangle connects the two rectangles'
-        // facing edges, and
+        // left click on a second rectangle connects the two rectangles
+        // (routed parallel to their center line), and
         // a left click on empty image space cancels (see
         // `ImageView::update_line`). The icon is two small circles (the
         // two connected endpoints) joined by a segment — drawn as shapes,

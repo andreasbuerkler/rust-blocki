@@ -381,9 +381,11 @@ impl ImageView {
     /// While no square is under the pointer, the line hint
     /// (`line_hint`, the screen aid co-owned with `update_color` — set
     /// on this path, cleared in this method's early return and in
-    /// `apply_load`) draws the same shared hover highlight around the
-    /// placed line under the cursor (a 50%-opaque `#808080` rect on top
-    /// of its bounding box, expanded 5 px, with 5-px rounded corners),
+    /// `apply_load`) draws the line hover highlight over the
+    /// placed line under the cursor (the same translucent `#808080`
+    /// bar the square's edge bars use — a round-capped stroke
+    /// straddling the line, `HOVER_HIGHLIGHT_MARGIN_PX` at both ends —
+    /// see `HOVER_HIGHLIGHT` in `svg`),
     /// so the user sees which line
     /// a left click would remove; it is cleared after a
     /// successful line delete.
@@ -426,9 +428,10 @@ impl ImageView {
         // The line hover hint (screen aid, see `line_hint`): when no
         // square is under the pointer (the square hint wins — squares
         // are hit-tested first), the placed line within `LINE_HIT_PX`
-        // of the cursor (see `hit_line`) gets the same shared hover
-        // highlight (a 50%-opaque `#808080` rect on top of its bounding
-        // box, expanded 5 px, with 5-px rounded corners), so the user
+        // of the cursor (see `hit_line`) gets the line hover
+        // highlight (the same translucent `#808080` bar the square's
+        // edge bars use — a round-capped stroke straddling the line,
+        // `HOVER_HIGHLIGHT_MARGIN_PX` at both ends — see `svg`), so the user
         // sees which line a left
         // click would remove. Gated on the image rect, like the square
         // hint; the re-raster happens only when the hint actually
@@ -482,8 +485,9 @@ impl ImageView {
     ///   drawn inside the SVG, on top);
     /// - a second click on that other rectangle **commits** the line
     ///   (endpoints are the two rectangles' **ids** — the on-screen
-    ///   position is resolved from their facing edges at render time,
-    ///   so moving a rectangle later moves its lines) in the currently
+    ///   position is resolved from the routing rule at render time
+    ///   (see `LineEndpointLayout`), so moving a rectangle later moves
+    ///   its lines) in the currently
     ///   selected color (the Color tool's choice — threaded in as
     ///   `color`, the same color new rectangles get from the Add tool);
     ///   a click on the pending rectangle again, or on empty image
@@ -493,8 +497,10 @@ impl ImageView {
     ///   a line is the Delete tool's job (see `update_delete`).
     ///
     /// Several lines between the same two rectangles are allowed
-    /// (`Document::add_line`): each gets its own slot on the shared
-    /// edges at render time (see `LineEndpointLayout`).
+    /// (`Document::add_line`): each gets its own offset slot at render
+    /// time (see `LineEndpointLayout`). A candidate with **no feasible
+    /// offset is still committed** — it is drawn (and previewed) as the
+    /// dashed center-line fallback (unroutable).
     ///
     /// Driven from the raw primary-pointer state, exactly like the Add
     /// tool in [`crate::image_view::ImageView::update_add`] — one-shot on the press
@@ -613,10 +619,11 @@ impl ImageView {
     /// successful recolor (the pointer is still over the rectangle,
     /// which now shows its new color). While no rectangle is under the
     /// pointer, the line hint (`line_hint`, the screen aid co-owned
-    /// with `update_delete`) draws the same shared hover highlight
-    /// around the placed line under the cursor (a 50%-opaque `#808080`
-    /// rect on top of its bounding box, expanded 5 px, with 5-px
-    /// rounded corners), so the user
+    /// with `update_delete`) draws the line hover highlight
+    /// over the placed line under the cursor (the same translucent
+    /// `#808080` bar the square's edge bars use — a round-capped stroke
+    /// straddling the line, `HOVER_HIGHLIGHT_MARGIN_PX` at both ends —
+    /// see `HOVER_HIGHLIGHT` in `svg`), so the user
     /// sees which line a left click would recolor.
     ///
     /// `color_tool` carries the selected color and the open
@@ -678,9 +685,10 @@ impl ImageView {
         // rectangle is under the pointer (the rectangle hint wins —
         // rectangles are hit-tested first) and the pointer is not over
         // the open dropdown, the placed line within `LINE_HIT_PX` of
-        // the cursor (see `hit_line`) gets the same shared hover
-        // highlight (a 50%-opaque `#808080` rect on top of its bounding
-        // box, expanded 5 px, with 5-px rounded corners), so the user
+        // the cursor (see `hit_line`) gets the line hover
+        // highlight (the same translucent `#808080` bar the square's
+        // edge bars use — a round-capped stroke straddling the line,
+        // `HOVER_HIGHLIGHT_MARGIN_PX` at both ends — see `svg`), so the user
         // sees which line a left
         // click would recolor. Gated on the image rect, like the
         // rectangle hint; the re-raster happens only when the hint
@@ -719,9 +727,10 @@ impl ImageView {
         }
     }
 
-    /// The first placed line whose on-screen segment (the two endpoint
-    /// rectangles' facing edges — spaced evenly along the edge when
-    /// several lines share it — mapped to screen points at the current
+    /// The first placed line whose on-screen segment (its routed
+    /// endpoints — parallel to the center line on the perpendicular
+    /// chords, or the center-line fallback when unroutable, see
+    /// `LineEndpointLayout` — mapped to screen points at the current
     /// view) lies within `LINE_HIT_PX` of `pos` — or `None`. The Delete-
     /// and Color-tool line hit test: squares are hit-tested first (the
     /// `frontmost_hit` in `update_delete` / `update_color`), so this

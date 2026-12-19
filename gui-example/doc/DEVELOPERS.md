@@ -44,7 +44,7 @@ split into small modules:
 | [src/layout.rs](../src/layout.rs) | window layout geometry: the shared button-rows/image margins, row height, row gaps and bottom margin — the single source of truth for the y 10–38 / y 48–76 button rows and the y 86 image top |
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
 | [src/icons.rs](../src/icons.rs) | the ten button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments (the Add and Color draws take the selected color while their tool is active, the button foreground otherwise) |
-| [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts |
+| [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts, and the line-routing core (`LineEndpointLayout` — the perpendicular-chord / parallel-offset routing, with the `LINE_OFFSET_STEP` lattice, the crossing-minimizing greedy slot search, the rule-9 chord-conflict check and the unroutable center-line fallback) |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
 | [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) |
 
@@ -105,14 +105,16 @@ corners — on top of the hovered square, or one bar per selected edge on
 an edge hover), the Add-preview
 ghost — 50%-opacity, on top
 of the squares, never saved — and the Line tool (the placed line rendered
-in its own color from facing edge to facing edge below the squares, lines
-sharing one edge spaced evenly along it, a line with a missing endpoint
+in its own color on top of the squares, routed parallel to its center line one
+`LINE_OFFSET_STEP` off it with the anchors on the perpendicular chords,
+several lines between a pair on distinct lattice slots, the unroutable
+center-to-center dashed fallback, a line with a missing endpoint
 skipped, the pending-endpoint highlight + dashed preview in the selected
 color)); saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints and color, plus the
 format `version`) and its parsing (round-trip load — including each
-line's color —, the stored `version` pinned to `0.2.3`, the version
+line's color —, the stored `version` pinned to `0.2.8`, the version
 gate (a file from a different version — `0.0.9`/`0.1.0`/`0.2.2`/`1.0.0`
 — or with a malformed one —
 non-numeric components, an extra component, a missing field, a numeric
@@ -149,10 +151,11 @@ the two-row layout at 508 px and stays ordered and inside the window at any widt
 (`point_segment_distance` including the degenerate zero-length segment);
 and the Delete tool's line-removal hit test
 (`hit_line` hits a placed line's on-screen segment within `LINE_HIT_PX`
-and misses beyond it), the Delete tool's line hover hint (the hovered
-placed line keeps its own color — the shared hover highlight is drawn
-around its bounding box after the squares — while the other lines keep
-theirs and the save path never carries the highlight), and the
+and misses beyond it), the Delete tool's line hover hint (the same
+50%-opaque `#808080` round-capped bar the square's edge bars use
+straddles the hovered line, drawn after the placed lines — while the
+other lines keep theirs and the save path never carries the
+highlight), and the
 hint-clearing invariant (the
 `update_delete` and `update_color` early returns both clear the hint,
 each only while the other owner is also inactive;
@@ -161,7 +164,7 @@ each only while the other owner is also inactive;
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
 starts `None`, so a fresh session shows `"not saved"` (the label always
-appends the format version — `"not saved — 0.2.3"`); `truncate_to_width`,
+appends the format version — `"not saved — 0.2.8"`); `truncate_to_width`,
 `file_name_label` and the `Tooltips` draw are egui-font-dependent and
 untested by the repo's no-`Context` convention).
 

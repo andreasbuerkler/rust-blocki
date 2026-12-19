@@ -199,7 +199,7 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
 }
 
 #[test]
-fn placed_lines_connect_the_facing_edges_below_the_squares() {
+fn placed_lines_route_parallel_to_the_center_line_above_the_squares() {
     // two squares with distinct centers: sq1 at (80, 80), sq2 at
     // (120, 120) — `sample_rectangle(2)` would reuse sq1's center,
     // so the second one is defined explicitly:
@@ -226,26 +226,28 @@ fn placed_lines_connect_the_facing_edges_below_the_squares() {
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
     );
-    // facing edges — the centers are equally offset in both axes, a tie
-    // goes horizontal: sq1's right-edge midpoint to sq2's left-edge
-    // midpoint, in the line color at its width:
+    // the 45° center line from (80,80) to (120,120): the line is
+    // parallel to it, one lattice step (2 / √2 ≈ 1.41 per axis) above
+    // it — the anchors sit on the perpendicular chords inside both
+    // rectangles, in the line color at its width:
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<line x1="81.41" y1="78.59" x2="121.41" y2="118.59" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
-    // below the squares: the line comes before the first <rect>:
+    // on top of the squares (they sit in the background): the line
+    // comes after the last <rect>, so its segments inside the
+    // rectangles stay visible:
     assert!(
         svg.find("<line")
-            .is_some_and(|i| i < svg.find("<rect").unwrap())
+            .is_some_and(|i| i > svg.rfind("<rect").unwrap())
     );
 }
 
 #[test]
-fn lines_sharing_a_square_edge_render_spaced_along_it() {
-    // sq1 at (80, 80) — x 70..90, y 70..90 — with sq2 (120, 70) and
-    // sq3 (120, 90) to its right: both lines land on sq1's right edge
-    // (x = 90, length 20). Two lines on the edge → slots at 1/3 and
-    // 2/3 of its length (spacing 20 / (2 + 1)), ordered by the other
-    // endpoint's position along the edge (sq2, the higher one, first):
+fn several_lines_between_a_pair_render_on_distinct_offsets() {
+    // sq1 at (80, 80) with sq2 (120, 70) and sq3 (120, 90) to its
+    // right: each line routes parallel to its own center line, one
+    // lattice step (2) off it — the two lines are no longer "spaced
+    // evenly along a shared edge", they are parallel offsets:
     let squares = [
         sample_rectangle(1),
         Rectangle {
@@ -283,14 +285,76 @@ fn lines_sharing_a_square_edge_render_spaced_along_it() {
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
     );
-    // 70 + 20/3 = 76.67 and 70 + 40/3 = 83.33 — not stacked on the
-    // midpoint (80.00); the other endpoints are alone on their edges,
-    // so they stay at the midpoint (70.00 / 90.00):
+    // pair (1,2): center line (80,80)→(120,70), perpendicular
+    // (0.2425, 0.9701) — t = −2 puts the anchors at (79.51, 78.06)
+    // and (119.51, 68.06); pair (1,3): the mirrored geometry —
+    // (80.49, 78.06) and (120.49, 88.06):
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="76.67" x2="110.00" y2="70.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<line x1="79.51" y1="78.06" x2="119.51" y2="68.06" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="83.33" x2="110.00" y2="90.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<line x1="80.49" y1="78.06" x2="120.49" y2="88.06" stroke="#d6d6d6" stroke-width="0.8"/>"##
+    ));
+}
+
+#[test]
+fn unroutable_lines_render_as_the_dashed_center_line_fallback() {
+    // Two 4×4 rectangles: the perpendicular chords are 4 units long —
+    // exactly two lattice slots (±2) fit, so the third line is
+    // unroutable and renders as the dashed fallback between the two
+    // rectangle centers:
+    let squares = [
+        Rectangle {
+            id: 1,
+            center: egui::pos2(30.0, 80.0),
+            size: egui::vec2(4.0, 4.0),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        },
+        Rectangle {
+            id: 2,
+            center: egui::pos2(60.0, 80.0),
+            size: egui::vec2(4.0, 4.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+    ];
+    let lines = [
+        Line {
+            id: 1,
+            from: 1,
+            to: 2,
+            color: egui::Color32::from_rgb(214, 214, 214),
+        },
+        Line {
+            id: 2,
+            from: 1,
+            to: 2,
+            color: egui::Color32::from_rgb(214, 214, 214),
+        },
+        Line {
+            id: 3,
+            from: 1,
+            to: 2,
+            color: egui::Color32::from_rgb(214, 214, 214),
+        },
+    ];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+    );
+    // the two routable lines at their lattice slots (y 78 / 82):
+    assert!(svg.contains(
+        r##"<line x1="30.00" y1="78.00" x2="60.00" y2="78.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+    ));
+    assert!(svg.contains(
+        r##"<line x1="30.00" y1="82.00" x2="60.00" y2="82.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+    ));
+    // the unroutable one: center to center, dashed:
+    assert!(svg.contains(
+        r##"<line x1="30.00" y1="80.00" x2="60.00" y2="80.00" stroke="#d6d6d6" stroke-width="0.8" stroke-dasharray="4 3"/>"##
     ));
 }
 
@@ -328,13 +392,15 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         },
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    // view 160 × raster 640 → 2 screen px per SVG unit (the 2×
-    // oversample) — the 5-px highlight margin and radius are 2.5 SVG units:
-    let hl = r##"<rect x="87.50" y="77.50" width="25.00" height="45.00" rx="2.50" fill="#808080" fill-opacity="0.50"/>"##;
-    // no hint → both lines at the default stroke and width (both pairs
-    // are ties — |dx| == |dy| — so both go horizontal: line 1 from
-    // sq1's right-edge midpoint to sq2's left-edge midpoint, line 2
-    // from sq1's left-edge midpoint to sq3's right-edge midpoint), no
+    // Both lines route one lattice step off their 45° center
+    // lines (line 1: (80,80)→(120,120); line 2: (80,80)→(40,120)).
+    // The hover highlight follows line 1's routed segment
+    // (81.41, 78.59)–(121.41, 118.59) with the square's edge-bar
+    // look: each endpoint extended by the margin (2.5 SVG units at
+    // this scale, ±1.77 per axis), the stroke 5.0 wide (2 × 2.5 —
+    // the edge bar's thickness), 50% opaque, round caps:
+    let hl = r##"<line x1="79.65" y1="76.82" x2="123.18" y2="120.35" stroke="#808080" stroke-opacity="0.50" stroke-width="5.00" stroke-linecap="round"/>"##;
+    // no hint → both lines at the default stroke and width, no
     // highlight:
     let svg = build_screen_svg(
         &squares,
@@ -344,15 +410,15 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         ScreenAids::default(),
     );
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<line x1="81.41" y1="78.59" x2="121.41" y2="118.59" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<line x1="81.41" y1="81.41" x2="41.41" y2="121.41" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(!svg.contains(hl));
-    // a hint on line 1 → the line keeps its own color and width — the
-    // shared hover highlight is drawn after the squares (on top), the
-    // other line is untouched:
+    // a hint on line 1 → the placed lines keep their own elements
+    // (color and width) — the translucent highlight stroke follows line 1
+    // on top of them, the other line is untouched:
     let svg = build_screen_svg(
         &squares,
         &lines,
@@ -364,16 +430,16 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         },
     );
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<line x1="81.41" y1="78.59" x2="121.41" y2="118.59" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<line x1="70.00" y1="80.00" x2="50.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<line x1="81.41" y1="81.41" x2="41.41" y2="121.41" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(hl));
-    // on top of every square: the highlight is the last <rect> in the
+    // on top of everything: the highlight is the last <line> in the
     // document:
     assert!(
-        svg.rfind("<rect")
+        svg.rfind("<line")
             .is_some_and(|i| i == svg.find(hl).unwrap())
     );
     // a hint on a non-existent line id highlights nothing:
@@ -391,15 +457,15 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     // the saved file never carries the line hint (a screen aid):
     let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
     assert!(saved.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<line x1="81.41" y1="78.59" x2="121.41" y2="118.59" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(!saved.contains("808080"));
 }
 
 #[test]
-fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
+fn a_placed_line_keeps_its_color_and_the_hint_follows_it() {
     // sq1 at (80, 80), sq2 at (120, 120) — the same pair as
-    // `placed_lines_connect_the_facing_edges_below_the_squares`, but the
+    // `placed_lines_route_parallel_to_the_center_line_above_the_squares`, but the
     // line carries a non-default color (80, 200, 220 → #50c8dc):
     let squares = [
         sample_rectangle(1),
@@ -417,10 +483,12 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
         color: egui::Color32::from_rgb(80, 200, 220),
     }];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    // view 160 × raster 640 → 2 screen px per SVG unit (the 2×
-    // oversample) — the 5-px highlight margin and radius are 2.5 SVG units:
-    let hl = r##"<rect x="87.50" y="77.50" width="25.00" height="45.00" rx="2.50" fill="#808080" fill-opacity="0.50"/>"##;
-    let line = r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#50c8dc" stroke-width="0.8"/>"##;
+    // the hover highlight follows the routed segment (81.41, 78.59)–
+    // (121.41, 118.59) with the square's edge-bar look: each
+    // endpoint extended by the margin (2.5 SVG units, ±1.77 per
+    // axis), the stroke 5.0 wide (2 × 2.5), 50% opaque, round caps:
+    let hl = r##"<line x1="79.65" y1="76.82" x2="123.18" y2="120.35" stroke="#808080" stroke-opacity="0.50" stroke-width="5.00" stroke-linecap="round"/>"##;
+    let line = r##"<line x1="81.41" y1="78.59" x2="121.41" y2="118.59" stroke="#50c8dc" stroke-width="0.8"/>"##;
     // the line renders in its own color at the default width, no
     // highlight:
     let svg = build_screen_svg(
@@ -432,8 +500,8 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
     );
     assert!(svg.contains(line));
     assert!(!svg.contains(hl));
-    // hovering (the Delete/Color tool's line hint) highlights *around*
-    // the line — the line itself keeps its own color and width:
+    // hovering (the Delete/Color tool's line hint) strokes *over* the
+    // line — the line's own element keeps its color and width:
     let svg = build_screen_svg(
         &squares,
         &lines,
@@ -446,10 +514,10 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_around_it() {
     );
     assert!(svg.contains(line));
     assert!(svg.contains(hl));
-    // on top of every square: the highlight is the last <rect> in the
+    // on top of everything: the highlight is the last <line> in the
     // document:
     assert!(
-        svg.rfind("<rect")
+        svg.rfind("<line")
             .is_some_and(|i| i == svg.find(hl).unwrap())
     );
     // the saved file carries the line's own color (it is part of the
@@ -505,10 +573,12 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
             ..Default::default()
         },
     );
-    // the dashed 50%-opacity preview segment, facing edge to facing
-    // edge (the same tie-goes-horizontal rule as the placed lines):
+    // the dashed 50%-opacity preview segment — the same routing rule
+    // as the placed lines: parallel to the 45° center line, one
+    // lattice step off it (the candidate counts itself in the slot
+    // search, but it is alone here):
     assert!(svg.contains(
-        r##"<line x1="90.00" y1="80.00" x2="110.00" y2="120.00" stroke="#d6d6d6" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
+        r##"<line x1="81.41" y1="78.59" x2="121.41" y2="118.59" stroke="#d6d6d6" stroke-opacity="0.50" stroke-width="0.8" stroke-dasharray="4 3"/>"##
     ));
     // on top of everything: the (only) preview line comes after the
     // last <rect>:

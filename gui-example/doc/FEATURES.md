@@ -93,10 +93,10 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     hover hint (the same screen aid as the Select tool) shows which square
     a click would remove (a deleted square also loses any lines connected
     to it); while no square is under the pointer, a placed line in empty
-    image space (within 3 px of it) is highlighted the same shared way as
-    the square (the 50%-opaque `#808080` rect on top of the line's
-    bounding box, expanded 5 px, with 5-px rounded corners — the same
-    screen aid) and a click on it
+    image space (within 3 px of it) is highlighted with the line hover
+    highlight (the same 50%-opaque `#808080` round-capped bar the
+    square's edge bars use, straddling the line — the screen aid) and
+    a click on it
     removes it: the only way to delete a line; a click
     in space that hits neither does nothing, and the hint is cleared
     after a successful delete (square hint after a square delete, line
@@ -107,21 +107,25 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     to set the *pending endpoint* — filled with the pending-endpoint
     highlight (`FILL_PENDING`) — then, while hovering a *different*
     rectangle, a dashed
-    preview line from the pending rectangle's facing edge to that
-    rectangle's facing edge (the midpoints of the pair of edges facing
-    each other — with several lines sharing one edge, they are spaced
-    evenly along it: `edge length / (n + 1)` apart, ordered by the
-    other endpoint's position along the edge); a click on it commits
+    preview line that routes the pair exactly like the committed line
+    would: parallel to the center line joining the two rectangle
+    centers, one lattice step (`LINE_OFFSET_STEP`) off it, anchored on
+    the perpendicular chords inside both rectangles (the chords
+    themselves are never rendered); a click on it commits
     the line (its endpoints are the
-    two rectangles themselves — moving either one later moves the line,
-    and it stays on their facing edges); clicking the pending rectangle
+    two rectangles themselves — moving either one later moves the line
+    and re-routes it on the new positions' chords); clicking the pending rectangle
     again or
     on empty space cancels. Several lines between the same pair are
-    allowed — each gets its own slot on the shared edges (the spacing
-    rule above). The tool only *adds* lines — removing a placed line is the Delete
+    allowed — each takes its own lattice slot on the chords (the
+    offsets −2, +2, −4, … in search order); a line with no feasible
+    offset — or coinciding centers, which have no center line — is
+    *unroutable*: it is still created and saved, but drawn dashed as
+    the center-to-center fallback. The tool only *adds* lines — removing a placed line is the Delete
     tool's job. A new line gets the **Color** tool's currently selected
 color, and the dashed preview shows it (at 50% opacity) before the
-commit. Placed lines are drawn as `<line>` elements below the squares
+commit. Placed lines are drawn as `<line>` elements on top of the squares
+(the squares sit in the background)
 in their own color and are saved with the file (the line's color is
 part of the saved metadata). While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
@@ -142,8 +146,9 @@ part of the saved metadata). While Line is active, the cursor over the
     visible before the click: the frontmost rectangle under the cursor
     gets the shared hover highlight (the same 50%-opaque `#808080` rect
     the Select and Delete tools use), and, while no rectangle is under
-    the pointer, the line under the cursor gets it around its bounding
-    box. A press over the open
+    the pointer, the line under the cursor gets the line highlight
+    instead — the same 50%-opaque `#808080` round-capped bar the
+    square's edge bars use, straddling the line. A press over the open
     dropdown — or in empty image space that hits neither — does
     nothing. The 9 choices (`COLOR_CHOICES`) are the named
     palette, ordered lightest to darkest — Platinum, Vanilla Custard,
@@ -182,9 +187,11 @@ part of the saved metadata). While Line is active, the cursor over the
   highlight — the square a click would remove or recolor — always in
   the whole-square variant (never the edge bars: these tools have no
   edge action), and while no square is under the pointer, the placed
-  line under the cursor gets it
-  around its bounding box (drawn after the squares, since the lines
-  render below them; the line keeps its own color and width); the
+  line under the cursor gets the line variant instead — the same
+  50%-opaque `#808080` bar the edge bars use: a round-capped stroke
+  straddling the segment (10 px wide, 5-px cap radius, extended 5 px
+  beyond each end; drawn on top of the placed lines, whose own
+  elements keep their color and width); the
   **Line** tool fills its pending endpoint with the pending-endpoint
   highlight (`FILL_PENDING`) — a state marker, not a hover case — plus a
   dashed preview line to the rectangle under the cursor. The highlight
@@ -209,7 +216,7 @@ part of the saved metadata). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.2.3`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.2.8`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -449,13 +456,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.2.3"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.2.8"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.2.3"`); otherwise the file name
+  fresh session reads `"not saved — 0.2.8"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -482,13 +489,21 @@ a button.
   Add ghost
   and the saved-file metadata all carry the same fill-derived outline
   (a hovered square keeps its own fill — the shared hover highlight is
-  drawn on top of it). Placed lines are emitted as `<line>` elements between
-  the grid and the squares — below them — from the midpoint of each
-  endpoint rectangle's facing edge to the other's (the pair of edges
-  facing each other; several lines sharing one edge are spaced evenly
-  along it — `edge length / (n + 1)` apart, ordered by the other
-  endpoint's position along the edge — the line's own color @
-  `LINE_WIDTH`; a line with a missing endpoint is skipped). With the Line tool active, the pending
+  drawn on top of it). Placed lines are emitted as `<line>` elements on
+  top of the squares (which sit in the background) — routed by
+  `LineEndpointLayout` (`model.rs`): parallel to the center line joining
+  the two rectangle centers, offset from it on the `LINE_OFFSET_STEP`
+  lattice (a greedy per-line pass in id order that minimizes crossings;
+  ties go to the smallest `|t|`, the negative side winning), anchored on
+  the perpendicular chords cropped inside the endpoint rectangles — the
+  chords themselves are never rendered; no two lines cross outside a
+  rectangle, and a passing line — one crossing a chord at parameter
+  `s` with neither endpoint inside the rectangle (an anchored line's
+  chord crossings do not count) — forbids anchors on that chord beyond
+  the crossing (same sign, `|t| > |s|`); the line's own color @
+  `LINE_WIDTH`; a line with a missing endpoint is skipped, and an
+  unroutable one falls back to a dashed (`stroke-dasharray="4 3"`)
+  center-to-center segment. With the Line tool active, the pending
   rectangle gets the pending-endpoint fill (`FILL_PENDING`) and a dashed
   preview line from it
   to the rectangle under the cursor is drawn on top — both screen aids,
@@ -706,12 +721,13 @@ a button.
   `apply_load`; `clear_non_select_state` must not clear it, because both
   also run every frame while their tool is active)
   from the placed line under the cursor
-  (the shared `hit_line` test): `build_screen_svg` draws the same shared
-  hover highlight (see the `HOVER_HIGHLIGHT` consts) around that line's
-  bounding box — a `#808080` rect at 50% opacity, expanded 5 screen px,
-  with 5-px rounded corners, after (on top of) the squares, since the
-  lines render below them —
-  while the hovered line keeps its own color @ 0.8 and so do the other
+  (the shared `hit_line` test): `build_screen_svg` draws the line hover
+  highlight (see the `HOVER_HIGHLIGHT` consts) following that line's
+  segment with the same look as the square's edge bars — a 50%-opaque
+  `#808080` round-capped stroke `2 × HOVER_HIGHLIGHT_MARGIN_PX` wide
+  (in SVG units), each endpoint extended by the margin along the
+  segment, after (on top of) the placed lines — while the hovered
+  line's own element keeps its color @ 0.8 and so do the other
   lines. The square hint wins
   (squares are hit-tested first), and the re-raster happens only when
   the hint changes (the hover-hint idiom). The **Line** tool's

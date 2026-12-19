@@ -89,13 +89,31 @@ classDiagram
         -color: Color32
         +rect() Rect
     }
-    class LineEndpointLayout~'a~ {
-        -by_id: Vec~&'a Rectangle~
-        -edges: Vec~[Vec<(f32, u32)>; 4]~
-        +new(squares: &'a [Rectangle], lines: &'a [Line]) Self
+    class LineSlot {
+        -from: Pos2
+        -to: Pos2
+        -routable: bool
+    }
+    class LineEndpointLayout {
+        -slots: HashMap~u32, LineSlot~
+        +new(squares: &[Rectangle], lines: &[Line]) Self
         +endpoints_of(line: &Line) Option~(egui::Pos2, egui::Pos2)~
-        +endpoint_on(a_idx: usize, b_idx: usize, line: &Line) Pos2
-        +index_of(id: u32) Option~usize~
+        +routable_of(line: &Line) bool
+    }
+    class PairFrame {
+        -dir: Vec2
+        -perp: Vec2
+        -id_lo: u32
+        -id_hi: u32
+        -half_a: f32
+        -half_b: f32
+        +new(a: Rectangle, b: Rectangle) Option~Self~
+        +half_of(id: u32) f32
+    }
+    class PlacedLine {
+        -pair: (u32, u32)
+        -p1: Pos2
+        -p2: Pos2
     }
     class Line {
         -id: u32
@@ -263,6 +281,7 @@ classDiagram
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
+    LineEndpointLayout --> LineSlot
     RectangleHint --> Edges
     DragState ..> RectangleHint
     App --> Window
