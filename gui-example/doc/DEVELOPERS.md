@@ -45,6 +45,7 @@ split into small modules:
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
 | [src/icons.rs](../src/icons.rs) | the ten button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments (the Add and Color draws take the selected color while their tool is active, the button foreground otherwise) |
 | [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts |
+ | [src/routing.rs](../src/routing.rs) | the deterministic orthogonal (Manhattan) line router: `PortLayout` (evenly spaced candidate ports on all four edges of both endpoint rectangles — among **all** lines touching the rectangle), `Obstacles` (the rects inflated by `RECT_CLEARANCE` + the already-routed polylines at `LINE_CLEARANCE`), A\* over a sparse Hanan-style grid over **(node, incoming direction)** states — the direction state kills the collinear spikes (Manhattan heuristic, total-order tie-break — deterministic; the cost packs the bend count into the length, [`ASTAR_BEND_SCALE`], and the **soft rule-3** bend-distance violations under it, [`BEND_VIOLATION_WEIGHT`] — no hop is ever skipped for being short, rule 7: the shortest path is the top priority, so among the routes that tie on length **and** bend count the one with fewer rule-3 violations wins), `path_valid` enforces the hard rules on the merged path (the clearances and rule 14 — no bend within `RECT_CLEARANCE` of any rectangle edge), the 16 edge-pair combos with lower-bound pruning, the centering **shaping** pass on the chosen shortest route (the bend slides so the halfway point of the total path length lands on a bend or a segment's midpoint; the slide never grows the route and keeps every segment at least `MIN_BEND_DIST` long; among the fewest-bend fewest-violation tied routes the first centerable one wins; an uncenterable route stands as it is), the rule-12 **re-spacing** pass (`respread_uneven_edges` — the lines **connected** to one edge are evenly spaced on it: after each routing pass every uneven edge's connected ports move to the canonical `(rank + 1) / (n + 1)` fractions, order along the edge kept, and everything re-routes — up to `MAX_ROUTING_PASSES`, deterministic), the **convergence** step for a re-spacing iteration that cycles without a fixed point (the edge choices keep flip-flopping): `route_all` alternates pinned rounds (every line pinned to its group's canonical ports) with free rounds and bans the (rectangle, edge) pairs whose canonical placement knocked a line out, so the knocked-out line re-routes over another edge — the first round's output that holds rule 12 wins, else the shortest canonical pass seen (bounded, deterministic), and `route_all` (the passes looped until the spacing is stable; lines routed shortest-direct-distance first — center-to-center distance, ties by line id — returned in input order; `RoutedLine.path = None` marks an unroutable line, the dashed center-to-center fallback) |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
 | [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder) + the square render-style consts + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) |
 
@@ -104,18 +105,19 @@ custom viewBox/raster size, the shared hover highlight (a 50%-opaque
 corners — on top of the hovered square, or one bar per selected edge on
 an edge hover), the Add-preview
 ghost — 50%-opacity, on top
-of the squares, never saved — and the Line tool (the placed line rendered
-in its own color from facing edge to facing edge below the squares, lines
-sharing one edge spaced evenly along it, a line with a missing endpoint
-skipped, the pending-endpoint highlight + dashed preview in the selected
-color)); saved-file
+of the squares, never saved — and the Line tool (the placed line
+rendered in its own color as the `routing` module's deterministic
+orthogonal route below the squares — an unroutable line falls back to
+the dashed center-to-center `<line>`, a line with a missing endpoint is
+skipped, the pending-endpoint highlight + the routed dashed preview in
+the selected color)); saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints and color, plus the
 format `version`) and its parsing (round-trip load — including each
-line's color —, the stored `version` pinned to `0.2.6`, the version
+line's color —, the stored `version` pinned to `0.3.1`, the version
 gate (major and minor only: a file from a different major or minor —
-`0.0.9`/`0.1.0`/`0.3.0`/`1.0.0` — is rejected, a different patch of the
-same major.minor — `0.2.0`/`0.2.2`/`0.2.99` — loads, and a malformed
+`0.0.9`/`0.1.0`/`0.2.99`/`1.0.0` — is rejected, a different patch of the
+same major.minor — `0.3.0`/`0.3.2`/`0.3.4`/`0.3.99` — loads, and a malformed
 one —
 non-numeric components, an extra component, a missing field, a numeric
 value — is rejected), orphan/self lines dropped on load (several lines
@@ -150,11 +152,13 @@ the two-row layout at 508 px and stays ordered and inside the window at any widt
 `resize_dir_at` maps edges/corners/interior); the Line tool's model math
 (`point_segment_distance` including the degenerate zero-length segment);
 and the Delete tool's line-removal hit test
-(`hit_line` hits a placed line's on-screen segment within `LINE_HIT_PX`
-and misses beyond it), the Delete tool's line hover hint (the hovered
+(`hit_line` hits a placed line's on-screen routed polyline — segment by
+segment — within `LINE_HIT_PX`
+and misses beyond it; an unroutable line's fallback center-to-center
+segment is hit-tested the same way), the Delete tool's line hover hint (the hovered
 placed line keeps its own color — the shared hover highlight is drawn
-along its segment after the squares (a transparent round-capped line
-widened by the same 5 px per side) — while the other lines keep
+along its routed points after the squares (a transparent round-capped
+polyline widened by the same 5 px per side) — while the other lines keep
 theirs and the save path never carries the highlight), and the
 hint-clearing invariant (the
 `update_delete` and `update_color` early returns both clear the hint,
@@ -164,7 +168,7 @@ each only while the other owner is also inactive;
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
 starts `None`, so a fresh session shows `"not saved"` (the label always
-appends the format version — `"not saved — 0.2.6"`); `truncate_to_width`,
+appends the format version — `"not saved — 0.3.1"`); `truncate_to_width`,
 `file_name_label` and the `Tooltips` draw are egui-font-dependent and
 untested by the repo's no-`Context` convention).
 

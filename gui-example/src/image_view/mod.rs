@@ -202,8 +202,9 @@ struct InteractionState {
     /// color is the one that line will get — the **Color** tool's
     /// selected color), or `None` (no pending endpoint, or the pointer
     /// is not over a *different* rectangle). Drawn *inside the SVG* as
-    /// a dashed `<line>` in that color between the two rectangles'
-    /// facing edge midpoints, on top of everything (see
+    /// dashed `<polyline>` in that color along the candidate's routed
+    /// route (the `routing` module — the dashed center-to-center
+    /// `<line>` fallback when unroutable), on top of everything (see
     /// `build_screen_svg`); never saved (the `file_io` module's
     /// `build_save_svg` takes no pending endpoint or preview line).
     line_preview: Option<(u32, u32, egui::Color32)>,

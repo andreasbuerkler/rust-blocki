@@ -91,10 +91,10 @@ pub(crate) struct Document {
     /// Empty at startup — the image starts with just the background.
     pub(crate) squares: Vec<Rectangle>,
     /// Lines between the squares (each a [`Line`] whose endpoints are
-    /// the **ids** of the two rectangles it connects — resolved to
-    /// points on their facing edges at render time (spaced evenly along
-    /// the edge when several lines share it), so moving a rectangle
-    /// later moves its lines). Empty at startup.
+    /// the **ids** of the two rectangles it connects — routed to points
+    /// on their edges at render time by the `routing` module's
+    /// deterministic orthogonal router, so moving a rectangle later
+    /// re-routes its lines). Empty at startup.
     pub(crate) lines: Vec<Line>,
     /// Current visible viewBox of the SVG: top-left `min` + size, in
     /// SVG units. The view always keeps the image area's aspect ratio
@@ -154,11 +154,10 @@ impl Document {
     /// Connect the two rectangles `from` and `to` (their **ids**) with
     /// a new line colored `color` (the **Line** tool passes the **Color**
     /// tool's currently selected color — the same one new squares get):
-    /// its endpoints lie on the two rectangles' facing
-    /// edges (spaced evenly along the edge when several lines share it),
-    /// resolved at render time — moving a rectangle later moves its
-    /// lines. Several lines between the same pair are allowed; each
-    /// gets its own slot on the shared edges (see `LineEndpointLayout`).
+    /// its endpoints are resolved at render time by the `routing`
+    /// module's deterministic orthogonal route — moving a rectangle
+    /// later re-routes its lines. Several lines between the same pair are allowed; each
+    /// gets its own slot on the shared edges (see the `routing` module).
     /// Returns `false`, leaving the document unchanged, only when
     /// `from == to` (a self-loop is meaningless).
     pub(crate) fn add_line(&mut self, from: u32, to: u32, color: egui::Color32) -> bool {

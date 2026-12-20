@@ -16,9 +16,10 @@ use eframe::egui;
 use super::{ColorTool, ImageView};
 use crate::input::{GrabRelease, PointerFrame};
 use crate::model::{
-    DragState, LINE_HIT_PX, LineEndpointLayout, Rectangle, RectangleHint, Tool, anchor_and_dir,
-    frontmost_hit, point_segment_distance, resize_square, screen_to_svg, svg_to_screen,
+    DragState, LINE_HIT_PX, Rectangle, RectangleHint, Tool, anchor_and_dir, frontmost_hit,
+    point_segment_distance, resize_square, screen_to_svg, svg_to_screen,
 };
+use crate::routing;
 use crate::window::resize_dir_at;
 
 impl ImageView {
@@ -483,8 +484,8 @@ impl ImageView {
     ///   drawn inside the SVG, on top);
     /// - a second click on that other rectangle **commits** the line
     ///   (endpoints are the two rectangles' **ids** — the on-screen
-    ///   position is resolved from their facing edges at render time,
-    ///   so moving a rectangle later moves its lines) in the currently
+    ///   position is routed at render time by the `routing` module,
+    ///   so moving a rectangle later re-routes its lines) in the currently
     ///   selected color (the Color tool's choice — threaded in as
     ///   `color`, the same color new rectangles get from the Add tool);
     ///   a click on the pending rectangle again, or on empty image
@@ -495,7 +496,7 @@ impl ImageView {
     ///
     /// Several lines between the same two rectangles are allowed
     /// (`Document::add_line`): each gets its own slot on the shared
-    /// edges at render time (see `LineEndpointLayout`).
+    /// edges at render time (see the `routing` module).
     ///
     /// Driven from the raw primary-pointer state, exactly like the Add
     /// tool in [`crate::image_view::ImageView::update_add`] — one-shot on the press
@@ -720,24 +721,49 @@ impl ImageView {
         }
     }
 
-    /// The first placed line whose on-screen segment (the two endpoint
-    /// rectangles' facing edges — spaced evenly along the edge when
-    /// several lines share it — mapped to screen points at the current
-    /// view) lies within `LINE_HIT_PX` of `pos` — or `None`. The Delete-
-    /// and Color-tool line hit test: squares are hit-tested first (the
+    /// The first placed line whose on-screen geometry lies within
+    /// `LINE_HIT_PX` of `pos` — or `None`. The on-screen geometry is the
+    /// line's **routed polyline** (the `routing` module's deterministic
+    /// router — the same geometry the SVG draws), or — for an unroutable
+    /// line — the fallback segment between the two rectangle centers;
+    /// both are mapped to screen points at the current view and tested
+    /// segment by segment (`point_segment_distance`). A line whose
+    /// endpoint rectangle is missing is skipped. The Delete- and
+    /// Color-tool line hit test: squares are hit-tested first (the
     /// `frontmost_hit` in `update_delete` / `update_color`), so this
     /// only sees clicks in empty image space — over a line, or off it
     /// (a miss acts on nothing).
     fn hit_line(&self, pos: egui::Pos2, img_rect: egui::Rect) -> Option<u32> {
-        // One layout for the whole pass (each endpoint query below is
-        // O(log S + log L) instead of re-scanning all lines per endpoint):
-        let endpoints = LineEndpointLayout::new(&self.doc.squares, &self.doc.lines);
-        self.doc.lines.iter().find_map(|line| {
-            let (p, q) = endpoints.endpoints_of(line)?;
-            let a = svg_to_screen(self.doc.view, img_rect, p);
-            let b = svg_to_screen(self.doc.view, img_rect, q);
-            (point_segment_distance(pos, a, b) <= LINE_HIT_PX).then_some(line.id)
-        })
+        // One routing pass for the whole hit test (every line below is
+        // then a lookup, not a re-route):
+        let routed = routing::route_all(&self.doc.squares, &self.doc.lines);
+        self.doc
+            .lines
+            .iter()
+            .zip(routed.iter())
+            .find_map(|(line, routed)| {
+                // The line's points: the routed polyline — or the
+                // fallback segment (the two centers) for an unroutable
+                // line; a missing endpoint rectangle skips the line.
+                let points: Vec<egui::Pos2> = match &routed.path {
+                    Some(points) => points.clone(),
+                    None => {
+                        let (Some(from), Some(to)) = (
+                            self.doc.squares.iter().find(|s| s.id == line.from),
+                            self.doc.squares.iter().find(|s| s.id == line.to),
+                        ) else {
+                            return None;
+                        };
+                        vec![from.center, to.center]
+                    }
+                };
+                let hit = points.windows(2).any(|w| {
+                    let a = svg_to_screen(self.doc.view, img_rect, w[0]);
+                    let b = svg_to_screen(self.doc.view, img_rect, w[1]);
+                    point_segment_distance(pos, a, b) <= LINE_HIT_PX
+                });
+                hit.then_some(line.id)
+            })
     }
 
     /// Add- / Delete- / Line- / Color-tool cursor (a plain position test

@@ -60,155 +60,17 @@ impl Rectangle {
     }
 }
 
-/// The two endpoints of a line and the rule that resolves them —
-/// built once per pass over a document snapshot (`squares`, `lines`)
-/// and then queried per line:
-///
-/// Each endpoint lies on its endpoint rectangle's **facing edge** — the
-/// pair of edges that face each other. The dominant axis of the
-/// center-to-center direction decides the pair: the left/right pair when
-/// the centers differ more along x, the top/bottom pair otherwise; a tie
-/// goes to the left/right pair. `line.from`'s rectangle gets the first
-/// endpoint, `line.to`'s the second.
-///
-/// When several lines share a rectangle's edge, they are spaced evenly
-/// along it instead of stacking in the middle: with `n` lines on the
-/// edge, the `i`-th — ordered by the other endpoint's position along
-/// the edge (ties by line id) — sits at `i / (n + 1)` of the way from
-/// the edge's start, so consecutive lines and both edge ends are
-/// `edge length / (n + 1)` apart. A line alone on its edge lands in the
-/// middle — the plain facing-edge midpoint.
-///
-/// The one place the rule is defined, used everywhere a line's
-/// endpoints are resolved at render time — the placed lines and the
-/// Line tool's preview (`svg::build_svg`) and the Delete tool's
-/// line-removal hit test (`ImageView::hit_line`) — so they all agree on
-/// where a line touches a rectangle.
-///
-/// Cost: the build is O(S log S + S·L + L log L) (S = squares, L =
-/// lines); each [`LineEndpointLayout::endpoints_of`] query is
-/// O(log S + log L) — a pass over all L lines costs O(S·L + L log L)
-/// instead of the O(L²·S) of re-scanning all lines for every endpoint.
-///
-/// Contract: [`LineEndpointLayout::endpoints_of`] expects `line` to be
-/// one of the `lines` passed to [`LineEndpointLayout::new`] — the Line
-/// tool's preview appends its candidate to a copy of `lines` before
-/// building, so it counts itself in the spacing (it shows the slot the
-/// line will have once placed). `endpoints_of` returns `None` if either
-/// endpoint rectangle is missing from `squares`.
-pub(crate) struct LineEndpointLayout<'a> {
-    /// `squares` sorted by id — the O(log S) endpoint-square lookup.
-    by_id: Vec<&'a Rectangle>,
-    /// Parallel to [`by_id`]: for each square, its four edges — index
-    /// 0 = left, 1 = right, 2 = bottom, 3 = top — each holding the
-    /// (key along the edge, line id) of the lines landing on that edge,
-    /// sorted, so a line's slot is its rank in the list.
-    edges: Vec<[Vec<(f32, u32)>; 4]>,
-}
-
-impl<'a> LineEndpointLayout<'a> {
-    /// Build the per-edge occupant lists for `lines` over `squares`:
-    /// each line that touches a square lands exactly once, on the edge
-    /// that faces its other endpoint; a line whose other endpoint is
-    /// missing from `squares` is skipped (its endpoints resolve to
-    /// `None`).
-    pub(crate) fn new(squares: &'a [Rectangle], lines: &'a [Line]) -> Self {
-        let mut by_id: Vec<&Rectangle> = squares.iter().collect();
-        by_id.sort_by_key(|a| a.id);
-        let mut edges = Vec::with_capacity(by_id.len());
-        for a in &by_id {
-            let mut list: [Vec<(f32, u32)>; 4] = Default::default();
-            for line in lines {
-                let other_id = match (line.from, line.to) {
-                    (f, t) if f == a.id => t,
-                    (f, t) if t == a.id => f,
-                    _ => continue,
-                };
-                let Some(i) = by_id.binary_search_by(|s| s.id.cmp(&other_id)).ok() else {
-                    continue;
-                };
-                let (edge, key) = edge_and_key(a, by_id[i]);
-                list[edge].push((key, line.id));
-            }
-            for edge in list.iter_mut() {
-                edge.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-            }
-            edges.push(list);
-        }
-        Self { by_id, edges }
-    }
-
-    /// `line`'s endpoints — one on each endpoint rectangle's facing
-    /// edge (the rule above), or `None` if either endpoint rectangle is
-    /// missing from the snapshot (checked first, as before).
-    pub(crate) fn endpoints_of(&self, line: &Line) -> Option<(egui::Pos2, egui::Pos2)> {
-        let from = self.index_of(line.from)?;
-        let to = self.index_of(line.to)?;
-        Some((
-            self.endpoint_on(from, to, line),
-            self.endpoint_on(to, from, line),
-        ))
-    }
-
-    /// `line`'s endpoint on the square at `a_idx`: the point of its
-    /// facing edge (the one facing the square at `b_idx`) where the
-    /// line's slot lands — O(log L) in the edge's occupant list.
-    fn endpoint_on(&self, a_idx: usize, b_idx: usize, line: &Line) -> egui::Pos2 {
-        let a = self.by_id[a_idx];
-        let (edge, key) = edge_and_key(a, self.by_id[b_idx]);
-        let occupants = &self.edges[a_idx][edge];
-        let rank = rank_in(occupants, key, line.id);
-        let fraction = (rank + 1) as f32 / (occupants.len() + 1) as f32;
-        let ra = a.rect();
-        match edge {
-            0 => egui::pos2(ra.min.x, ra.min.y + fraction * ra.height()),
-            1 => egui::pos2(ra.max.x, ra.min.y + fraction * ra.height()),
-            2 => egui::pos2(ra.min.x + fraction * ra.width(), ra.min.y),
-            3 => egui::pos2(ra.min.x + fraction * ra.width(), ra.max.y),
-            _ => unreachable!("edge_and_key returns an edge index 0..=3"),
-        }
-    }
-
-    /// The index of the square with `id` in the sorted `by_id` —
-    /// O(log S); `None` when the square is missing.
-    fn index_of(&self, id: u32) -> Option<usize> {
-        self.by_id.binary_search_by(|s| s.id.cmp(&id)).ok()
-    }
-}
-
-/// The edge of `a` that faces `c` (index 0 = left, 1 = right,
-/// 2 = bottom, 3 = top), and `c`'s key along that edge — `c.center.y`
-/// on a vertical edge, `c.center.x` on a horizontal one: the dominant
-/// axis of the center-to-center direction decides the pair (a tie →
-/// left/right), and within the pair the sign decides the side.
-fn edge_and_key(a: &Rectangle, c: &Rectangle) -> (usize, f32) {
-    let dx = c.center.x - a.center.x;
-    let dy = c.center.y - a.center.y;
-    if dx.abs() >= dy.abs() {
-        (if dx >= 0.0 { 1 } else { 0 }, c.center.y)
-    } else {
-        (if dy >= 0.0 { 3 } else { 2 }, c.center.x)
-    }
-}
-
-/// `id`'s 0-based rank in a sorted occupant list (the sort order of
-/// [`LineEndpointLayout::new`]) — binary search by (key, id).
-fn rank_in(occupants: &[(f32, u32)], key: f32, id: u32) -> usize {
-    occupants
-        .binary_search_by(|(k, l)| k.total_cmp(&key).then(l.cmp(&id)))
-        .expect("LineEndpointLayout contract: `line` is one of `lines`")
-}
-
-/// A line drawn between two rectangles: its endpoints lie on the
-/// **facing edges** of the rectangles with ids `from` and `to` (the pair
-/// of edges facing each other, spaced evenly along the edge when several
-/// lines share it — see [`LineEndpointLayout`]). The endpoints are
-/// resolved at render time from the current rectangle positions — moving
-/// or deleting an endpoint rectangle moves or removes the line. The line
-/// is drawn inside the SVG (below the rectangles) in its own color
-/// ([`color`]), is never an egui widget, and is saved with the document
-/// (the `<metadata>` JSON carries the two endpoint ids and the color,
-/// see `file_io::svg_metadata`).
+/// A line drawn between two rectangles: its endpoints lie on the edges
+/// of the rectangles with ids `from` and `to`, resolved at render time
+/// by the [`crate::routing`] module — a deterministic orthogonal route
+/// (perpendicular exits, 90° bends, 5-unit clearances to rectangle
+/// edges and 1-unit clearances between lines; several lines sharing an
+/// edge leave through evenly spaced slots). Moving or deleting an endpoint rectangle moves
+/// or removes the line (the route is derived from the geometry, never
+/// stored). The line is drawn inside the SVG (below the rectangles) in
+/// its own color ([`color`]), is never an egui widget, and is saved with
+/// the document (the `<metadata>` JSON carries the two endpoint ids and
+/// the color, see `file_io::svg_metadata`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Line {
     /// Stable id.
@@ -320,7 +182,8 @@ impl RectangleHint {
 ///   line itself for a line) (see `update_delete`).
 /// - [`Tool::Line`]: a left click on a rectangle starts a line from it;
 ///   a second click on another rectangle commits the line between the
-///   two rectangles' facing edges, a click on the first rectangle (or on
+///   two rectangles (the `routing` module's deterministic orthogonal
+///   route), a click on the first rectangle (or on
 ///   empty image space) cancels it (see `update_line`).
 ///
 /// The tool only changes what the left button does over the image — the
@@ -344,10 +207,10 @@ pub(crate) enum Tool {
     Delete,
     /// Draw lines between rectangles (add-only — removing a line is the
     /// Delete tool's job): a left click on one rectangle starts the line,
-    /// a second click on another rectangle connects the two rectangles'
-    /// facing edges (spaced evenly along the edge when several lines
-    /// share it — see `LineEndpointLayout`), a click on the first rectangle
-    /// or on empty image space cancels.
+    /// a second click on another rectangle connects them with the
+    /// `routing` module's deterministic orthogonal route (a dashed
+    /// center-to-center fallback when no feasible route exists), a click
+    /// on the first rectangle or on empty image space cancels.
     Line,
     /// Recolor rectangles and lines: a left click on a rectangle or on
     /// a placed line in empty image space sets it to the currently
@@ -476,7 +339,7 @@ pub(crate) fn screen_to_svg(view: egui::Rect, img_rect: egui::Rect, pos: egui::P
 /// the image's aspect — see `fit_view_aspect` — so both axes use the same
 /// scale.)
 ///
-/// Used by the Delete tool to map a line's facing-edge endpoints
+/// Used by the Delete tool to map a line's routed points
 /// into screen space for its line-removal hit test
 /// (`point_segment_distance` with the `LINE_HIT_PX` tolerance).
 pub(crate) fn svg_to_screen(view: egui::Rect, img_rect: egui::Rect, pos: egui::Pos2) -> egui::Pos2 {

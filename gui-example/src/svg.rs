@@ -1,7 +1,8 @@
 use eframe::egui;
 
 use crate::file_io::svg_metadata;
-use crate::model::{Edges, Line, LineEndpointLayout, Rectangle, RectangleHint};
+use crate::model::{Edges, Line, Rectangle, RectangleHint};
+use crate::routing::{self, RoutedLine};
 use crate::view::RASTER_OVERSAMPLE;
 
 // The render style of every square: the `<rect>` attributes both the
@@ -78,6 +79,63 @@ pub(crate) fn hex_rgb(rgb: (u8, u8, u8)) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2)
 }
 
+/// One routed line as an SVG `<polyline>` through its points — the
+/// placed-line render (no dash, no opacity). The unroutable fallback
+/// (a dashed straight center-to-center `<line>`) and the previews carry
+/// their own formats below.
+fn routed_polyline(points: &[egui::Pos2], stroke: &str, width: f32) -> String {
+    let pts: Vec<String> = points
+        .iter()
+        .map(|p| format!("{:.2},{:.2}", p.x, p.y))
+        .collect();
+    format!(
+        r##"<polyline points="{}" fill="none" stroke="{}" stroke-width="{:.1}"/>"##,
+        pts.join(" "),
+        stroke,
+        width
+    )
+}
+
+/// The SVG fragment for one placed line: the routed `<polyline>` in the
+/// line's own color, or the dashed center-to-center fallback when the
+/// line is **unroutable** — or `None` when an endpoint rectangle is
+/// missing from `squares` (the line is skipped — there is no center to
+/// draw the fallback to).
+fn routed_line(line: &Line, routed: &RoutedLine, squares: &[Rectangle]) -> Option<String> {
+    if let Some(points) = &routed.path {
+        return Some(routed_polyline(points, &hex_color(line.color), LINE_WIDTH));
+    }
+    let from = squares.iter().find(|s| s.id == line.from)?;
+    let to = squares.iter().find(|s| s.id == line.to)?;
+    Some(unroutable_line(
+        from,
+        to,
+        &hex_color(line.color),
+        LINE_WIDTH,
+        None,
+    ))
+}
+
+/// The unroutable fallback: a dashed straight `<line>` between the two
+/// rectangle centers (drawn below the rectangles — only the part
+/// between the borders shows). `opacity` is `Some` for the Line tool's
+/// preview (the 50% ghost), `None` for a placed line.
+fn unroutable_line(
+    from: &Rectangle,
+    to: &Rectangle,
+    stroke: &str,
+    width: f32,
+    opacity: Option<f32>,
+) -> String {
+    let opacity = opacity
+        .map(|o| format!(r##" stroke-opacity="{:.2}""##, o))
+        .unwrap_or_default();
+    format!(
+        r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}"{opacity} stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
+        from.center.x, from.center.y, to.center.x, to.center.y, stroke, width
+    )
+}
+
 /// A rectangle's outline: its fill **30% darker** — each channel moved
 /// `OUTLINE_DELTA` (30% of the full 0–255 range) down. A channel that
 /// cannot be darkened (the shift would fall below 0) is moved **30%
@@ -142,11 +200,13 @@ pub(crate) struct ScreenAids {
     /// The Line tool's first-selected square (filled with the
     /// pending-endpoint highlight, `FILL_PENDING`).
     pub(crate) pending: Option<u32>,
-    /// The Line tool's live preview: the two square ids whose facing
-    /// edge midpoints the dashed segment connects (resolved against the
-    /// squares at render time) and the color the committed line will
-    /// get (the **Color** tool's selected color — drawn at 50% opacity
-    /// so the preview shows the line's actual color).
+    /// The Line tool's live preview: the two square ids the dashed
+    /// preview connects (the candidate's routed points, resolved
+    /// against the squares at render time — or the dashed
+    /// center-to-center fallback when unroutable) and the color the
+    /// committed line will get (the **Color** tool's selected color —
+    /// drawn at 50% opacity so the preview shows the line's actual
+    /// color).
     pub(crate) preview_line: Option<(u32, u32, egui::Color32)>,
 }
 
@@ -159,9 +219,10 @@ pub(crate) struct ScreenAids {
 /// highlighted with the pending-endpoint fill; `preview` (the
 /// Add tool's placement ghost) is drawn as a 50%-opacity dashed
 /// `<rect>` after the squares (on top); `preview_line` (the Line
-/// tool's live facing-edge segment — the two square ids, resolved
-/// against `squares` here) is drawn as a 50%-opacity dashed `<line>`
-/// after the preview (on top of everything). No metadata — the
+/// tool's live preview — the two square ids, the candidate routed
+/// against `squares` here) is drawn as a 50%-opacity dashed
+/// `<polyline>` (or the dashed center-to-center `<line>` fallback when
+/// unroutable) after the preview (on top of everything). No metadata — the
 /// on-screen build never carries it.
 pub(crate) fn build_screen_svg(
     squares: &[Rectangle],
@@ -197,8 +258,8 @@ pub(crate) struct BuildOptions<'a> {
     /// pending-endpoint highlight, `FILL_PENDING` — a screen aid —
     /// on-screen builds only).
     pending: Option<u32>,
-    /// The Line tool's live preview: the two square ids whose facing
-    /// edge midpoints the dashed segment connects (a screen aid —
+    /// The Line tool's live preview: the two square ids the dashed
+    /// preview connects (the candidate's routed points — a screen aid —
     /// on-screen builds only), and the color the committed line will
     /// get.
     preview_line: Option<(u32, u32, egui::Color32)>,
@@ -289,19 +350,20 @@ fn hover_highlight(r: egui::Rect, margin: f32, radius: f32) -> String {
 
 /// The hovered line's highlight (the `line_hint` screen aid): the one
 /// shared hover highlight (`HOVER_HIGHLIGHT` at
-/// `HOVER_HIGHLIGHT_OPACITY`) **along** the segment — a transparent
-/// `<line>` from `from_p` to `to_p` following the hovered line itself,
-/// widened by `margin` (the same `HOVER_HIGHLIGHT_MARGIN_PX` the square
-/// highlight uses, already converted to SVG units) on each side
-/// (stroke width `2 × margin`) with round caps of radius `margin` —
-/// the same full stadium as the square's edge bars.
-fn line_hover_highlight(from_p: egui::Pos2, to_p: egui::Pos2, margin: f32) -> String {
+/// `HOVER_HIGHLIGHT_OPACITY`) **along** the routed line — a transparent
+/// `<polyline>` following the line's own points, widened by `margin`
+/// (the same `HOVER_HIGHLIGHT_MARGIN_PX` the square highlight uses,
+/// already converted to SVG units) on each side (stroke width
+/// `2 × margin`) with round caps and joins — the same full stadium the
+/// square's edge bars have.
+fn polyline_hover_highlight(points: &[egui::Pos2], margin: f32) -> String {
+    let pts: Vec<String> = points
+        .iter()
+        .map(|p| format!("{:.2},{:.2}", p.x, p.y))
+        .collect();
     format!(
-        r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-linecap="round"/>"##,
-        from_p.x,
-        from_p.y,
-        to_p.x,
-        to_p.y,
+        r##"<polyline points="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-linecap="round" stroke-linejoin="round"/>"##,
+        pts.join(" "),
         hex_rgb(HOVER_HIGHLIGHT),
         HOVER_HIGHLIGHT_OPACITY,
         2.0 * margin
@@ -403,32 +465,24 @@ pub(crate) fn build_svg(
         ));
     }
     // The placed lines (part of the image — both build flavors): one
-    // <line> per line, from its first endpoint square's facing edge to
-    // the second's (the pair of edges facing each other; several lines
-    // sharing an edge are spaced evenly along it —
-    // `LineEndpointLayout`),
-    // drawn before (below) the squares — a line never covers its
-    // endpoints. A line whose endpoint square is missing (e.g. removed
-    // out-of-band) is skipped.
-    // One layout for the whole pass (each endpoint query below is then
-    // O(log S + log L) instead of re-scanning all lines per endpoint):
-    let endpoints = LineEndpointLayout::new(squares, lines);
-    for line in lines {
-        let Some((from_p, to_p)) = endpoints.endpoints_of(line) else {
-            continue;
-        };
-        // Every line keeps its own color and width — the hovered line
-        // (the `line_hint` screen aid — never passed by the save path)
-        // gets the shared hover highlight after the squares, below.
-        svg.push_str(&format!(
-            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="{:.1}"/>"##,
-            from_p.x,
-            from_p.y,
-            to_p.x,
-            to_p.y,
-            hex_color(line.color),
-            LINE_WIDTH
-        ));
+    // routed orthogonal `<polyline>` per line (the `routing` module's
+    // deterministic router: perpendicular exits, 90° bends, the
+    // clearances — 5 units to the rectangle edges, 1 unit between
+    // lines — see that module), drawn before (below) the squares —
+    // a line never covers its endpoints. A line whose endpoint square is
+    // missing (e.g. removed out-of-band) is skipped. An **unroutable**
+    // line (no feasible path — the router found none for any edge pair)
+    // is drawn as the dashed fallback: a straight `<line>` between the
+    // two rectangle centers, below the rectangles — only the part
+    // between the borders shows.
+    // One routing pass for the whole build (every line below is then a
+    // lookup, not a re-route):
+    let routed = routing::route_all(squares, lines);
+    for (line, routed) in lines.iter().zip(routed.iter()) {
+        match routed_line(line, routed, squares) {
+            Some(fragment) => svg.push_str(&fragment),
+            None => continue, // a missing endpoint square skips the line
+        }
     }
     // One <rect> per square (later squares paint over earlier ones — SVG
     // document order). The hovered square (the `hint`) gets the shared
@@ -475,16 +529,29 @@ pub(crate) fn build_svg(
         }
     }
     // The hovered line (the `line_hint` screen aid — never passed by the
-    // save path): the shared hover highlight *along* the segment — a
-    // transparent gray `<line>` following the hovered line itself (see
-    // `line_hover_highlight`), drawn after the squares — the lines
-    // render below them, so the highlight must come after them to be
-    // visible:
-    let hovered_line = line_hint
-        .and_then(|hinted_id| lines.iter().find(|l| l.id == hinted_id))
-        .and_then(|line| endpoints.endpoints_of(line));
-    if let Some((from_p, to_p)) = hovered_line {
-        svg.push_str(&line_hover_highlight(from_p, to_p, hover_margin));
+    // save path): the shared hover highlight *along* the routed line — a
+    // transparent gray `<polyline>` following the line's own points
+    // (see `polyline_hover_highlight`), drawn after the squares — the
+    // lines render below them, so the highlight must come after them to
+    // be visible:
+    let hovered = line_hint.and_then(|hinted_id| lines.iter().position(|l| l.id == hinted_id));
+    if let Some(idx) = hovered {
+        let (line, routed) = (lines[idx], &routed[idx]);
+        // The highlight follows the routed points — or the fallback
+        // segment (the two centers) for an unroutable line.
+        let points = match &routed.path {
+            Some(points) => Some(points.clone()),
+            None => match (
+                squares.iter().find(|s| s.id == line.from),
+                squares.iter().find(|s| s.id == line.to),
+            ) {
+                (Some(from), Some(to)) => Some(vec![from.center, to.center]),
+                _ => None,
+            },
+        };
+        if let Some(points) = points {
+            svg.push_str(&polyline_hover_highlight(&points, hover_margin));
+        }
     }
     // Add-tool placement preview (a screen aid — never saved): drawn
     // after the squares, i.e. on top — a 50%-opacity dashed ghost in the
@@ -510,38 +577,57 @@ pub(crate) fn build_svg(
         ));
     }
     // Line-tool preview (a screen aid — never saved): the dashed
-    // facing-edge segment between the pending square and the
-    // square under the pointer (the same `LineEndpointLayout` rule as the
-    // placed lines), drawn after everything (on top) — the
-    // same 50%-opacity dashed idiom as the Add tool's ghost. The
-    // candidate line counts itself in the edge spacing — it shows the
-    // slot the line will have once placed; a missing endpoint skips
-    // the preview.
+    // preview of the line the next click would commit — the candidate
+    // routed through the same deterministic router against the placed
+    // lines and squares (it shows the route the line will have once
+    // placed), drawn after everything (on top) — the same 50%-opacity
+    // dashed idiom as the Add tool's ghost. A candidate that would be
+    // unroutable previews as the dashed center-to-center fallback. A
+    // missing endpoint rectangle skips the preview.
     if let Some((from_id, to_id, color)) = preview_line {
         // `u32::MAX` as the id: line ids count up from 1
         // (`AddState::next_line_id`), so the candidate cannot collide
         // with a placed line's id in the sort order.
-        let mut lines = lines.to_vec();
-        lines.push(Line {
+        let mut lines_with = lines.to_vec();
+        lines_with.push(Line {
             id: u32::MAX,
             from: from_id,
             to: to_id,
             color,
         });
-        let candidate = lines.last().expect("the candidate line was just pushed");
-        if let Some((from_p, to_p)) =
-            LineEndpointLayout::new(squares, &lines).endpoints_of(candidate)
-        {
-            svg.push_str(&format!(
-            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
-            from_p.x,
-            from_p.y,
-            to_p.x,
-            to_p.y,
-            hex_color(color),
-            PREVIEW_OPACITY,
-            LINE_WIDTH
-            ));
+        // The candidate is the last input line — `route_all` returns one
+        // result per input line, in order.
+        if let Some(candidate) = routing::route_all(squares, &lines_with).pop() {
+            let color = hex_color(color);
+            match &candidate.path {
+                Some(points) => {
+                    let pts: Vec<String> = points
+                        .iter()
+                        .map(|p| format!("{:.2},{:.2}", p.x, p.y))
+                        .collect();
+                    svg.push_str(&format!(
+                        r##"<polyline points="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
+                        pts.join(" "),
+                        color,
+                        PREVIEW_OPACITY,
+                        LINE_WIDTH
+                    ));
+                }
+                None => {
+                    if let (Some(from), Some(to)) = (
+                        squares.iter().find(|s| s.id == from_id),
+                        squares.iter().find(|s| s.id == to_id),
+                    ) {
+                        svg.push_str(&unroutable_line(
+                            from,
+                            to,
+                            &color,
+                            LINE_WIDTH,
+                            Some(PREVIEW_OPACITY),
+                        ));
+                    }
+                }
+            }
         }
     }
     svg.push_str("</svg>");

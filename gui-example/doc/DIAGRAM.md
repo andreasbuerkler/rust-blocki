@@ -82,20 +82,72 @@ classDiagram
         +failure(time: f64, detail: impl Into~String~) Self
         +label(feedback: &Option~Feedback~, now: f64, success_label: &str, default_hover: &str) (Option~String~
     }
+    class RoutedLine {
+        -id: u32
+        -path: Option~Vec<egui::Pos2>~
+        +unroutable(id: u32) Self
+    }
+    class Port {
+        -edge: usize
+        -point: Pos2
+        -tip: Pos2
+        +new(r: &Rectangle, edge: usize, fraction: f32) Self
+    }
+    class LinePorts {
+        -line_id: u32
+        -from: [Port; 4]
+        -to: [Port; 4]
+    }
+    class SlotPort {
+        -key: f32
+        -line_id: u32
+        -port: Port
+    }
+    class PortLayout {
+        -by_line: Vec~LinePorts~
+        +new(squares: &[Rectangle], lines: &[Line]) Self
+        +ports_of(line_id: u32) Option~&LinePorts~
+    }
+    class Obstacles~'a~ {
+        -rects: &'a [Rectangle]
+        -routed: &'a [(u32, Vec~egui::Pos2~
+        +seg_clear(p: Pos2, q: Pos2) bool
+        +stub_clear(port: &Port, exit_rect: u32) bool
+        +rect(id: u32) Option~&Rectangle~
+    }
+    class Key {
+    }
+    class Eq {
+    }
+    class PartialOrd {
+        +partial_cmp(other: &Self) Option~std::cmp::Ordering~
+        +partial_cmp(other: &Self) Option~std::cmp::Ordering~
+    }
+    class Ord {
+        +cmp(other: &Self) Ordering
+        +cmp(other: &Self) Ordering
+    }
+    class Grid {
+        -xs: Vec~f32~
+        -ys: Vec~f32~
+        -passable: Vec~bool~
+        +new(tips: Pos2); 2], obs: &Obstacles~'_~) Self
+        +node_at(p: Pos2) Option~usize~
+        +point_of(id: usize) Pos2
+    }
+    class CenterKey {
+    }
+    class PortChoice {
+        -line_id: u32
+        -from_edge: usize
+        -to_edge: usize
+    }
     class Rectangle {
         -id: u32
         -center: Pos2
         -size: Vec2
         -color: Color32
         +rect() Rect
-    }
-    class LineEndpointLayout~'a~ {
-        -by_id: Vec~&'a Rectangle~
-        -edges: Vec~[Vec<(f32, u32)>; 4]~
-        +new(squares: &'a [Rectangle], lines: &'a [Line]) Self
-        +endpoints_of(line: &Line) Option~(egui::Pos2, egui::Pos2)~
-        +endpoint_on(a_idx: usize, b_idx: usize, line: &Line) Pos2
-        +index_of(id: u32) Option~usize~
     }
     class Line {
         -id: u32
@@ -263,6 +315,8 @@ classDiagram
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
+    SlotPort --> Port
+    PortLayout --> LinePorts
     RectangleHint --> Edges
     DragState ..> RectangleHint
     App --> Window

@@ -94,9 +94,9 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     a click would remove (a deleted square also loses any lines connected
     to it); while no square is under the pointer, a placed line in empty
     image space (within 3 px of it) is highlighted the same shared way as
-    the square (a transparent `#808080` `<line>` at 50% opacity following
-    the line itself, widened the same 5 px on each side, with
-    round caps — the same
+    the square (a transparent `#808080` `<polyline>` at 50% opacity
+    following the line's routed points, widened the same 5 px on each
+    side, with round caps and joins — the same
     screen aid) and a click on it
     removes it: the only way to delete a line; a click
     in space that hits neither does nothing, and the hint is cleared
@@ -108,21 +108,23 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     to set the *pending endpoint* — filled with the pending-endpoint
     highlight (`FILL_PENDING`) — then, while hovering a *different*
     rectangle, a dashed
-    preview line from the pending rectangle's facing edge to that
-    rectangle's facing edge (the midpoints of the pair of edges facing
-    each other — with several lines sharing one edge, they are spaced
-    evenly along it: `edge length / (n + 1)` apart, ordered by the
-    other endpoint's position along the edge); a click on it commits
+    preview of the line the click would commit: the candidate is routed
+    through the same deterministic orthogonal router as the placed lines
+    (`routing`), so the preview shows the exact route the line will have
+    once placed (it counts itself as a line, so the ports it reserves
+    are shown); a click on it commits
     the line (its endpoints are the
-    two rectangles themselves — moving either one later moves the line,
-    and it stays on their facing edges); clicking the pending rectangle
+    two rectangles themselves — moving either one later re-routes the
+    line); clicking the pending rectangle
     again or
     on empty space cancels. Several lines between the same pair are
-    allowed — each gets its own slot on the shared edges (the spacing
-    rule above). The tool only *adds* lines — removing a placed line is the Delete
+    allowed — each gets its own port slot on the shared
+    edges, and the lines actually connected to one edge are evenly
+    spaced on it (the router re-spaces the connected ports of every
+    uneven edge and re-routes until the spacing is stable).
     tool's job. A new line gets the **Color** tool's currently selected
 color, and the dashed preview shows it (at 50% opacity) before the
-commit. Placed lines are drawn as `<line>` elements below the squares
+commit. Placed lines are drawn as `<polyline>` elements below the squares
 in their own color and are saved with the file (the line's color is
 part of the saved metadata). While Line is active, the cursor over the
     image is a crosshair (as with Add and Delete).
@@ -185,9 +187,9 @@ part of the saved metadata). While Line is active, the cursor over the
   the whole-square variant (never the edge bars: these tools have no
   edge action), and while no square is under the pointer, the placed
   line under the cursor gets it
-  **along the line itself** — a transparent round-capped `#808080`
-  `<line>` at 50% opacity, widened by the same 5-px margin on each
-  side (drawn after the squares, since the lines
+  **along the line's routed points** — a transparent round-capped
+  `#808080` `<polyline>` at 50% opacity, widened by the same 5-px
+  margin on each side (drawn after the squares, since the lines
   render below them; the line keeps its own color and width); the
   **Line** tool fills its pending endpoint with the pending-endpoint
   highlight (`FILL_PENDING`) — a state marker, not a hover case — plus a
@@ -213,7 +215,7 @@ part of the saved metadata). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.2.6`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.3.1`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -454,13 +456,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.2.6"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.3.1"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.2.6"`); otherwise the file name
+  fresh session reads `"not saved — 0.3.1"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -487,16 +489,24 @@ a button.
   Add ghost
   and the saved-file metadata all carry the same fill-derived outline
   (a hovered square keeps its own fill — the shared hover highlight is
-  drawn on top of it). Placed lines are emitted as `<line>` elements between
-  the grid and the squares — below them — from the midpoint of each
-  endpoint rectangle's facing edge to the other's (the pair of edges
-  facing each other; several lines sharing one edge are spaced evenly
-  along it — `edge length / (n + 1)` apart, ordered by the other
-  endpoint's position along the edge — the line's own color @
-  `LINE_WIDTH`; a line with a missing endpoint is skipped). With the Line tool active, the pending
+  drawn on top of it). Placed lines are emitted as `<polyline>` elements between
+  the grid and the squares — below them — as the deterministic
+  orthogonal route the `routing` module computes (ports on all four
+  edges of both endpoint rectangles, perpendicular exits, 90° bends,
+  5-unit clearances to rectangle edges — and no bend within 5 units of
+  any rectangle edge — 1-unit clearances between lines, the lines
+  connected to one edge evenly spaced on it, the shortest feasible
+  path — the 5-unit minimum bend distance is soft and never lengthens
+  a route — fewest bends among the equal-length ties, deterministic —
+  see the `routing` module and the routing rules in
+  [REQUIREMENTS.md](REQUIREMENTS.md)),
+  in the line's own color @
+  `LINE_WIDTH`; a line with a missing endpoint is skipped, and an
+  **unroutable** line falls back to a dashed straight `<line>` between
+  the two rectangle centers. With the Line tool active, the pending
   rectangle gets the pending-endpoint fill (`FILL_PENDING`) and a dashed
-  preview line from it
-  to the rectangle under the cursor is drawn on top — both screen aids,
+  preview of the candidate line (routed through the same router, drawn
+  on top) is shown — both screen aids,
   never saved. With the Add tool active, a placement preview is
   emitted after the squares — on top: a 50%-opacity (`PREVIEW_OPACITY`)
   dashed ghost `<rect>` (side `next_square_side` — the exact size the
@@ -713,8 +723,8 @@ a button.
   from the placed line under the cursor
   (the shared `hit_line` test): `build_screen_svg` draws the shared
   hover highlight (see the `HOVER_HIGHLIGHT` consts) **along** that line
-  — a transparent `#808080` `<line>` at 50% opacity following the
-  segment itself, stroke width `2 × HOVER_HIGHLIGHT_MARGIN_PX` (the
+  — a transparent `#808080` `<polyline>` at 50% opacity following the
+  line's routed points, stroke width `2 × HOVER_HIGHLIGHT_MARGIN_PX` (the
   same 5-px margin per side as the square highlight, converted to SVG
   units) with round caps, after (on top of)
   the squares, since the

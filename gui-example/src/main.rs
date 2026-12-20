@@ -20,6 +20,7 @@ mod image_view;
 mod input;
 mod layout;
 mod model;
+mod routing;
 mod svg;
 mod view;
 mod window;
