@@ -215,7 +215,7 @@ part of the saved metadata). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.3.1`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.3.4`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -456,13 +456,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.3.1"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.3.4"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.3.1"`); otherwise the file name
+  fresh session reads `"not saved — 0.3.4"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -495,9 +495,12 @@ a button.
   edges of both endpoint rectangles, perpendicular exits, 90° bends,
   5-unit clearances to rectangle edges — and no bend within 5 units of
   any rectangle edge — 1-unit clearances between lines, the lines
-  connected to one edge evenly spaced on it, the shortest feasible
+  connected to one edge evenly spaced on it, two parallel lines that
+  bend in the same direction keeping the distance between them after
+  the bend (rule 15), the shortest feasible
   path — the 5-unit minimum bend distance is soft and never lengthens
-  a route — fewest bends among the equal-length ties, deterministic —
+  a route — fewest bends among the equal-length ties, deterministic and
+  independent of the order in which the lines are routed (rule 10) —
   see the `routing` module and the routing rules in
   [REQUIREMENTS.md](REQUIREMENTS.md)),
   in the line's own color @

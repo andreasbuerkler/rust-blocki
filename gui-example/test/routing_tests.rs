@@ -242,7 +242,10 @@ fn the_rule_12_spacing_holds_across_random_scenes() {
     // A deterministic pseudo-random sweep of small scenes (xorshift32 —
     // no dependencies, same scene order every run): every routable
     // line's ports land on the canonical even spacing of their edges
-    // (rule 12), and the routing stays deterministic. The rectangles
+    // (rule 12 — except in scenes where the hard rule 15 forces a
+    // dashed fallback, where the spacing is best-effort), the parallel
+    // spacing survives the bends (rule 15), and the routing stays
+    // deterministic. The rectangles
     // sit on a jittered 4×4 grid — the cells are wide enough to keep
     // every pair disjoint by construction (overlapping rectangles are
     // degenerate geometry with no canonical spacing the router can
@@ -291,9 +294,25 @@ fn the_rule_12_spacing_holds_across_random_scenes() {
             })
             .collect();
         let routed = route_all(&squares, &lines);
-        if let Some(problem) = port_spacing_problem(&routed, &lines, &squares) {
+        // Rule 12: a scene where every line routes must come out
+        // canonically spaced. A scene where the hard rule 15 knocks a
+        // line out (the dashed fallback, rule 11) can leave the
+        // remaining slots of an edge uneven — the canonical placement
+        // of the knocked-out line's group is exactly what rule 15
+        // blocks there, so the spacing is best-effort (and still
+        // deterministic) in those scenes. Sweep scene 5 is one: three
+        // lines on one edge; canonicalising the group moves the ports
+        // rule 15 pins, knocking the third line out.
+        if routed.iter().all(|r| r.path.is_some()) {
+            if let Some(problem) = port_spacing_problem(&routed, &lines, &squares) {
+                failures.push(format!(
+                    "scene {scene}: {problem}\n  rects={squares:?}\n  lines={lines:?}"
+                ));
+            }
+        }
+        if let Some(problem) = rule15_problem(&routed) {
             failures.push(format!(
-                "scene {scene}: {problem}\n  rects={squares:?}\n  lines={lines:?}"
+                "scene {scene}: rule 15: {problem}\n  rects={squares:?}\n  lines={lines:?}"
             ));
         }
         let routed2 = route_all(&squares, &lines);
@@ -881,6 +900,7 @@ fn the_centering_pass_slides_the_middle_segment_and_never_grows() {
     let obs = Obstacles {
         rects: &squares,
         routed: &[],
+        bends: &[],
     };
     // Segments 50, 30, 40 — total 120, halfway 60 inside the middle
     // segment (bends at 50 and 80, midpoints at 25, 65, 100):
@@ -991,7 +1011,7 @@ fn the_dense_squares_svg_scene_routes_every_line_well_formed() {
     // midpoint) — L6 gets its facing-edge route, the rect2 bottom edge
     // spreads its three lines at 1/4, 2/4, 3/4, the lone ports on
     // rect2's right and rect3's top sit at their midpoints):
-    let caps = [49.2, 34.5, 53.6, 56.4, 42.5, 54.4];
+    let caps = [50.1, 34.6, 51.3, 58.1, 42.6, 69.9];
     for (i, (r, cap)) in routed.iter().zip(caps).enumerate() {
         let len = path_length(r.path.as_ref().unwrap());
         assert!(len <= cap, "line {} too long: {len:.2} > {cap}", i + 1);
@@ -1005,6 +1025,8 @@ fn the_dense_squares_svg_scene_routes_every_line_well_formed() {
     }
     // Rule 12: the lines connected to one edge evenly spaced on it:
     assert_even_port_spacing(&routed, &lines, &squares);
+    // Rule 15: the parallel spacing survives the bends:
+    assert_eq!(rule15_problem(&routed), None, "rule 15 violated");
     // Perpendicular exits on both ends (the arrival side: the path
     // reversed — its first point is the arrival port):
     for (l, r) in lines.iter().zip(routed.iter()) {
@@ -1085,11 +1107,14 @@ fn centering_never_grows_the_route_and_l_paths_stay() {
 #[test]
 fn the_rule_12_spacing_survives_a_contested_edge() {
     // A dense bundle on one edge whose canonical placement is genuinely
-    // infeasible for one line (a deterministic fuzz scene): the
-    // convergence step's cycle detection canonicalises the groups and
-    // bans the knocked-out line's failed edge pair, so the line re-routes
-    // over a different edge — the output holds rule 12 with every line
-    // routable (no dashed fallbacks).
+    // infeasible for two lines (a deterministic fuzz scene): under the
+    // hard rule 15 the bundle pins lines 5 and 6's exit runs so tightly
+    // (every bend column is fixed by a parallel same-direction bend of a
+    // routed line) that no feasible route exists — they fall back to the
+    // dashed center-to-center lines (rule 11) and are not obstacles.
+    // The convergence step's cycle detection canonicalises the groups;
+    // the output holds rule 12 on the connected lines, rule 15 on the
+    // routed ones, and is deterministic:
     let r1 = rect_at(1, 63.0, 103.0, 16.0, 19.0);
     let r2 = rect_at(2, 132.0, 106.0, 18.0, 16.0);
     let r3 = rect_at(3, 133.0, 55.0, 19.0, 18.0);
@@ -1104,13 +1129,254 @@ fn the_rule_12_spacing_survives_a_contested_edge() {
     ];
     let routed = route_all(&squares, &lines);
     for (i, r) in routed.iter().enumerate() {
-        assert!(
-            r.path.is_some(),
-            "line {} should stay routable (the ban finds it another edge)",
-            i + 1
-        );
+        if i == 4 || i == 5 {
+            // Lines 5 and 6: unroutable under the hard rule 15 — dashed.
+            assert!(r.path.is_none(), "line {} stays the dashed fallback", i + 1);
+            continue;
+        }
+        assert!(r.path.is_some(), "line {} should stay routable", i + 1);
     }
     assert_even_port_spacing(&routed, &lines, &squares);
+    assert_eq!(rule15_problem(&routed), None, "rule 15 violated");
     let routed2 = route_all(&squares, &lines);
     assert_eq!(routed, routed2, "not deterministic");
 }
+
+
+// ---------------------------------------------------------------------------
+// Rule 15: the parallel spacing survives a same-direction bend
+// ---------------------------------------------------------------------------
+
+/// All rule-15 violations of the routed paths: for every pair of bends of
+/// the routed lines (possibly the same line) whose incoming runs are
+/// parallel, **overlap** along the run and bend in the **same direction**,
+/// the distance between the lines after the bend — the distance between
+/// their after-runs — must equal the distance before it (the distance
+/// between the incoming runs' supporting lines). The exemptions mirror
+/// [`rule15_close_ok`]: no shared stretch, after-runs that are not
+/// parallel (one line stepped, the other cornered), supporting lines
+/// closer than [`LINE_CLEARANCE`], and the collinear case. Returns a
+/// description of the first violation found, if any.
+fn rule15_problem(routed: &[RoutedLine]) -> Option<String> {
+    let mut all: Vec<(u32, Rule15Bend)> = Vec::new();
+    for r in routed {
+        // An unroutable line is not an obstacle and carries no bends:
+        let Some(path) = r.path.as_ref() else { continue };
+        all.extend(rule15_bends_of(path).into_iter().map(|b| (r.id, b)));
+    }
+    for (i, (id_a, q)) in all.iter().enumerate() {
+        for (j, (id_b, b)) in all.iter().enumerate() {
+            if i == j || q.horiz != b.horiz {
+                continue;
+            }
+            if q.hi.min(b.hi) - q.lo.max(b.lo) < EPS {
+                continue; // no shared stretch: not routed parallel together
+            }
+            if (q.sign > 0.0) != (b.sign > 0.0) {
+                continue; // opposite turn directions: exempt
+            }
+            // The spacing before the bends and the distance after them:
+            let before = if q.horiz {
+                (q.point.y - b.point.y).abs()
+            } else {
+                (q.point.x - b.point.x).abs()
+            };
+            if before < LINE_CLEARANCE - EPS {
+                continue; // too close to matter (incl. the collinear case)
+            }
+            if q.after_horiz != b.after_horiz {
+                continue; // one stepped, the other cornered: exempt
+            }
+            let after = (q.after_offset - b.after_offset).abs();
+            if (after - before).abs() >= EPS {
+                return Some(format!(
+                    "lines {id_a}/{id_b}: bends {:?} / {:?}: spacing {:.3} before, {:.3} after",
+                    q.point, b.point, before, after
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// A rule-15 table entry with explicit after-run fields.
+fn bend_at(
+    point: egui::Pos2,
+    horiz: bool,
+    lo: f32,
+    hi: f32,
+    sign: f32,
+    after_horiz: bool,
+    after_offset: f32,
+) -> Rule15Bend {
+    Rule15Bend {
+        point,
+        horiz,
+        lo,
+        hi,
+        sign,
+        after_horiz,
+        after_offset,
+    }
+}
+
+#[test]
+fn turn_sign_is_the_cross_product_sign() {
+    // The four same-way axis pairs, screen coordinates (y grows down):
+    assert!(turn_sign((1.0, 0.0), (0.0, 1.0)) > 0.0);
+    assert!(turn_sign((0.0, 1.0), (-1.0, 0.0)) > 0.0);
+    assert!(turn_sign((-1.0, 0.0), (0.0, -1.0)) > 0.0);
+    assert!(turn_sign((0.0, -1.0), (1.0, 0.0)) > 0.0);
+    // The mirrored turns are negative:
+    assert!(turn_sign((1.0, 0.0), (0.0, -1.0)) < 0.0);
+    assert!(turn_sign((0.0, 1.0), (1.0, 0.0)) < 0.0);
+}
+
+#[test]
+fn rule15_allows_staggered_steps_with_the_equal_depth() {
+    // Two parallel horizontal runs 10 apart (y 0 and y 10), both turning
+    // down (+x into +y: positive sign) and resuming horizontal — a step.
+    // The rule reads the distance **after** the step: staggered steps are
+    // fine as long as both lines step by the same depth (the after-runs
+    // stay 10 apart):
+    let down = turn_sign((1.0, 0.0), (0.0, 1.0));
+    // q steps at (50, 0) by 4 (after-run at y 4); e steps at (53, 10) —
+    // staggered by 3 — by 4 as well (after-run at y 14):
+    let q = bend_at(egui::pos2(50.0, 0.0), true, 0.0, 50.0, down, true, 4.0);
+    let e = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, true, 14.0);
+    assert!(rule15_close_ok(
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[e]
+    ));
+    // e steps by 7 instead: the after-runs sit 17 apart, not 10:
+    let e_bad = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, true, 17.0);
+    assert!(!rule15_close_ok(
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[e_bad]
+    ));
+    // The exemptions still hold: non-overlapping runs, an opposite turn,
+    // a near-collinear pair and a stepped-vs-cornered pair:
+    let disjoint = bend_at(egui::pos2(50.0, 10.0), true, 80.0, 130.0, down, true, 14.0);
+    assert!(rule15_close_ok(
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[disjoint]
+    ));
+    let opposite = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, -down, true, 17.0);
+    assert!(rule15_close_ok(
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[opposite]
+    ));
+    let close = bend_at(egui::pos2(50.0, 0.5), true, 0.0, 50.0, down, true, 4.0);
+    assert!(rule15_close_ok(
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[close]
+    ));
+    let cornered = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, false, 53.0);
+    assert!(rule15_close_ok(
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[cornered]
+    ));
+}
+
+#[test]
+fn rule15_pins_the_turn_column_of_a_bend_that_never_resumes() {
+    // Two parallel horizontal runs 10 apart, both turning down and
+    // **staying turned** (the after-run is the vertical segment): the
+    // distance after the bend is the offset of the two turn columns —
+    // it must equal the spacing, so the columns sit exactly one spacing
+    // apart:
+    let down = turn_sign((1.0, 0.0), (0.0, 1.0));
+    let q = bend_at(egui::pos2(50.0, 0.0), true, 0.0, 50.0, down, false, 50.0);
+    let aligned = bend_at(egui::pos2(60.0, 10.0), true, 0.0, 60.0, down, false, 60.0);
+    assert!(rule15_close_ok(
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[aligned]
+    ));
+    let shifted = bend_at(egui::pos2(55.0, 10.0), true, 0.0, 55.0, down, false, 55.0);
+    assert!(!rule15_close_ok(
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[shifted]
+    ));
+}
+
+#[test]
+fn rule15_reads_the_after_run_off_a_complete_path() {
+    // A stepped path: the bend at (50, 0) resumes at (50, 10), so its
+    // after-run is the horizontal at y 10; the bend at (50, 10) never
+    // resumes, so its after-run is the path's last segment — also the
+    // horizontal at y 10:
+    let stepped = vec![
+        egui::pos2(0.0, 0.0),
+        egui::pos2(50.0, 0.0),
+        egui::pos2(50.0, 10.0),
+        egui::pos2(100.0, 10.0),
+    ];
+    let bends = rule15_bends_of(&stepped);
+    assert_eq!(bends.len(), 2);
+    assert!(bends[0].after_horiz && (bends[0].after_offset - 10.0).abs() < EPS);
+    assert!(bends[1].after_horiz && (bends[1].after_offset - 10.0).abs() < EPS);
+    // A parallel stepped path 20 below, stepping by the same depth (the
+    // after-runs stay 20 apart): rule-15 clean:
+    let same_depth = vec![
+        egui::pos2(0.0, 20.0),
+        egui::pos2(50.0, 20.0),
+        egui::pos2(50.0, 30.0),
+        egui::pos2(100.0, 30.0),
+    ];
+    let obs = Obstacles {
+        rects: &[],
+        routed: &[],
+        bends: &bends,
+    };
+    assert!(path_rule15_ok(&same_depth, &obs));
+    // The same path stepping by 5 instead: the after-runs sit 25 apart,
+    // not 20 — flagged:
+    let bad_depth = vec![
+        egui::pos2(0.0, 20.0),
+        egui::pos2(50.0, 20.0),
+        egui::pos2(50.0, 25.0),
+        egui::pos2(100.0, 25.0),
+    ];
+    assert!(!path_rule15_ok(&bad_depth, &obs));
+    // And the helper over complete routes agrees:
+    let routed = vec![
+        RoutedLine {
+            id: 1,
+            path: Some(stepped.clone()),
+        },
+        RoutedLine {
+            id: 2,
+            path: Some(same_depth.clone()),
+        },
+    ];
+    assert_eq!(rule15_problem(&routed), None);
+    let routed_bad = vec![
+        RoutedLine {
+            id: 1,
+            path: Some(stepped),
+        },
+        RoutedLine {
+            id: 2,
+            path: Some(bad_depth),
+        },
+    ];
+    assert!(rule15_problem(&routed_bad).is_some());
+}
+
+#[test]
+fn parallel_lines_step_around_an_obstacle_and_keep_the_rule_15_spacing() {
+    // The user's sketch pattern: two lines from a to b with an obstacle
+    // in the corridor — both route around it on the same side, stepping
+    // down (or up) in parallel. Whatever the router picks, the lines
+    // must stay rule-15 clean (the after-bend distance equals the
+    // before-bend distance) and both must route:
+    let a = rect_at(1, 30.0, 80.0, 20.0, 20.0);
+    let c = rect_at(2, 75.0, 80.0, 20.0, 20.0); // the obstacle
+    let b = rect_at(3, 120.0, 80.0, 20.0, 20.0);
+    let squares = [a, c, b];
+    let lines = [line(1, a.id, b.id), line(2, a.id, b.id)];
+    let routed = route_all(&squares, &lines);
+    for (i, r) in routed.iter().enumerate() {
+        let path = r
+            .path
+            .as_ref()
+            .unwrap_or_else(|| panic!("line {} routable", i + 1));
+        assert_well_formed(path, &squares);
+    }
+    assert_eq!(rule15_problem(&routed), None, "the steps keep the spacing");
+}
+
+
+

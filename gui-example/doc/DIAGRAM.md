@@ -111,9 +111,19 @@ classDiagram
     class Obstacles~'a~ {
         -rects: &'a [Rectangle]
         -routed: &'a [(u32, Vec~egui::Pos2~
+        -bends: &'a [Rule15Bend]
         +seg_clear(p: Pos2, q: Pos2) bool
         +stub_clear(port: &Port, exit_rect: u32) bool
         +rect(id: u32) Option~&Rectangle~
+    }
+    class Rule15Bend {
+        -point: Pos2
+        -horiz: bool
+        -lo: f32
+        -hi: f32
+        -sign: f32
+        -after_horiz: bool
+        -after_offset: f32
     }
     class Key {
     }
@@ -134,6 +144,12 @@ classDiagram
         +new(tips: Pos2); 2], obs: &Obstacles~'_~) Self
         +node_at(p: Pos2) Option~usize~
         +point_of(id: usize) Pos2
+    }
+    class Turn {
+        -point: Pos2
+        -din: (f32, f32)
+        -dout: (f32, f32)
+        +run_start(prev: Option~&Turn~, outward: (f32, f32)) Pos2
     }
     class CenterKey {
     }

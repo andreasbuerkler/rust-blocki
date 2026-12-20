@@ -11,7 +11,7 @@ Every requirement carries a stable id so it can be referenced: the
 sections use short prefixes (`W` window, `B` top button rows, `I` image
 area, `R` rendering, `T` tool model, `V` view limits, `A` aspect, `S`
 save/load, `C` claims, `Bu` build), and the routing rules in their own
-section are the user-confirmed **rule 1–14**, referenced as "rule N"
+section are the user-confirmed **rule 1–15**, referenced as "rule N"
 throughout the code and docs.
 
 ## Window
@@ -78,7 +78,7 @@ throughout the code and docs.
   same 5 px on each side) — screen aids, never saved.
 - **T4** — **Line:** two clicks → a line between the two rectangles,
   routed by the deterministic orthogonal router (`routing`) so that every
-  route satisfies the [routing rules](#routing-rules) (rule 1–14). The
+  route satisfies the [routing rules](#routing-rules) (rule 1–15). The
   new line gets the **Color** tool's selected color (the preview shows the
   candidate's actual route); cancel by re-click or empty space; add-only —
   removing a line is the Delete tool's job; deleting a rectangle removes
@@ -144,10 +144,11 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   centerable one wins.
 - **Rule 9** — If multiple lines are routed parallel in bundles, the
   spacing between all lines shall be equal.
-- **Rule 10** — Routing must be deterministic. No greedy approach.
-  (The lines are routed shortest direct distance first —
-  center-to-center distance, ties by line id — and every step is a pure
-  function of the geometry.)
+- **Rule 10** — Routing must be independent of the order in which the
+  lines are routed: the routes are a pure function of the geometry, so
+  no ordering of the lines can influence the result. (The router's
+  routing order is derived from the geometry itself — it is part of the
+  definition, not an input.)
 - **Rule 11** — If a line can't be routed without crossing another line
   or rectangle edge, the line is considered as unroutable. This line
   shall be drawn as dashed line connected to the center of the
@@ -164,6 +165,20 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
 - **Rule 14** — No bends are allowed within 5 units distance from a
   rectangle edge. Every bend — including the first bend at a stub tip —
   keeps at least 5 units to every rectangle edge.
+- **Rule 15** — If two lines are routed parallel and bend in the same
+  direction, the distance between them **after** the bend shall equal
+  the distance **before** it (the distance between the incoming runs'
+  supporting lines). Staggered same-direction steps are allowed — the
+  bends may sit at different positions along the runs — but the steps
+  shall have the equal depth, so the after-runs stay at the same
+  distance; a bend that never resumes (a corner turn) pins its turn
+  column exactly one spacing away from the parallel counterpart's.
+  Exempt: runs that do not overlap, opposite turn directions,
+  after-runs that are not parallel to each other (one line stepped,
+  the other cornered), and pairs closer than the line clearance
+  (including collinear pairs). Hard constraint: a bend's after-run is
+  read when the bend **closes** — a later bend resuming its run
+  direction, or the path's end.
 
 ## View limits
 
@@ -187,7 +202,7 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   **never saved**.
 - **S3** — **Versioning:** the metadata stores the saved-file format
   version as `major.minor.patch` (`FILE_FORMAT_VERSION`, currently
-  `0.3.1`) — the constant is bumped with **every change**: the patch
+  `0.3.4`) — the constant is bumped with **every change**: the patch
   component on every change, the minor component when something in the
   saved file changes, the major component only on user request.
 - **S4** — **Load** **replaces** the image (ids `1..n`, lines remapped —
