@@ -217,7 +217,7 @@ part of the saved metadata). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.3.7`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.3.9`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -458,13 +458,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.3.7"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.3.9"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.3.7"`); otherwise the file name
+  fresh session reads `"not saved — 0.3.9"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -505,12 +505,22 @@ a button.
   deterministic repair re-pins the contested port groups until the
   fully-routed arrangement surfaces, the equal spacing
   within a parallel bundle (rule 9) following from the even port spacing
-  and the preserved bend spacing, two parallel lines that
-  bend in the same direction keeping the distance between them after
-  the bend (rule 15), the shortest feasible
+  and the preserved bend spacing, two parallel lines of one
+  bundle — lines sharing a `(rectangle, edge)` stub — that bend in the
+  same direction keeping the distance between them after the bend
+  (rule 15), the shortest feasible
   path — the 5-unit minimum bend distance is soft and never lengthens
-  a route — fewest bends among the equal-length ties, deterministic and
-  independent of the order in which the lines are routed (rule 10) —
+  a route — fewest bends among the equal-length ties (the candidate
+   grid carries the **rule-15 pinned turn columns** — the columns the
+   bundle partners' bends force the new line's runs onto — so the
+   corner routes the spacing enforces are reachable, and among
+   equal-cost arrivals the one that can close rule 15 wins),
+   deterministic
+  and a pure function of the geometry: independent of the order in
+  which the lines are routed, of the line ids, of the lines'
+  directions and of the colors (rule 10 — the router canonicalizes
+  each line's direction and the output keeps the canonical
+  orientation) —
   see the `routing` module and the routing rules in
   [REQUIREMENTS.md](REQUIREMENTS.md)),
   in the line's own color @

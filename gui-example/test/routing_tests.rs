@@ -754,7 +754,7 @@ fn the_picture_is_invariant_under_colors() {
                 color: egui::Color32::from_rgb(
                     (i as u8).wrapping_mul(61),
                     (i as u8).wrapping_mul(97),
-                    200 - (i as u8) * 23,
+                    200_u8.wrapping_sub((i as u8).wrapping_mul(23)),
                 ),
                 ..*r
             })
@@ -764,9 +764,9 @@ fn the_picture_is_invariant_under_colors() {
             .enumerate()
             .map(|(i, l)| Line {
                 color: egui::Color32::from_rgb(
-                    255 - (i as u8) * 37,
+                    255_u8.wrapping_sub((i as u8).wrapping_mul(37)),
                     (i as u8).wrapping_mul(83),
-                    90 + (i as u8) * 17,
+                    90_u8.wrapping_add((i as u8).wrapping_mul(17)),
                 ),
                 ..*l
             })
@@ -1938,6 +1938,64 @@ fn the_user_scene_golden_routes() {
     // deliberate, reported routing-result change).
     const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,55.44 170.51,55.44|3:119.95,60.47 145.38,60.47 145.38,60.78 170.51,60.78|4:-29.79,61.10 -4.40,61.10 -4.40,61.49 20.60,61.49|5:-11.91,16.22 -11.91,55.75 -29.79,55.75|6:138.23,15.91 138.23,55.11 119.95,55.11|7:146.24,15.91 146.24,33.01 178.51,33.01 178.51,50.11|8:-3.87,16.22 -3.87,33.51 28.61,33.51 28.61,50.80";
     assert_eq!(golden, GOLDEN, "the user scene's routes changed");
+}
+
+// ---------------------------------------------------------------------------
+// The rule-15 pinned turn columns are reachable (the least-bends fix)
+// ---------------------------------------------------------------------------
+
+/// The scene from the user's current `squares.svg` that exposed the
+/// least-bends gap (rule 13): the lines `4→5` and `3→2` reach their
+/// two-bend corner routes only on **rule-15 pinned turn columns** — the
+/// column exactly `|port − routed after-run offset|` away from the
+/// bundle partner's run, the spacing rule 15 reads across the bend
+/// (`after == before`). Without those coordinates on the grid the two
+/// lines fall back to four-bend staircases of the *same* length, and
+/// the router's fewest-bends selection never gets to see the corner.
+fn pinned_column_scene() -> (Vec<Rectangle>, Vec<Line>) {
+    let squares = vec![
+        rect_at(1, -7.89, 8.18, 16.08, 16.08),
+        rect_at(2, -34.505, 52.395, 16.03, 16.03),
+        rect_at(3, 28.615, 58.815, 16.03, 16.03),
+        rect_at(4, 115.67, 51.42, 16.06, 16.06),
+        rect_at(5, 178.51, 58.11, 16.0, 16.0),
+        rect_at(6, 142.235, 7.895, 16.03, 16.03),
+    ];
+    let lines = vec![
+        line(1, 3, 1),
+        line(2, 6, 5),
+        line(3, 4, 5),
+        line(4, 3, 2),
+        line(5, 1, 2),
+        line(6, 4, 6),
+        line(7, 5, 6),
+        line(8, 1, 3),
+    ];
+    (squares, lines)
+}
+
+#[test]
+fn the_least_bends_route_on_a_rule15_pinned_column_wins() {
+    let (squares, lines) = pinned_column_scene();
+    let routed = route_all(&squares, &lines);
+    assert!(
+        routed.iter().all(|r| r.path.is_some()),
+        "every line of the scene must stay routable"
+    );
+    // The two lines the scene demonstrates: their least-bends routes are
+    // the two-bend corner turns (a merged path's bend count is its point
+    // count minus two) — the four-bend staircase of the same length is
+    // the rule-13 violation this test guards against.
+    for id in [3, 4] {
+        let r = routed.iter().find(|r| r.id == id).unwrap();
+        let path = r.path.as_ref().unwrap();
+        assert_eq!(
+            path.len() - 2,
+            2,
+            "line {id} took {} bends — the rule-15 pinned two-bend corner is unreachable",
+            path.len() - 2
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

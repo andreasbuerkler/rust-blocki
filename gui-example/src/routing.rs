@@ -26,19 +26,27 @@
 //!    by one in a fixed deterministic order (shortest center-to-center
 //!    distance first, ties by line id). Each line is routed with **A\***
 //!    over a sparse orthogonal candidate grid (the rectangle edges
-//!    inflated by [`RECT_CLEARANCE`], the port stub tips, and the
-//!    coordinates of the already-routed lines ± [`LINE_CLEARANCE`]) with
-//!    the Manhattan distance as the admissible heuristic. The A\* cost
-//!    packs the bend count into the length ([`ASTAR_BEND_SCALE`]) and the
-//!    **soft** rule-3 bend-distance violations under it
+//!    inflated by [`RECT_CLEARANCE`], the port stub tips, the
+//!    coordinates of the already-routed lines ± [`LINE_CLEARANCE`], and
+//!    the **rule-15 pinned coordinates** — the columns/rows the
+//!    bundle partners' bends force the new line's parallel runs onto)
+//!    with the Manhattan distance as the admissible heuristic. The A\*
+//!    cost packs the bend count into the length ([`ASTAR_BEND_SCALE`])
+//!    and the **soft** rule-3 bend-distance violations under it
 //!    ([`BEND_VIOLATION_WEIGHT`]): the result is the shortest feasible
 //!    path (rule 7 — the path is never lengthened to fulfill rule 3),
 //!    with the **fewest bends** among the equal-length shortest paths
 //!    (rule 13), and with the **fewest rule-3 violations** among those —
 //!    rule 3 (every bend pair at least [`MIN_BEND_DIST`] apart) is
 //!    honored only when it neither lengthens the path nor adds bends.
-//!    The fixed expansion order with a total tie-break makes the whole
-//!    routing deterministic (no greedy fallback, no randomness).
+//!    Among the remaining ties the **dead-end count** breaks them (the
+//!    bends whose end-here hypothesis already violates rule 15 —
+//!    [`rule15_dead_end`], the heap key ahead of `h`): the terminus
+//!    check settles the goal state by the first equal-cost arrival, so
+//!    the search must prefer the arrival that can close rule 15 when
+//!    one exists at the same cost. The fixed expansion order with a
+//!    total tie-break makes the whole routing deterministic (no greedy
+//!    fallback, no randomness).
 //!    Already-routed lines and the rectangles are obstacles: a path may
 //!    not come within [`LINE_CLEARANCE`] of any other line (rule 4) or
 //!    within [`RECT_CLEARANCE`] of any rectangle edge (rule 6 — the
@@ -1007,12 +1015,17 @@ fn l1(a: egui::Pos2, b: egui::Pos2) -> f32 {
     (a.x - b.x).abs() + (a.y - b.y).abs()
 }
 
-/// The A\* heap key: `(f, h, node index)` with a **total** order (the
-/// f32s via [`f32::total_cmp`], the index as the final tie-break) — the
-/// heap pops in a fully deterministic order, which is what makes the
-/// whole routing deterministic.
+/// The A\* heap key: `(f, dead-ends, h, node index)` with a **total**
+/// order (the f32s via [`f32::total_cmp`], the indices as the final
+/// tie-breaks) — the heap pops in a fully deterministic order, which is
+/// what makes the whole routing deterministic. The dead-end count (the
+/// [rule-15 tie-break](astar) — bends whose end-here hypothesis is
+/// already infeasible) sits **ahead of** `h`: among equal-`f` states
+/// the feasible-arrival prefixes settle before the infeasible ones, so
+/// a goal state is settled by the path that can actually close rule 15
+/// when one exists at the same cost.
 #[derive(PartialEq)]
-struct Key(f32, f32, u32);
+struct Key(f32, u32, f32, u32);
 
 impl Eq for Key {}
 
@@ -1026,8 +1039,9 @@ impl Ord for Key {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0
             .total_cmp(&other.0)
-            .then(self.1.total_cmp(&other.1))
-            .then(self.2.cmp(&other.2))
+            .then(self.1.cmp(&other.1))
+            .then(self.2.total_cmp(&other.2))
+            .then(self.3.cmp(&other.3))
     }
 }
 
@@ -1035,9 +1049,15 @@ impl Ord for Key {
 /// coordinates the routed path may bend on. Built from the rectangle
 /// edges inflated by [`RECT_CLEARANCE`] (the corner-hugging lines), the
 /// stub tips and ports of the two endpoints (required — the path must
-/// be able to reach them), and the coordinates of the already-routed
+/// be able to reach them), the coordinates of the already-routed
 /// polylines ± [`LINE_CLEARANCE`] (hugging a routed line at the
-/// clearance). The A\* expansion connects every node to every node in
+/// clearance), and the **rule-15 pinned coordinates** — the columns/rows
+/// the bundle partners' bends force the new line's parallel runs onto
+/// (the spacing-after-equals-spacing-before equation read with the new
+/// line's own ports; without them the least-bends corner routes the
+/// spacing forces are unreachable and the line falls back to a
+/// same-length staircase with more bends, rule 13). The A\* expansion
+/// connects every node to every node in
 /// its row and column (the Hanan-graph neighbourhood) — the coordinate
 /// list is **not** thinned: the minimum bend distance (rule 3) is a
 /// soft constraint on the path (rule 7 — the shortest path wins),
@@ -1084,6 +1104,58 @@ impl Grid {
                 xs.push((p.x + LINE_CLEARANCE, false));
                 ys.push((p.y - LINE_CLEARANCE, false));
                 ys.push((p.y + LINE_CLEARANCE, false));
+            }
+            // The rule-15 pinned coordinates: a bend of a routed line
+            // that shares a (rectangle, edge) bundle with this line pins
+            // the new line's parallel run — the spacing after the bend
+            // must equal the spacing before it (rule 15), so the new
+            // line's run must sit exactly `|after-run offset − routed
+            // after-run offset|` away from the routed bend's run. The
+            // line's own ports are its possible after-run offsets (the
+            // corner turn into a port, or the bend at a stub tip), which
+            // turns the pinned equation into the candidate columns/rows
+            // below. Without them the least-bends corner routes the
+            // spacing forces are unreachable on the grid and the line
+            // falls back to a same-length staircase with more bends
+            // (rule 13). Only candidates — every feasibility check
+            // (clearances, the rule-15 closure/terminus, the validators)
+            // still decides.
+            let their_exits = [
+                exit_of(poly[0], obs.rects).unwrap_or(NO_EXIT),
+                exit_of(poly[poly.len() - 1], obs.rects).unwrap_or(NO_EXIT),
+            ];
+            let our_exits = [
+                exit_of(tips[0].1, obs.rects).unwrap_or(NO_EXIT),
+                exit_of(tips[1].1, obs.rects).unwrap_or(NO_EXIT),
+            ];
+            if !exits_share(&our_exits, &their_exits) {
+                continue;
+            }
+            for b in rule15_bends_of(poly, obs.rects) {
+                // The routed bend's run (the column/row its incoming run
+                // sits on) and the offset the rule-15 spacing is read
+                // against: its after-run's supporting coordinate.
+                let (run, offsets): (f32, [f32; 2]) = if b.horiz {
+                    (
+                        b.point.y,
+                        [tips[0].1.x, tips[1].1.x],
+                    )
+                } else {
+                    (
+                        b.point.x,
+                        [tips[0].1.y, tips[1].1.y],
+                    )
+                };
+                for oc in offsets {
+                    let d = (oc - b.after_offset).abs();
+                    if b.horiz {
+                        ys.push((run + d, false));
+                        ys.push((run - d, false));
+                    } else {
+                        xs.push((run + d, false));
+                        xs.push((run - d, false));
+                    }
+                }
             }
         }
         let xs = filter_coords(xs);
@@ -1364,6 +1436,48 @@ fn rule15_closure_ok(
     true
 }
 
+/// The rule-15 **tie-break** (the dead-end count): would the bend `q` —
+/// placed here, turning from `din` to `dout`, its after-run the `dout`
+/// run from `q.point` — already violate the rule-15 spacing of a routed
+/// bundle **if the path ended right here** (the arrival run is the bend's
+/// outgoing run)? The terminus check can only read this once the goal is
+/// popped, by which time an infeasible arrival has settled the goal state
+/// and an equal-cost feasible one (a different pinned column, say) can no
+/// longer overtake it — so the search counts these dead-end bends per
+/// state and the heap prefers the feasible ones among equal-cost paths
+/// (see [`Key`]). A proxy, never a constraint: the bend may still close
+/// legally later (a step's resumption, an exempt pairing), and the real
+/// checks ([`rule15_closure_ok`], [`rule15_terminus_ok`],
+/// [`path_rule15_ok`]) still decide.
+fn rule15_dead_end(
+    q: &Turn,
+    prev: Option<&Turn>,
+    outward: (f32, f32),
+    q_exits: &[(u32, usize); 2],
+    obs: &Obstacles<'_>,
+) -> bool {
+    let rs = q.run_start(prev, outward);
+    let horiz = q.din.1.abs() < EPS;
+    let (lo, hi) = if horiz {
+        (rs.x.min(q.point.x), rs.x.max(q.point.x))
+    } else {
+        (rs.y.min(q.point.y), rs.y.max(q.point.y))
+    };
+    let after_horiz = q.dout.1.abs() < EPS;
+    let after_offset = if after_horiz { q.point.y } else { q.point.x };
+    !rule15_close_ok(
+        q.point,
+        horiz,
+        lo,
+        hi,
+        turn_sign(q.din, q.dout),
+        after_horiz,
+        after_offset,
+        q_exits,
+        obs.bends,
+    )
+}
+
 /// Rule 15 at the **terminus**: the goal pop completes the path — every
 /// bend whose after-run the complete path determines is checked against
 /// the routed lines' table ([`rule15_close_ok`]): the bends closed by a
@@ -1487,6 +1601,19 @@ fn rule15_terminus_ok(
 /// and the line moves on to the next combo. [`route_combo`] re-checks
 /// the finished merged path with [`path_rule15_ok`] as a backstop (it
 /// catches the degenerate routes the closure checks never ran on).
+///
+/// The terminus check reads a bend's after-run only at the goal pop —
+/// by which time an equal-cost arrival may have settled the goal state
+/// and a feasible alternative (another of the [rule-15 pinned
+/// columns](Grid) the grid carries) could no longer overtake it. So
+/// every bend the search places also carries the **dead-end count**
+/// ([`rule15_dead_end`]): it counts when the bend's end-here hypothesis
+/// — the path ending right here, the arrival run the bend's outgoing
+/// run — already violates the spacing. The count rides the heap key
+/// ahead of `h` and an equal-cost state re-settles on a lower count:
+/// among equal-cost paths the one that can close rule 15 at the goal
+/// wins. A tie-break only — the hypothesis is a proxy (the bend may
+/// still close legally later), and the real checks decide.
 fn astar(
     grid: &Grid,
     start: usize,
@@ -1503,6 +1630,7 @@ fn astar(
     }
     let n = grid.passable.len();
     let mut g = vec![f32::INFINITY; n * 4];
+    let mut pen = vec![0_u32; n * 4];
     let mut parent = vec![u32::MAX; n * 4];
     let mut closed = vec![false; n * 4];
     let mut turn_cache: Vec<Option<Vec<Turn>>> = vec![None; n * 4];
@@ -1516,9 +1644,9 @@ fn astar(
         }
         let s = start * 4 + d;
         g[s] = 0.0_f32;
-        heap.push(std::cmp::Reverse(Key(h(start), h(start), s as u32)));
+        heap.push(std::cmp::Reverse(Key(h(start), 0, h(start), s as u32)));
     }
-    while let Some(std::cmp::Reverse(Key(_, _, st))) = heap.pop() {
+    while let Some(std::cmp::Reverse(Key(_, _, _, st))) = heap.pop() {
         let st = st as usize;
         let (id, d) = (st / 4, st % 4);
         if closed[st] {
@@ -1692,10 +1820,60 @@ fn astar(
                 let g_new = g[st] + len * ASTAR_BEND_SCALE
                     + (bends + tip) as f32
                     + f32::from(violation) * BEND_VIOLATION_WEIGHT;
-                if g_new < g[ns] - EPS {
+                // The rule-15 tie-break (the dead-end count): the bends
+                // this hop places — the one at `p` when it turns, and the
+                // goal-tip bend when the arrival does not merge with the
+                // last stub — each count when their end-here hypothesis
+                // is already infeasible ([`rule15_dead_end`]). The count
+                // rides the heap key ahead of `h`, and an equal-cost
+                // state re-settles on a lower count: the goal state is
+                // settled by the path that can close rule 15 when one
+                // exists at the same cost (the terminus check alone
+                // settles it by the first arrival, and an equal-cost
+                // feasible alternative — another pinned column, say —
+                // could no longer overtake it).
+                let dead = if bends_here || tip > 0 {
+                    let turns = turns_of(st, &parent, grid, &mut turn_cache, no_first);
+                    let outward = DIRS[no_first ^ 1];
+                    let bend_at_p = bends_here.then(|| Turn {
+                        point: p,
+                        din: if first { outward } else { DIRS[d] },
+                        dout: DIRS[d2],
+                    });
+                    let mut dead = 0;
+                    if let Some(b) = &bend_at_p {
+                        if rule15_dead_end(b, turns.last(), outward, q_exits, obs) {
+                            dead += 1;
+                        }
+                    }
+                    if tip > 0 {
+                        let tip_bend = Turn {
+                            point: grid.point_of(goal),
+                            din: DIRS[d2],
+                            dout: DIRS[no_last ^ 1],
+                        };
+                        let prev = bend_at_p.as_ref().or(turns.last());
+                        if rule15_dead_end(&tip_bend, prev, outward, q_exits, obs) {
+                            dead += 1;
+                        }
+                    }
+                    dead
+                } else {
+                    0
+                };
+                let pen_new = pen[st] + dead;
+                if g_new < g[ns] - EPS
+                    || (g_new <= g[ns] + EPS && pen_new < pen[ns])
+                {
                     g[ns] = g_new;
+                    pen[ns] = pen_new;
                     parent[ns] = st as u32;
-                    heap.push(std::cmp::Reverse(Key(g_new + h(nid), h(nid), ns as u32)));
+                    heap.push(std::cmp::Reverse(Key(
+                        g_new + h(nid),
+                        pen_new,
+                        h(nid),
+                        ns as u32,
+                    )));
                 }
             }
         }

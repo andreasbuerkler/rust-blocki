@@ -219,7 +219,7 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   **never saved**.
 - **S3** — **Versioning:** the metadata stores the saved-file format
   version as `major.minor.patch` (`FILE_FORMAT_VERSION`, currently
-  `0.3.8`) — the constant is bumped with **every change**: the patch
+  `0.3.9`) — the constant is bumped with **every change**: the patch
   component on every change, the minor component when something in the
   saved file changes, the major component only on user request.
 - **S4** — **Load** **replaces** the image (ids `1..n`, lines remapped —

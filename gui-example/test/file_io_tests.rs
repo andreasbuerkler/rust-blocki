@@ -73,7 +73,7 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
     // <rect> elements:
     let json: serde_json::Value = serde_json::from_str(metadata_text(&saved).unwrap()).unwrap();
     // the format version gate is stamped in (the current version):
-    assert_eq!(json["version"], serde_json::json!("0.3.8"));
+    assert_eq!(json["version"], serde_json::json!("0.3.9"));
     assert_eq!(json["viewBox"], serde_json::json!([0.0, 0.0, 160.0, 160.0]));
     assert_eq!(
         json["canvas"],
@@ -263,7 +263,7 @@ fn file_format_version_pins_the_current_one() {
     // patch component, the minor component when something in the saved
     // file changes, the major component only on user request — and
     // update this test.
-    assert_eq!(file_format_version_string(), "0.3.8");
+    assert_eq!(file_format_version_string(), "0.3.9");
 }
 
 #[test]
@@ -279,7 +279,7 @@ fn load_rejects_files_from_a_different_major_or_minor_version() {
     );
     for version in ["0.0.9", "0.1.0", "0.2.99", "1.0.0"] {
         let svg = valid.replace(
-            "\"version\":\"0.3.8\"",
+            "\"version\":\"0.3.9\"",
             &format!("\"version\":\"{version}\""),
         );
         let err = parse_saved_svg(&svg).unwrap_err();
@@ -288,13 +288,13 @@ fn load_rejects_files_from_a_different_major_or_minor_version() {
     // …and a version that is not `major.minor.patch` (the old bare
     // integer `1`, four components, non-numeric, or missing entirely)
     // is invalid:
-    let svg = valid.replace("\"version\":\"0.3.8\"", "\"version\": 1");
+    let svg = valid.replace("\"version\":\"0.3.9\"", "\"version\": 1");
     assert!(parse_saved_svg(&svg).is_err());
-    let svg = valid.replace("\"version\":\"0.3.8\"", "\"version\": \"1.2.3.4\"");
+    let svg = valid.replace("\"version\":\"0.3.9\"", "\"version\": \"1.2.3.4\"");
     assert!(parse_saved_svg(&svg).is_err());
-    let svg = valid.replace("\"version\":\"0.3.8\"", "\"version\": \"abc\"");
+    let svg = valid.replace("\"version\":\"0.3.9\"", "\"version\": \"abc\"");
     assert!(parse_saved_svg(&svg).is_err());
-    let svg = valid.replace("\"version\":\"0.3.8\",", "");
+    let svg = valid.replace("\"version\":\"0.3.9\",", "");
     assert!(parse_saved_svg(&svg).is_err());
 }
 
@@ -311,7 +311,7 @@ fn load_accepts_files_from_another_patch_version() {
     );
     for version in ["0.3.0", "0.3.1", "0.3.3", "0.3.99"] {
         let svg = valid.replace(
-            "\"version\":\"0.3.8\"",
+            "\"version\":\"0.3.9\"",
             &format!("\"version\":\"{version}\""),
         );
         assert!(
