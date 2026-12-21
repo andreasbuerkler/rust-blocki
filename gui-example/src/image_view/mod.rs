@@ -27,6 +27,7 @@ use crate::document::Document;
 use crate::input::{GrabRelease, PointerFrame};
 use crate::layout::{BOTTOM_MARGIN, IMAGE_TOP, MARGIN};
 use crate::model::{DragState, Line, Rectangle, RectangleHint, Tool, screen_to_svg};
+use crate::routing::RoutedLine;
 use crate::svg::{ScreenAids, build_screen_svg};
 use crate::view::{
     RASTER_OVERSAMPLE, clamp_view, clampf, fit_view_aspect, needs_rebuild, needs_refit, reset_view,
@@ -119,6 +120,24 @@ struct RenderState {
     /// content changed, so the texture must be re-rasterized on the next
     /// frame.
     content_dirty: bool,
+}
+
+/// The route cache: the last [`crate::routing::route_all`] result
+/// together with the **exact** document geometry it was computed for
+/// (the squares and the lines, compared field-by-field). The routing is
+/// a pure function of the geometry, so a cache hit is exact — the hover
+/// hit tests and the re-raster reuse one routing per document geometry
+/// instead of re-routing per frame (the router is the expensive part of
+/// a frame on dense documents). Any geometry change (a drag move, an
+/// add, a delete, a resize, a load, a recolor) fails the equality and
+/// re-routes once; a pure view change (pan, zoom, hover) keeps the hit.
+struct RouteCache {
+    /// The squares the cached routes were computed for.
+    squares: Vec<Rectangle>,
+    /// The lines the cached routes were computed for.
+    lines: Vec<Line>,
+    /// The cached routes (one per `lines` entry, in its order).
+    routed: Vec<RoutedLine>,
 }
 
 /// The interaction state: the live pointer state — an in-flight pan or
@@ -225,6 +244,8 @@ pub struct ImageView {
     render: RenderState,
     /// The live pointer state (pan, drag, hint, preview).
     interaction: InteractionState,
+    /// The cached routes of the placed lines (see [`RouteCache`]).
+    routes: RouteCache,
 }
 
 impl ImageView {
@@ -253,7 +274,27 @@ impl ImageView {
                 line_pending: None,
                 line_preview: None,
             },
+            routes: RouteCache {
+                squares: Vec::new(),
+                lines: Vec::new(),
+                routed: Vec::new(),
+            },
         }
+    }
+
+    /// The placed lines' routes — the [`crate::routing::route_all`]
+    /// result for the current geometry, cached (see [`RouteCache`]): a
+    /// frame whose document geometry did not change reuses the last
+    /// routing without touching the router. The owned clone keeps the
+    /// callers free of borrow entanglement (the vectors are small — a
+    /// handful of lines with a few points each).
+    pub(crate) fn routed_lines(&mut self) -> Vec<RoutedLine> {
+        if self.routes.squares != self.doc.squares || self.routes.lines != self.doc.lines {
+            self.routes.routed = crate::routing::route_all(&self.doc.squares, &self.doc.lines);
+            self.routes.squares.clone_from(&self.doc.squares);
+            self.routes.lines.clone_from(&self.doc.lines);
+        }
+        self.routes.routed.clone()
     }
 
     /// Show the dynamically generated SVG image, below the two top button
@@ -415,7 +456,10 @@ impl ImageView {
                 pending: self.interaction.line_pending,
                 preview_line: self.interaction.line_preview,
             };
-            let svg = build_screen_svg(&self.doc.squares, &self.doc.lines, region, raster, aids); // grid + hover hints + add preview + line pending/preview, no metadata
+            // The cached routes (one routing per document geometry —
+            // see `routed_lines`), shared with the hover hit tests:
+            let routed = self.routed_lines();
+            let svg = build_screen_svg(&self.doc.squares, &self.doc.lines, region, raster, aids, Some(&routed)); // grid + hover hints + add preview + line pending/preview, no metadata
             let size_hint = egui::SizeHint::Size(raster.x as u32, raster.y as u32);
             match egui_extras::image::load_svg_bytes_with_size(svg.as_bytes(), Some(size_hint)) {
                 Ok(image) => {

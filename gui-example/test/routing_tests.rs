@@ -310,7 +310,7 @@ fn the_rule_12_spacing_holds_across_random_scenes() {
                 ));
             }
         }
-        if let Some(problem) = rule15_problem(&routed) {
+        if let Some(problem) = rule15_problem(&routed, &squares) {
             failures.push(format!(
                 "scene {scene}: rule 15: {problem}\n  rects={squares:?}\n  lines={lines:?}"
             ));
@@ -495,6 +495,290 @@ fn segs_cross_and_on_segment() {
 // ---------------------------------------------------------------------------
 
 /// The routed path of the single line between `a` and `b`.
+// ─── rule 10: the picture is a pure function of the geometry ────────
+
+/// The multiset of the drawn segments, independent of the routes'
+/// point order and of the line ids: one entry per segment per line,
+/// sorted — the *picture* the router produces. Two scenes whose
+/// pictures match as multisets route to the same diagram (a line-id
+/// relabeling may only swap which physical line fills which slot of a
+/// true-twin group — the segments are identical either way).
+fn picture(routed: &[RoutedLine]) -> Vec<(f32, f32, f32, f32)> {
+    let mut segs = Vec::new();
+    for r in routed {
+        if let Some(path) = &r.path {
+            for w in path.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let lo = (a.min(b), b.max(a));
+                segs.push((lo.0.x, lo.0.y, lo.1.x, lo.1.y));
+            }
+        }
+    }
+    segs.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.total_cmp(&b.2))
+            .then(a.3.total_cmp(&b.3))
+    });
+    segs
+}
+
+/// The scene's relabeling: a bijection over the rect ids and over the
+/// line ids (each a permutation of `1..=n`, so the relabeled ids stay
+/// distinct) — `rect_ids[old - 1]` is the new id of the old rect
+/// `old`, likewise `line_ids`. A deterministic pseudo-random
+/// relabeling (xorshift32 seeded per scene — the same scene always
+/// relabels the same way).
+fn relabeled_scene(
+    squares: &[Rectangle],
+    lines: &[Line],
+    seed: u32,
+) -> (Vec<Rectangle>, Vec<Line>) {
+    let mut s = seed | 1; // xorshift32: never 0
+    let mut next = || {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        s
+    };
+    let mut perm = |n: usize| -> Vec<u32> {
+        let mut v: Vec<u32> = (1..=n as u32).collect();
+        for i in (1..v.len()).rev() {
+            let j = (next() % (i as u32 + 1)) as usize;
+            v.swap(i, j);
+        }
+        v
+    };
+    let rect_ids = perm(squares.len());
+    let line_ids = perm(lines.len());
+    let squares = squares
+        .iter()
+        .map(|r| Rectangle {
+            id: rect_ids[r.id as usize - 1],
+            ..*r
+        })
+        .collect();
+    let lines = lines
+        .iter()
+        .map(|l| Line {
+            id: line_ids[l.id as usize - 1],
+            from: rect_ids[l.from as usize - 1],
+            to: rect_ids[l.to as usize - 1],
+            ..*l
+        })
+        .collect();
+    (squares, lines)
+}
+
+/// Rule 10 (the pure-geometry invariant): the drawn picture is a pure
+/// function of the **geometry** — a relabeling of the line and rect ids
+/// leaves the multiset of drawn segments unchanged. (The relabeling may
+/// swap which physical line fills which slot of a true-twin group —
+/// the segments are identical either way; the line ids themselves
+/// never reach the routing decisions, rule 10.) Every scene is checked
+/// against several relabelings.
+#[test]
+fn the_picture_is_invariant_under_id_relabeling() {
+    let scenes: [(&str, (Vec<Rectangle>, Vec<Line>)); 4] = [
+        ("user scene", user_squares_svg_scene()),
+        ("squares.svg", squares_svg_scene()),
+        (
+            "three rects",
+            (
+                vec![
+                    rect_at(1, 63.0, 103.0, 16.0, 19.0),
+                    rect_at(2, 132.0, 106.0, 18.0, 16.0),
+                    rect_at(3, 133.0, 55.0, 19.0, 18.0),
+                ],
+                vec![
+                    line(1, 3, 1),
+                    line(2, 3, 2),
+                    line(3, 2, 3),
+                    line(4, 1, 2),
+                    line(5, 1, 3),
+                    line(6, 1, 2),
+                ],
+            ),
+        ),
+        (
+            "two rects",
+            (
+                vec![rect_at(1, 40.0, 60.0, 20.0, 20.0), rect_at(2, 120.0, 60.0, 20.0, 20.0)],
+                vec![line(1, 1, 2), line(2, 2, 1)],
+            ),
+        ),
+    ];
+    for (name, (squares, lines)) in scenes {
+        let base = picture(&route_all(&squares, &lines));
+        for seed in [0x5eed_u32, 0xc0ffee, 0x1234_5678, 1] {
+            let (rs, ls) = relabeled_scene(&squares, &lines, seed);
+            let p = picture(&route_all(&rs, &ls));
+            assert_eq!(
+                base, p,
+                "{name}: the drawn picture changed under the id relabeling (seed {seed:#x})"
+            );
+        }
+    }
+}
+
+/// Rule 10 (the pure-geometry invariant), input-order part: shuffling
+/// the **line order** of a scene changes nothing — neither the routing
+/// decisions nor the results (the routes are keyed by line id, so the
+/// output follows the input order; the *picture* must be identical).
+#[test]
+fn the_picture_is_invariant_under_line_order() {
+    let scenes: [(&str, (Vec<Rectangle>, Vec<Line>)); 3] = [
+        ("user scene", user_squares_svg_scene()),
+        ("squares.svg", squares_svg_scene()),
+        (
+            "three rects",
+            (
+                vec![
+                    rect_at(1, 63.0, 103.0, 16.0, 19.0),
+                    rect_at(2, 132.0, 106.0, 18.0, 16.0),
+                    rect_at(3, 133.0, 55.0, 19.0, 18.0),
+                ],
+                vec![
+                    line(1, 3, 1),
+                    line(2, 3, 2),
+                    line(3, 2, 3),
+                    line(4, 1, 2),
+                    line(5, 1, 3),
+                    line(6, 1, 2),
+                ],
+            ),
+        ),
+    ];
+    for (name, (squares, lines)) in scenes {
+        let base = route_all(&squares, &lines);
+        let base_p = picture(&base);
+        // Several deterministic shuffles (xorshift-driven permutations).
+        for seed in [0xdead_beef_u32, 0xcafe, 0x9e37_79b9] {
+            let mut s = seed | 1;
+            let mut ls = lines.clone();
+            for i in (1..ls.len()).rev() {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                let j = (s % (i as u32 + 1)) as usize;
+                ls.swap(i, j);
+            }
+            let shuffled = route_all(&squares, &ls);
+            let p = picture(&shuffled);
+            assert_eq!(
+                base_p, p,
+                "{name}: the picture changed under the line shuffle (seed {seed:#x})"
+            );
+            // The routes follow the input order (same lines, same
+            // routes, shuffled positions):
+            for l in &ls {
+                let r = shuffled.iter().find(|r| r.id == l.id).unwrap();
+                let b = base.iter().find(|r| r.id == l.id).unwrap();
+                assert_eq!(b.path, r.path, "line {} moved in the shuffle", l.id);
+            }
+        }
+    }
+}
+
+/// Rule 10 (the pure-geometry invariant), direction part: flipping a
+/// line's `from`/`to` changes nothing — the canonical orientation
+/// (rule 10) reads the same route, so the drawn segments are the same
+/// multiset (the route itself may be output walked the other way —
+/// the picture is what matters). Every single flip and every combined
+/// flip is checked.
+#[test]
+fn the_picture_is_invariant_under_line_direction() {
+    let scenes: [(&str, (Vec<Rectangle>, Vec<Line>)); 3] = [
+        ("user scene", user_squares_svg_scene()),
+        ("squares.svg", squares_svg_scene()),
+        (
+            "three rects",
+            (
+                vec![
+                    rect_at(1, 63.0, 103.0, 16.0, 19.0),
+                    rect_at(2, 132.0, 106.0, 18.0, 16.0),
+                    rect_at(3, 133.0, 55.0, 19.0, 18.0),
+                ],
+                vec![
+                    line(1, 3, 1),
+                    line(2, 3, 2),
+                    line(3, 2, 3),
+                    line(4, 1, 2),
+                    line(5, 1, 3),
+                    line(6, 1, 2),
+                ],
+            ),
+        ),
+    ];
+    for (name, (squares, lines)) in scenes {
+        let base_p = picture(&route_all(&squares, &lines));
+        // Every single flip:
+        for i in 0..lines.len() {
+            let mut ls = lines.clone();
+            let (a, b) = (ls[i].from, ls[i].to);
+            ls[i].from = b;
+            ls[i].to = a;
+            let p = picture(&route_all(&squares, &ls));
+            assert_eq!(
+                base_p, p,
+                "{name}: the picture changed under the flip of line {} (seed {})",
+                lines[i].id, i
+            );
+        }
+        // All lines flipped at once:
+        let mut ls = lines.clone();
+        for l in &mut ls {
+            std::mem::swap(&mut l.from, &mut l.to);
+        }
+        let p = picture(&route_all(&squares, &ls));
+        assert_eq!(base_p, p, "{name}: the picture changed under the all-flip");
+    }
+}
+
+/// Rule 10 (the pure-geometry invariant), color part: recoloring the
+/// lines and the rects changes nothing — the color never reaches the
+/// routing (the tie-breaks are geometry- and id-based only).
+#[test]
+fn the_picture_is_invariant_under_colors() {
+    let scenes: [(&str, (Vec<Rectangle>, Vec<Line>)); 2] = [
+        ("user scene", user_squares_svg_scene()),
+        ("squares.svg", squares_svg_scene()),
+    ];
+    for (name, (squares, lines)) in scenes {
+        let base_p = picture(&route_all(&squares, &lines));
+        // Every rect and line a different color than any other:
+        let rs: Vec<Rectangle> = squares
+            .iter()
+            .enumerate()
+            .map(|(i, r)| Rectangle {
+                color: egui::Color32::from_rgb(
+                    (i as u8).wrapping_mul(61),
+                    (i as u8).wrapping_mul(97),
+                    200 - (i as u8) * 23,
+                ),
+                ..*r
+            })
+            .collect();
+        let ls: Vec<Line> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| Line {
+                color: egui::Color32::from_rgb(
+                    255 - (i as u8) * 37,
+                    (i as u8).wrapping_mul(83),
+                    90 + (i as u8) * 17,
+                ),
+                ..*l
+            })
+            .collect();
+        let p = picture(&route_all(&rs, &ls));
+        assert_eq!(
+            base_p, p,
+            "{name}: the picture changed under a recoloring"
+        );
+    }
+}
+
 fn route_one(a: Rectangle, b: Rectangle) -> Option<Vec<egui::Pos2>> {
     let lines = [line(1, a.id, b.id)];
     let routed = route_all(&[a, b], &lines);
@@ -565,6 +849,35 @@ fn assert_exits_perpendicular(path: &[egui::Pos2], r: &Rectangle) {
     }
 }
 
+/// Is the point `p` on the boundary of `rect` (within [`EPS`])?
+fn on_rect_boundary(p: egui::Pos2, rect: egui::Rect) -> bool {
+    let on_v = ((p.x - rect.min.x).abs() < EPS || (p.x - rect.max.x).abs() < EPS)
+        && (rect.min.y - EPS..=rect.max.y + EPS).contains(&p.y);
+    let on_h = ((p.y - rect.min.y).abs() < EPS || (p.y - rect.max.y).abs() < EPS)
+        && (rect.min.x - EPS..=rect.max.x + EPS).contains(&p.x);
+    on_v || on_h
+}
+
+/// Perpendicular exits on both ends of the route: the path's first point
+/// lies on the **canonical** `from` rect and its last on the canonical
+/// `to` rect — for a line the canonicalization flipped (rule 10), the
+/// canonical `from` is the input's `to` rect. Each end is checked against
+/// whichever endpoint rect it actually sits on.
+fn assert_ends_perpendicular(path: &[egui::Pos2], a: &Rectangle, b: &Rectangle) {
+    let first = [a, b]
+        .into_iter()
+        .find(|r| on_rect_boundary(path[0], r.rect()))
+        .expect("the first port lies on one of the endpoint rects");
+    assert_exits_perpendicular(path, first);
+    let mut reversed: Vec<egui::Pos2> = path.to_vec();
+    reversed.reverse();
+    let last = [a, b]
+        .into_iter()
+        .find(|r| on_rect_boundary(*path.last().unwrap(), r.rect()))
+        .expect("the last port lies on one of the endpoint rects");
+    assert_exits_perpendicular(&reversed, last);
+}
+
 /// The edge index of the point `p` on the rect's boundary (within EPS)
 /// and the point's fraction along that edge (0 = the edge's start
 /// corner, 1 = its end corner).
@@ -589,8 +902,11 @@ fn edge_fraction_of(r: &Rectangle, p: egui::Pos2) -> (usize, f32) {
 /// Rule 12: the lines **connected** to one rectangle edge are evenly
 /// spaced on it — canonically, at the `(rank + 1) / (n + 1)` fractions
 /// (equal gaps and equal end margins; a lone connected line sits at
-/// the edge midpoint). The ports are the routed paths' endpoints (the
-/// first point is the `from` port, the last the `to` port); per
+/// the edge midpoint). The ports are the routed paths' endpoints — the
+/// first point on the **canonical** `from` rect, the last on the
+/// canonical `to` rect (for a line the canonicalization flipped, rule
+/// 10, the canonical `from` is the input's `to` rect): each endpoint is
+/// read off whichever of the two endpoint rects it sits on. Per
 /// (rectangle, edge) group the sorted fractions must match the
 /// canonical ones. Unroutable lines are not connected — they carry no
 /// port. Returns the description of the first violated group, or
@@ -605,12 +921,17 @@ fn port_spacing_problem(
         let Some(path) = r.path.as_ref() else {
             continue; // unroutable: not connected to any edge
         };
-        for (rect_id, p) in [(l.from, path[0]), (l.to, *path.last().unwrap())] {
-            let rect = squares
-                .iter()
-                .find(|s| s.id == rect_id)
-                .expect("the endpoint rectangle exists");
-            let (edge, fraction) = edge_fraction_of(rect, p);
+        for p in [path[0], *path.last().unwrap()] {
+            let (rect_id, edge, fraction) = [l.from, l.to]
+                .into_iter()
+                .find_map(|rect_id| {
+                    let rect = squares.iter().find(|s| s.id == rect_id)?;
+                    on_rect_boundary(p, rect.rect()).then(|| {
+                        let (edge, fraction) = edge_fraction_of(rect, p);
+                        (rect_id, edge, fraction)
+                    })
+                })
+                .expect("the port lies on one of the endpoint rects");
             ports.push((rect_id, edge, fraction));
         }
     }
@@ -803,6 +1124,80 @@ fn parallel_lines_keep_the_clearance_and_equal_port_spacing() {
 }
 
 #[test]
+fn rule_9_a_parallel_bundle_keeps_equal_spacing() {
+    // Rule 9: if multiple lines are routed parallel in bundles, the
+    // spacing between all lines shall be equal. The router enforces it
+    // through its two spacing mechanisms: the canonical even port
+    // spacing on shared edges (rule 12 — the bundle's spacing where it
+    // starts and ends) and rule 15's preserved spacing through
+    // same-direction bends (the bent-bundle case — the two-line step
+    // scene in
+    // `parallel_lines_step_around_an_obstacle_and_keep_the_rule_15_spacing`).
+    // A straight parallel bundle keeps the port spacing along its runs
+    // by construction. Three lines a→b with no obstacle — the bundle
+    // must come out straight, and the spacing between adjacent lines'
+    // runs must be equal:
+    let a = rect_at(1, 60.0, 80.0, 20.0, 60.0); // x 50..70, y 50..110
+    let b = rect_at(2, 120.0, 80.0, 20.0, 60.0); // x 110..130, y 50..110
+    let lines = [
+        line(1, a.id, b.id),
+        line(2, a.id, b.id),
+        line(3, a.id, b.id),
+    ];
+    let routed = route_all(&[a, b], &lines);
+    // The bundle stays straight: each run is one horizontal segment
+    // spanning a's right edge to b's left edge (a bend would leave the
+    // straight bundle and its equal-spacing guarantee):
+    let ys: Vec<f32> = routed
+        .iter()
+        .map(|r| {
+            let p = r
+                .path
+                .as_ref()
+                .unwrap_or_else(|| panic!("line {} routable", r.id));
+            assert_eq!(p.len(), 2, "the run left the straight bundle: {p:?}");
+            assert!(
+                (p[0].y - p[1].y).abs() < EPS,
+                "the run must be horizontal: {p:?}"
+            );
+            assert!(
+                (p[0].x - a.rect().max.x).abs() < EPS
+                    && (p[1].x - b.rect().min.x).abs() < EPS,
+                "the run must span a's right edge to b's left edge: {p:?}"
+            );
+            assert_well_formed(p, &[a, b]);
+            p[0].y
+        })
+        .collect();
+    // Rule 9: the spacing between all lines is equal — the gaps between
+    // adjacent runs match (the runs are straight, so the gap between
+    // two lines is their constant y-distance, the same at the from
+    // edge, the middle and the to edge):
+    let mut sorted = ys.clone();
+    sorted.sort_by(f32::total_cmp);
+    let gaps = [sorted[1] - sorted[0], sorted[2] - sorted[1]];
+    assert!(
+        (gaps[0] - gaps[1]).abs() < EPS,
+        "rule 9: the bundle's spacing must be equal: {ys:?}"
+    );
+    // The spacing is the canonical even spread of the shared edges
+    // (rule 12's mechanism — the bundle's spacing where it starts and
+    // ends): three lines on a 60-unit edge sit at 1/4, 2/4, 3/4:
+    let edge = a.rect().height();
+    let canonical = [
+        a.rect().min.y + edge / 4.0,
+        a.rect().min.y + edge / 2.0,
+        a.rect().min.y + 3.0 * edge / 4.0,
+    ];
+    for (y, expected) in sorted.iter().zip(canonical) {
+        assert!(
+            (y - expected).abs() < EPS,
+            "the ports sit on the canonical even fractions: {sorted:?}"
+        );
+    }
+}
+
+#[test]
 fn the_fewest_bends_win_among_tied_routes() {
     // Rule 13 over rule 8's shaping preference: the pair below has
     // tied shortest routes — the one-bend L and the two-bend Z's (all
@@ -897,11 +1292,7 @@ fn the_centering_pass_slides_the_middle_segment_and_never_grows() {
     let a = rect_at(1, 40.0, 60.0, 20.0, 20.0);
     let b = rect_at(2, 100.0, 100.0, 20.0, 20.0);
     let squares = [a, b];
-    let obs = Obstacles {
-        rects: &squares,
-        routed: &[],
-        bends: &[],
-    };
+    let obs = Obstacles::new(&squares, &[], &[]);
     // Segments 50, 30, 40 — total 120, halfway 60 inside the middle
     // segment (bends at 50 and 80, midpoints at 25, 65, 100):
     let z = vec![
@@ -1026,17 +1417,14 @@ fn the_dense_squares_svg_scene_routes_every_line_well_formed() {
     // Rule 12: the lines connected to one edge evenly spaced on it:
     assert_even_port_spacing(&routed, &lines, &squares);
     // Rule 15: the parallel spacing survives the bends:
-    assert_eq!(rule15_problem(&routed), None, "rule 15 violated");
+    assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
     // Perpendicular exits on both ends (the arrival side: the path
     // reversed — its first point is the arrival port):
     for (l, r) in lines.iter().zip(routed.iter()) {
         let from = squares.iter().find(|s| s.id == l.from).unwrap();
         let to = squares.iter().find(|s| s.id == l.to).unwrap();
         let path = r.path.as_ref().unwrap();
-        assert_exits_perpendicular(path, from);
-        let mut reversed: Vec<egui::Pos2> = path.clone();
-        reversed.reverse();
-        assert_exits_perpendicular(&reversed, to);
+        assert_ends_perpendicular(path, from, to);
     }
     // No two lines cross or come closer than the clearance:
     for i in 0..paths.len() {
@@ -1106,15 +1494,15 @@ fn centering_never_grows_the_route_and_l_paths_stay() {
 
 #[test]
 fn the_rule_12_spacing_survives_a_contested_edge() {
-    // A dense bundle on one edge whose canonical placement is genuinely
-    // infeasible for two lines (a deterministic fuzz scene): under the
-    // hard rule 15 the bundle pins lines 5 and 6's exit runs so tightly
-    // (every bend column is fixed by a parallel same-direction bend of a
-    // routed line) that no feasible route exists — they fall back to the
-    // dashed center-to-center lines (rule 11) and are not obstacles.
-    // The convergence step's cycle detection canonicalises the groups;
-    // the output holds rule 12 on the connected lines, rule 15 on the
-    // routed ones, and is deterministic:
+    // A dense bundle on one edge (a deterministic fuzz scene): under the
+    // bundle-scoped hard rule 15 read in the canonical orientation
+    // (rule 10 — the input's line directions never reach the router),
+    // every line routes and the canonical spacing holds on the contested
+    // edge. (Under the pre-canonicalization input orientation, the same
+    // scene dashed a line — the canonical orientation changes which
+    // arrangements are feasible, never the rules.) The output holds
+    // rule 12 on the connected lines, rule 15 on the routed ones, and
+    // is deterministic:
     let r1 = rect_at(1, 63.0, 103.0, 16.0, 19.0);
     let r2 = rect_at(2, 132.0, 106.0, 18.0, 16.0);
     let r3 = rect_at(3, 133.0, 55.0, 19.0, 18.0);
@@ -1129,15 +1517,10 @@ fn the_rule_12_spacing_survives_a_contested_edge() {
     ];
     let routed = route_all(&squares, &lines);
     for (i, r) in routed.iter().enumerate() {
-        if i == 4 || i == 5 {
-            // Lines 5 and 6: unroutable under the hard rule 15 — dashed.
-            assert!(r.path.is_none(), "line {} stays the dashed fallback", i + 1);
-            continue;
-        }
         assert!(r.path.is_some(), "line {} should stay routable", i + 1);
     }
     assert_even_port_spacing(&routed, &lines, &squares);
-    assert_eq!(rule15_problem(&routed), None, "rule 15 violated");
+    assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
     let routed2 = route_all(&squares, &lines);
     assert_eq!(routed, routed2, "not deterministic");
 }
@@ -1148,26 +1531,31 @@ fn the_rule_12_spacing_survives_a_contested_edge() {
 // ---------------------------------------------------------------------------
 
 /// All rule-15 violations of the routed paths: for every pair of bends of
-/// the routed lines (possibly the same line) whose incoming runs are
-/// parallel, **overlap** along the run and bend in the **same direction**,
-/// the distance between the lines after the bend — the distance between
-/// their after-runs — must equal the distance before it (the distance
-/// between the incoming runs' supporting lines). The exemptions mirror
+/// the routed lines whose lines **share a (rectangle, edge) exit** (the
+/// bundle scope of the user's re-scope: rule 15 applies to line segments
+/// sharing a rectangle edge) and whose incoming runs are parallel,
+/// **overlap** along the run and bend in the **same direction**, the
+/// distance between the lines after the bend — the distance between their
+/// after-runs — must equal the distance before it (the distance between
+/// the incoming runs' supporting lines). The exemptions mirror
 /// [`rule15_close_ok`]: no shared stretch, after-runs that are not
 /// parallel (one line stepped, the other cornered), supporting lines
 /// closer than [`LINE_CLEARANCE`], and the collinear case. Returns a
 /// description of the first violation found, if any.
-fn rule15_problem(routed: &[RoutedLine]) -> Option<String> {
+fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String> {
     let mut all: Vec<(u32, Rule15Bend)> = Vec::new();
     for r in routed {
         // An unroutable line is not an obstacle and carries no bends:
         let Some(path) = r.path.as_ref() else { continue };
-        all.extend(rule15_bends_of(path).into_iter().map(|b| (r.id, b)));
+        all.extend(rule15_bends_of(path, squares).into_iter().map(|b| (r.id, b)));
     }
     for (i, (id_a, q)) in all.iter().enumerate() {
         for (j, (id_b, b)) in all.iter().enumerate() {
             if i == j || q.horiz != b.horiz {
                 continue;
+            }
+            if !exits_share(&q.exits, &b.exits) {
+                continue; // different bundles: rule 15 does not apply
             }
             if q.hi.min(b.hi) - q.lo.max(b.lo) < EPS {
                 continue; // no shared stretch: not routed parallel together
@@ -1199,7 +1587,9 @@ fn rule15_problem(routed: &[RoutedLine]) -> Option<String> {
     None
 }
 
-/// A rule-15 table entry with explicit after-run fields.
+/// A rule-15 table entry with explicit after-run fields. The exits are
+/// the "no exit" sentinel — these synthetic bends only ever meet each
+/// other's sentinel, so the bundle scope admits every pair.
 fn bend_at(
     point: egui::Pos2,
     horiz: bool,
@@ -1217,6 +1607,7 @@ fn bend_at(
         sign,
         after_horiz,
         after_offset,
+        exits: [NO_EXIT; 2],
     }
 }
 
@@ -1245,30 +1636,30 @@ fn rule15_allows_staggered_steps_with_the_equal_depth() {
     let q = bend_at(egui::pos2(50.0, 0.0), true, 0.0, 50.0, down, true, 4.0);
     let e = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, true, 14.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[e]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[e]
     ));
     // e steps by 7 instead: the after-runs sit 17 apart, not 10:
     let e_bad = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, true, 17.0);
     assert!(!rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[e_bad]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[e_bad]
     ));
     // The exemptions still hold: non-overlapping runs, an opposite turn,
     // a near-collinear pair and a stepped-vs-cornered pair:
     let disjoint = bend_at(egui::pos2(50.0, 10.0), true, 80.0, 130.0, down, true, 14.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[disjoint]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[disjoint]
     ));
     let opposite = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, -down, true, 17.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[opposite]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[opposite]
     ));
     let close = bend_at(egui::pos2(50.0, 0.5), true, 0.0, 50.0, down, true, 4.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[close]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[close]
     ));
     let cornered = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, false, 53.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[cornered]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[cornered]
     ));
 }
 
@@ -1283,11 +1674,11 @@ fn rule15_pins_the_turn_column_of_a_bend_that_never_resumes() {
     let q = bend_at(egui::pos2(50.0, 0.0), true, 0.0, 50.0, down, false, 50.0);
     let aligned = bend_at(egui::pos2(60.0, 10.0), true, 0.0, 60.0, down, false, 60.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[aligned]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[aligned]
     ));
     let shifted = bend_at(egui::pos2(55.0, 10.0), true, 0.0, 55.0, down, false, 55.0);
     assert!(!rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[shifted]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[shifted]
     ));
 }
 
@@ -1303,7 +1694,7 @@ fn rule15_reads_the_after_run_off_a_complete_path() {
         egui::pos2(50.0, 10.0),
         egui::pos2(100.0, 10.0),
     ];
-    let bends = rule15_bends_of(&stepped);
+    let bends = rule15_bends_of(&stepped, &[]);
     assert_eq!(bends.len(), 2);
     assert!(bends[0].after_horiz && (bends[0].after_offset - 10.0).abs() < EPS);
     assert!(bends[1].after_horiz && (bends[1].after_offset - 10.0).abs() < EPS);
@@ -1315,11 +1706,7 @@ fn rule15_reads_the_after_run_off_a_complete_path() {
         egui::pos2(50.0, 30.0),
         egui::pos2(100.0, 30.0),
     ];
-    let obs = Obstacles {
-        rects: &[],
-        routed: &[],
-        bends: &bends,
-    };
+    let obs = Obstacles::new(&[], &[], &bends);
     assert!(path_rule15_ok(&same_depth, &obs));
     // The same path stepping by 5 instead: the after-runs sit 25 apart,
     // not 20 — flagged:
@@ -1341,7 +1728,7 @@ fn rule15_reads_the_after_run_off_a_complete_path() {
             path: Some(same_depth.clone()),
         },
     ];
-    assert_eq!(rule15_problem(&routed), None);
+    assert_eq!(rule15_problem(&routed, &[]), None);
     let routed_bad = vec![
         RoutedLine {
             id: 1,
@@ -1352,7 +1739,7 @@ fn rule15_reads_the_after_run_off_a_complete_path() {
             path: Some(bad_depth),
         },
     ];
-    assert!(rule15_problem(&routed_bad).is_some());
+    assert!(rule15_problem(&routed_bad, &[]).is_some());
 }
 
 #[test]
@@ -1375,8 +1762,210 @@ fn parallel_lines_step_around_an_obstacle_and_keep_the_rule_15_spacing() {
             .unwrap_or_else(|| panic!("line {} routable", i + 1));
         assert_well_formed(path, &squares);
     }
-    assert_eq!(rule15_problem(&routed), None, "the steps keep the spacing");
+    assert_eq!(rule15_problem(&routed, &squares), None, "the steps keep the spacing");
 }
 
 
 
+
+/// The user's `squares.svg` scene: three rectangles in a triangle and
+/// six lines (two per pair) — the scene whose convergence-step outcome
+/// (lines 3 and 6 dashed) the router fix addresses.
+fn squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
+    let squares = vec![
+        rect_at(1, 35.825, 76.085, 16.03, 16.03),
+        rect_at(2, 79.155, 45.445, 16.01, 16.01),
+        rect_at(3, 103.39, 77.83, 16.04, 16.04),
+    ];
+    let lines = vec![
+        line(1, 1, 2),
+        line(2, 2, 3),
+        line(3, 3, 1),
+        line(4, 1, 2),
+        line(5, 2, 3),
+        line(6, 3, 1),
+    ];
+    (squares, lines)
+}
+
+#[test]
+fn the_squares_svg_scene_routes_every_line_canonically() {
+    // The user-reported scene (squares.svg): the convergence step used
+    // to dash lines 3 and 6 — the global per-(rect, edge) ban took
+    // line 6's contested placement away from line 3 (and line 2), and
+    // nothing reached the fully-routed arrangement. Now the ban is
+    // scoped to the knocked-out line's own (line, rect, edge) triples,
+    // the acceptance ranks every pass and round (canonical spacing
+    // first; among canonical, fewer dashed lines, then shorter
+    // length; among the rest, length alone), and the bounded repair
+    // re-pins the contested groups' shared lines until a fully-routed
+    // canonical arrangement surfaces — every line routes and the
+    // spacing is canonical:
+    let (squares, lines) = squares_svg_scene();
+    let routed = route_all(&squares, &lines);
+    // Every line routes (no dashed fallback in this scene):
+    for r in &routed {
+        assert!(r.path.is_some(), "line {} must be routable", r.id);
+    }
+    // Rule 12: the lines connected to one edge evenly spaced on it:
+    assert_even_port_spacing(&routed, &lines, &squares);
+    // Rule 15: the parallel spacing survives the bends:
+    assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
+    // Determinism: a second run routes identically:
+    let routed2 = route_all(&squares, &lines);
+    assert_eq!(routed, routed2, "not deterministic");
+    // Rule 10: the input order does not change any line's route:
+    let mut shuffled = lines.clone();
+    shuffled.reverse();
+    let routed3 = route_all(&squares, &shuffled);
+    for l in &lines {
+        let p1 = routed.iter().find(|r| r.id == l.id).unwrap();
+        let p3 = routed3.iter().find(|r| r.id == l.id).unwrap();
+        assert_eq!(p1, p3, "line {} differs between input orders", l.id);
+    }
+    // The hard rules on every path: well-formed (axis-aligned, the
+    // clearances, rule 14), perpendicular exits on both ends, and the
+    // pairwise line clearance:
+    let paths: Vec<&Vec<egui::Pos2>> = routed.iter().map(|r| r.path.as_ref().unwrap()).collect();
+    for p in &paths {
+        assert_well_formed(p, &squares);
+    }
+    for (l, r) in lines.iter().zip(routed.iter()) {
+        let from = squares.iter().find(|s| s.id == l.from).unwrap();
+        let to = squares.iter().find(|s| s.id == l.to).unwrap();
+        let path = r.path.as_ref().unwrap();
+        assert_ends_perpendicular(path, from, to);
+    }
+    for i in 0..paths.len() {
+        for j in (i + 1)..paths.len() {
+            for w1 in paths[i].windows(2) {
+                for w2 in paths[j].windows(2) {
+                    let d = seg_seg_distance(w1[0], w1[1], w2[0], w2[1]);
+                    assert!(
+                        d >= LINE_CLEARANCE - EPS,
+                        "lines {} and {} come closer than the clearance: {d:.3}",
+                        lines[i].id,
+                        lines[j].id
+                    );
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The user's squares.svg scene: the work budget and the golden routes
+// ---------------------------------------------------------------------------
+
+/// The user's actual `squares.svg` document: six rectangles and eight
+/// lines — including the two twin pairs (`3→1`/`1→3` and `6→5`/`5→6`)
+/// and the dashed unroutable fallback the scene exercises. The centers
+/// are the saved file's rect corners plus half the size.
+fn user_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
+    let squares = vec![
+        rect_at(1, -7.89, 8.18, 16.08, 16.08),
+        rect_at(2, -37.805, 58.425, 16.03, 16.03),
+        rect_at(3, 28.615, 58.815, 16.03, 16.03),
+        rect_at(4, 111.92, 57.79, 16.06, 16.06),
+        rect_at(5, 178.51, 58.11, 16.0, 16.0),
+        rect_at(6, 142.235, 7.895, 16.03, 16.03),
+    ];
+    let lines = vec![
+        line(1, 3, 1),
+        line(2, 6, 5),
+        line(3, 4, 5),
+        line(4, 3, 2),
+        line(5, 1, 2),
+        line(6, 4, 6),
+        line(7, 5, 6),
+        line(8, 1, 3),
+    ];
+    (squares, lines)
+}
+
+/// The routed result as a deterministic golden string: one
+/// `"<id>:<points>"` entry per line in the input order, the points
+/// `"{:.2},{:.2} …"` along the polyline, `"none"` for an unroutable
+/// (dashed) line.
+fn routes_golden(routed: &[RoutedLine]) -> String {
+    routed
+        .iter()
+        .map(|r| match &r.path {
+            Some(path) => format!(
+                "{}:{}",
+                r.id,
+                path.iter()
+                    .map(|p| format!("{:.2},{:.2}", p.x, p.y))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            None => format!("{}:none", r.id),
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+#[test]
+fn the_user_scene_routes_within_the_work_budget() {
+    let (squares, lines) = user_squares_svg_scene();
+    stats::reset();
+    let routed = route_all(&squares, &lines);
+    let (passes, line_routes, astars) = stats::get();
+    assert!(!routed.is_empty());
+    // The deterministic work budget (the regression guard for the
+    // routing performance work): one route_all over the user's scene
+    // must not exceed these call counts. The bound is the level the
+    // pre-optimization router hit — every optimization must keep it
+    // at or below, never above.
+    assert!(
+        passes <= 4,
+        "route_pass calls exceeded the budget: {passes}"
+    );
+    assert!(
+        line_routes <= 32,
+        "route_line calls exceeded the budget: {line_routes}"
+    );
+    let _ = astars; // recorded for the report, not yet bounded
+}
+
+#[test]
+fn the_user_scene_golden_routes() {
+    let (squares, lines) = user_squares_svg_scene();
+    let routed = route_all(&squares, &lines);
+    let golden = routes_golden(&routed);
+    // The golden is recorded from the router's current output — an
+    // optimization must reproduce it exactly (or the change is a
+    // deliberate, reported routing-result change).
+    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,55.44 170.51,55.44|3:119.95,60.47 145.38,60.47 145.38,60.78 170.51,60.78|4:-29.79,61.10 -4.40,61.10 -4.40,61.49 20.60,61.49|5:-11.91,16.22 -11.91,55.75 -29.79,55.75|6:138.23,15.91 138.23,55.11 119.95,55.11|7:146.24,15.91 146.24,33.01 178.51,33.01 178.51,50.11|8:-3.87,16.22 -3.87,33.51 28.61,33.51 28.61,50.80";
+    assert_eq!(golden, GOLDEN, "the user scene's routes changed");
+}
+
+// ---------------------------------------------------------------------------
+// The direction-key primitive (the signum toolchain fix)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_direction_keys_distinguish_all_four_directions() {
+    // This toolchain's `f32::signum` is **signbit-based** (`signum(0.0)
+    // == 1.0`, `signum(-0.0) == -1.0`): a key built from the raw signum
+    // maps right `(1,0)` and down `(0,1)` onto the same key `(1,1)` and
+    // collapses the four directions to two — silently breaking the bend
+    // detection and the rule-15 resume scan. `dir_key` is built from the
+    // explicit `sign_of` (comparison-based), so all four travel
+    // directions get distinct keys:
+    for i in 0..DIRS.len() {
+        for j in (i + 1)..DIRS.len() {
+            assert_ne!(
+                dir_key(DIRS[i]),
+                dir_key(DIRS[j]),
+                "directions {i:?} and {j:?} share a key"
+            );
+        }
+    }
+    // `sign_of` maps any zero to `0` under any float semantics (the
+    // signbit-based `signum` would separate `+0.0` from `-0.0`):
+    assert_eq!(sign_of(1.5), 1);
+    assert_eq!(sign_of(-1.5), -1);
+    assert_eq!(sign_of(0.0), 0);
+    assert_eq!(sign_of(-0.0), 0);
+}

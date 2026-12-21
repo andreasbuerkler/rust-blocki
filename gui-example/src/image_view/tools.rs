@@ -19,7 +19,7 @@ use crate::model::{
     DragState, LINE_HIT_PX, Rectangle, RectangleHint, Tool, anchor_and_dir, frontmost_hit,
     point_segment_distance, resize_square, screen_to_svg, svg_to_screen,
 };
-use crate::routing;
+use crate::routing::RoutedLine;
 use crate::window::resize_dir_at;
 
 impl ImageView {
@@ -435,12 +435,13 @@ impl ImageView {
         // click would remove. Gated on the image rect, like the square
         // hint; the re-raster happens only when the hint actually
         // changes (the hover-hint idiom).
+        let routed = self.routed_lines();
         let line_hint = match hit {
             Some(_) => None,
             None => frame
                 .pos
                 .filter(|pos| img_rect.contains(*pos))
-                .and_then(|pos| self.hit_line(pos, img_rect)),
+                .and_then(|pos| self.hit_line(pos, img_rect, &routed)),
         };
         if line_hint != self.interaction.line_hint {
             self.interaction.line_hint = line_hint;
@@ -459,7 +460,7 @@ impl ImageView {
                 self.doc.remove_lines_for_rect(id);
                 self.interaction.hint = None;
                 self.render.content_dirty = true;
-            } else if let Some(line_id) = self.hit_line(pos, img_rect) {
+            } else if let Some(line_id) = self.hit_line(pos, img_rect, &routed) {
                 // Empty image space: a placed line within `LINE_HIT_PX`
                 // of the cursor is removed — the line's only removal
                 // path (the Line tool never deletes) — and its hover
@@ -687,13 +688,14 @@ impl ImageView {
         // click would recolor. Gated on the image rect, like the
         // rectangle hint; the re-raster happens only when the hint
         // actually changes (the hover-hint idiom).
+        let routed = self.routed_lines();
         let line_hint = match hit {
             Some(_) => None,
             None => frame
                 .pos
                 .filter(|pos| !color_tool.menu.is_some_and(|r| r.contains(*pos)))
                 .filter(|pos| img_rect.contains(*pos))
-                .and_then(|pos| self.hit_line(pos, img_rect)),
+                .and_then(|pos| self.hit_line(pos, img_rect, &routed)),
         };
         if line_hint != self.interaction.line_hint {
             self.interaction.line_hint = line_hint;
@@ -710,7 +712,7 @@ impl ImageView {
                 // state change (the saved file persists the fill).
                 self.doc.set_square_color(id, color_tool.color);
                 self.render.content_dirty = true;
-            } else if let Some(line_id) = self.hit_line(pos, img_rect) {
+            } else if let Some(line_id) = self.hit_line(pos, img_rect, &routed) {
                 // Empty image space: a placed line within `LINE_HIT_PX`
                 // of the cursor is recolored — the same state change
                 // (the saved file persists the line's color). A press
@@ -733,10 +735,16 @@ impl ImageView {
     /// `frontmost_hit` in `update_delete` / `update_color`), so this
     /// only sees clicks in empty image space — over a line, or off it
     /// (a miss acts on nothing).
-    fn hit_line(&self, pos: egui::Pos2, img_rect: egui::Rect) -> Option<u32> {
-        // One routing pass for the whole hit test (every line below is
-        // then a lookup, not a re-route):
-        let routed = routing::route_all(&self.doc.squares, &self.doc.lines);
+    fn hit_line(
+        &self,
+        pos: egui::Pos2,
+        img_rect: egui::Rect,
+        routed: &[RoutedLine],
+    ) -> Option<u32> {
+        // The routes come from the `ImageView`'s cache (the caller's
+        // `routed_lines` — one routing per document geometry, not one
+        // per frame): every line below is then a lookup, not a
+        // re-route.
         self.doc
             .lines
             .iter()

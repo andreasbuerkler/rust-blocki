@@ -71,11 +71,25 @@
 //!    no fixed point. When a pass's edge choices repeat an earlier
 //!    pass's, [`route_all`] alternates **pinned** rounds (every line
 //!    pinned to its group's canonical ports) with **free** rounds, and
-//!    bans the (rectangle, edge) pairs whose canonical placement
-//!    knocked a line out — the knocked-out line re-routes over another
-//!    edge instead of re-joining the contested one. The first round's
-//!    output that holds rule 12 wins; failing that the shortest
-//!    canonical pass seen (bounded, deterministic).
+//!    bans the (line, rectangle, edge) triples of the lines a pinned
+//!    round knocked out — those lines re-route over another edge instead
+//!    of re-joining the contested one; the bans are scoped to the
+//!    knocked-out line, so the contested edges stay open to the other
+//!    lines. The rounds repeat until one output holds rule 12 (bounded
+//!    by [`CONVERGENCE_ROUNDS`], deterministic).
+//!
+//! 5. **Acceptance & repair** ([`consider`], [`repair_pass`]): every
+//!    pass's and round's output is a candidate for the returned result,
+//!    ranked by rule-12 canonical spacing first (a canonical result is
+//!    never displaced by a non-canonical one), then — among canonical
+//!    results — by the dashed-line count, then by the total length. When
+//!    the best is still imperfect (fully routed but non-canonical, or
+//!    canonical but dashing lines), a bounded **repair** re-pins pairs
+//!    of lines that share a group of the best fully-routed configuration
+//!    (candidates in the router's own trial-bound order), re-routes them
+//!    on the re-spaced board, and takes the first fully-routed canonical
+//!    candidate it finds ([`REPAIR_BUDGET`], deterministic, no
+//!    randomness).
 //!
 //! A line whose every edge pair fails is **unroutable**
 //! ([`RoutedLine::path`] is `None`): the app draws it as a dashed
@@ -112,6 +126,54 @@
 use eframe::egui;
 
 use crate::model::{Line, Rectangle};
+
+/// Test-only work counters: how much routing work a call costs, in
+/// calls (not microseconds — deterministic, no wall-clock flakiness).
+/// Thread-local, so parallel tests never mix their counts; the budget
+/// regression test in `routing_tests.rs` resets, runs one `route_all`
+/// and asserts the work stays within the bound. The production build
+/// compiles all of this away.
+#[cfg(test)]
+pub(crate) mod stats {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The [`route_pass`] calls since the last [`stats::reset`].
+        static PASSES: Cell<u64> = const { Cell::new(0) };
+        /// The [`route_line`] calls since the last [`stats::reset`].
+        static LINES: Cell<u64> = const { Cell::new(0) };
+        /// The A\* searches since the last [`stats::reset`].
+        static ASTARS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Reset all three counters (the start of a budget test).
+    pub(crate) fn reset() {
+        PASSES.with(|c| c.set(0));
+        LINES.with(|c| c.set(0));
+        ASTARS.with(|c| c.set(0));
+    }
+
+    /// The current counts: `(route_pass, route_line, astar)` calls.
+    pub(crate) fn get() -> (u64, u64, u64) {
+        (
+            PASSES.with(|c| c.get()),
+            LINES.with(|c| c.get()),
+            ASTARS.with(|c| c.get()),
+        )
+    }
+
+    pub(crate) fn note_pass() {
+        PASSES.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn note_line() {
+        LINES.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn note_astar() {
+        ASTARS.with(|c| c.set(c.get() + 1));
+    }
+}
 
 /// The minimum clearance a routed line keeps to every **other line**
 /// (rule 4, SVG units): a path may not come closer than this to any
@@ -258,11 +320,12 @@ struct LinePorts {
     to: [Port; 4],
 }
 
-/// One line's slot on one edge of one rectangle: the sort key (the other
-/// endpoint's position along the edge), the line's id (the tie-break)
-/// and the resolved port.
+/// One line's slot on one edge of one rectangle: the sort key (the
+/// other endpoint's **full** center, along the edge's axis first — the
+/// geometry-only discriminator, rule 10), the line's id (the tie-break
+/// among true twins) and the resolved port.
 struct SlotPort {
-    key: f32,
+    key: (f32, f32),
     line_id: u32,
     port: Port,
 }
@@ -315,13 +378,17 @@ impl PortLayout {
                 else {
                     continue;
                 };
-                // The key along a vertical edge is the other rectangle's
-                // center y, along a horizontal one its center x (the rule
-                // the old facing-edge layout used).
+                // The slot key: the other rectangle's **full** center —
+                // along the edge's axis first (the rule the old
+                // facing-edge layout used), the other coordinate as the
+                // tie-break. Two different rectangles tie only when they
+                // share their whole center (degenerate), so a relabeling
+                // of the line ids only swaps true twins (the picture is
+                // invariant — rule 10).
                 for (edge, list) in per_edge.iter_mut().enumerate() {
                     let key = match edge {
-                        0 | 1 => other.center.y,
-                        _ => other.center.x,
+                        0 | 1 => (other.center.y, other.center.x),
+                        _ => (other.center.x, other.center.y),
                     };
                     list.push(SlotPort {
                         key,
@@ -331,7 +398,13 @@ impl PortLayout {
                 }
             }
             for (edge, list) in per_edge.iter_mut().enumerate() {
-                list.sort_by(|x, y| x.key.total_cmp(&y.key).then(x.line_id.cmp(&y.line_id)));
+                list.sort_by(|x, y| {
+                    x.key
+                        .0
+                        .total_cmp(&y.key.0)
+                        .then(x.key.1.total_cmp(&y.key.1))
+                        .then(x.line_id.cmp(&y.line_id))
+                });
                 let n = list.len();
                 for (rank, slot) in list.iter_mut().enumerate() {
                     let fraction = (rank + 1) as f32 / (n + 1) as f32;
@@ -492,6 +565,16 @@ fn cross(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> f32 {
 /// polylines of the already-routed lines (rule 4: a line may not come
 /// within [`LINE_CLEARANCE`] of another line, and may never cross or
 /// overlap one). Unroutable lines are **not** obstacles.
+///
+/// The obstacle geometry is **precomputed once per construction** (the
+/// per-node ray scan of the A\* runs it thousands of times per route):
+/// the rectangles as their [`seg_hits_rect`] test bands (the inflated,
+/// [`EPS`]-shrunk boxes), and the routed polylines flattened into
+/// segments — the segment-distance test runs only when the hop's and
+/// the segment's AABBs are not separated by at least the clearance on
+/// either axis (the separating-axis gap proves the distance, so the
+/// pruned pairs are exactly the clear ones — the test result is
+/// unchanged).
 struct Obstacles<'a> {
     /// Every rectangle of the document.
     rects: &'a [Rectangle],
@@ -502,22 +585,104 @@ struct Obstacles<'a> {
     /// built incrementally as the lines route): the flat bend list the
     /// rule-15 checks read.
     bends: &'a [Rule15Bend],
+    /// The rectangles as their `seg_hits_rect` bands: the `(min, max)`
+    /// corner pairs of the inflated, [`EPS`]-shrunk boxes — the slab
+    /// test [`seg_clear`] runs per rectangle.
+    rect_bands: Vec<(egui::Vec2, egui::Vec2)>,
+    /// The routed polylines flattened into their segments, each with
+    /// its AABB — the [`seg_clear`] pre-filter (see there).
+    segs: Vec<RoutedSeg>,
 }
 
-impl Obstacles<'_> {
+/// One flattened routed segment with its axis-aligned bounding box —
+/// the [`Obstacles::seg_clear`] pre-filter's pair.
+struct RoutedSeg {
+    /// The segment's endpoints.
+    a: egui::Pos2,
+    /// The segment's other endpoint.
+    b: egui::Pos2,
+    /// The AABB's min/max corners (x0, y0, x1, y1).
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl<'a> Obstacles<'a> {
+    /// Build the obstacle set: the flattened routed segments and the
+    /// precomputed rectangle bands (see the struct docs).
+    fn new(
+        rects: &'a [Rectangle],
+        routed: &'a [(u32, Vec<egui::Pos2>)],
+        bends: &'a [Rule15Bend],
+    ) -> Self {
+        let rect_bands = rects
+            .iter()
+            .map(|r| {
+                let rect = r.rect();
+                (
+                    egui::vec2(
+                        rect.min.x - RECT_CLEARANCE + EPS,
+                        rect.min.y - RECT_CLEARANCE + EPS,
+                    ),
+                    egui::vec2(
+                        rect.max.x + RECT_CLEARANCE - EPS,
+                        rect.max.y + RECT_CLEARANCE - EPS,
+                    ),
+                )
+            })
+            .collect();
+        let mut segs = Vec::new();
+        for (_, poly) in routed {
+            for w in poly.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                segs.push(RoutedSeg {
+                    a,
+                    b,
+                    x0: a.x.min(b.x),
+                    y0: a.y.min(b.y),
+                    x1: a.x.max(b.x),
+                    y1: a.y.max(b.y),
+                });
+            }
+        }
+        Self {
+            rects,
+            routed,
+            bends,
+            rect_bands,
+            segs,
+        }
+    }
+
     /// True when the segment `p`–`q` may carry routed line: clear of
     /// every rectangle's inflated band (the [`EPS`]-shrunk interior
     /// test) and at least [`LINE_CLEARANCE`] away from every routed
     /// polyline.
     fn seg_clear(&self, p: egui::Pos2, q: egui::Pos2) -> bool {
-        !self
-            .rects
+        // The rectangles: the precomputed inflated bands (the
+        // `seg_hits_rect` test, slab by slab).
+        if self
+            .rect_bands
             .iter()
-            .any(|r| seg_hits_rect(p, q, r.rect(), RECT_CLEARANCE))
-            && self
-                .routed
-                .iter()
-                .all(|(_, poly)| seg_poly_clear(p, q, poly, LINE_CLEARANCE))
+            .any(|&(min, max)| seg_hits_aabb(p, q, min, max))
+        {
+            return false;
+        }
+        // The routed lines: the flattened segments with the separating-
+        // axis pre-filter — a gap of at least the clearance between the
+        // hop's and the segment's AABBs on either axis proves the two
+        // segments at least that far apart (the Euclidean distance is
+        // never smaller than the axis gaps), so the pruned pairs are
+        // exactly the clear ones and the test result is unchanged.
+        let (hx0, hx1) = (p.x.min(q.x), p.x.max(q.x));
+        let (hy0, hy1) = (p.y.min(q.y), p.y.max(q.y));
+        self.segs.iter().all(|s| {
+            let gap_x = (s.x0 - hx1).max(hx0 - s.x1);
+            let gap_y = (s.y0 - hy1).max(hy0 - s.y1);
+            gap_x.max(gap_y) >= LINE_CLEARANCE - EPS
+                || seg_seg_distance(p, q, s.a, s.b) >= LINE_CLEARANCE - EPS
+        })
     }
 
     /// True when the **stub** of the port `port` (the fixed segment from
@@ -601,9 +766,12 @@ fn turn_sign(u: (f32, f32), v: (f32, f32)) -> f32 {
 /// axis, the turn direction — and the **after-run**: the run the line
 /// follows once its bend is over (the segment after the resumption bend
 /// that returns to the incoming direction, or the path's last segment
-/// when the bend never resumes). Built once per routed line (the obstacle
-/// set only grows), so the rule-15 checks read a flat table instead of
-/// re-walking every routed polyline.
+/// when the bend never resumes). The walk direction is the line's
+/// **canonical orientation** (rule 10 — [`canonical_orientations`]):
+/// every routed path, the bend table and the checks all read the same
+/// orientation, so the picture and the rule-15 verdict agree. Built once
+/// per routed line (the obstacle set only grows), so the rule-15 checks
+/// read a flat table instead of re-walking every routed polyline.
 struct Rule15Bend {
     /// The bend point (the polyline's interior vertex).
     point: egui::Pos2,
@@ -619,12 +787,62 @@ struct Rule15Bend {
     /// The after-run's supporting coordinate — its y when horizontal,
     /// its x when vertical.
     after_offset: f32,
+    /// The two `(rectangle, edge)` stubs this bend's line **exits or
+    /// arrives** at — the rule-15 bundle scope. Two bends are only
+    /// compared when their lines share a `(rectangle, edge)` (the user's
+    /// re-scope: rule 15 applies to line segments sharing a rectangle
+    /// edge). The "no exit" sentinel `(u32::MAX, usize::MAX)` shares with
+    /// nothing but an identical sentinel (a degenerate line whose endpoint
+    /// rectangle is missing — it is then only checked against itself).
+    exits: [(u32, usize); 2],
+}
+
+/// The `(rectangle, edge)` exit a polyline endpoint sits at: the port
+/// point lies exactly on one rectangle's edge — the rule-15 bundle scope
+/// of the line (the user's re-scope: rule 15 applies to line segments
+/// sharing a rectangle edge). `None` when the point is on no edge (a
+/// degenerate line whose endpoint rectangle is missing).
+fn exit_of(p: egui::Pos2, squares: &[Rectangle]) -> Option<(u32, usize)> {
+    for r in squares {
+        let rect = r.rect();
+        // The four edges, as [`Port::new`] places them: 0 left (min x),
+        // 1 right (max x), 2 bottom (max y), 3 top (min y).
+        let on = [
+            (p.x - rect.min.x).abs() < EPS && (rect.min.y - EPS..=rect.max.y + EPS).contains(&p.y),
+            (p.x - rect.max.x).abs() < EPS && (rect.min.y - EPS..=rect.max.y + EPS).contains(&p.y),
+            (p.y - rect.max.y).abs() < EPS && (rect.min.x - EPS..=rect.max.x + EPS).contains(&p.x),
+            (p.y - rect.min.y).abs() < EPS && (rect.min.x - EPS..=rect.max.x + EPS).contains(&p.x),
+        ];
+        if let Some(edge) = on.iter().position(|&b| b) {
+            return Some((r.id, edge));
+        }
+    }
+    None
+}
+
+/// The "no exit" sentinel — a degenerate line's bends share with nothing
+/// but an identical sentinel (so they are only ever checked against
+/// themselves, never against another line).
+const NO_EXIT: (u32, usize) = (u32::MAX, usize::MAX);
+
+/// Do the two lines' exit sets share a `(rectangle, edge)` — the rule-15
+/// bundle test? (The sentinels match only each other.)
+fn exits_share(a: &[(u32, usize); 2], b: &[(u32, usize); 2]) -> bool {
+    a.iter().any(|x| b.contains(x))
 }
 
 /// The rule-15 bend table of one routed polyline: every interior vertex
 /// (a bend — the merged path's segments are pairwise non-collinear) with
-/// its run span, axis, turn direction and after-run.
-fn rule15_bends_of(poly: &[egui::Pos2]) -> Vec<Rule15Bend> {
+/// its run span, axis, turn direction, after-run, and the line's two
+/// `(rectangle, edge)` exits (the bundle scope, derived from the
+/// polyline's endpoint ports). The walk direction is the line's
+/// **canonical orientation** (rule 10): routed paths, the table and the
+/// checks all read it, so the picture and the rule-15 verdict agree.
+fn rule15_bends_of(poly: &[egui::Pos2], squares: &[Rectangle]) -> Vec<Rule15Bend> {
+    let exits = [
+        exit_of(poly[0], squares).unwrap_or(NO_EXIT),
+        exit_of(poly[poly.len() - 1], squares).unwrap_or(NO_EXIT),
+    ];
     poly.windows(3)
         .enumerate()
         .map(|(k, w)| {
@@ -642,10 +860,10 @@ fn rule15_bends_of(poly: &[egui::Pos2]) -> Vec<Rule15Bend> {
             // resumption that ends the bend (a step's return to the
             // original run) — or the path's last segment when the bend
             // never resumes.
-            let din_u = (din.0.signum(), din.1.signum());
+            let din_u = dir_key(din);
             let resume = (k + 1..=poly.len().saturating_sub(3)).find(|&m| {
                 let o = (poly[m + 2].x - poly[m + 1].x, poly[m + 2].y - poly[m + 1].y);
-                (o.0.signum(), o.1.signum()) == din_u
+                dir_key(o) == din_u
             });
             let (sa, sb) = match resume {
                 Some(m) => (poly[m + 1], poly[m + 2]),
@@ -661,6 +879,7 @@ fn rule15_bends_of(poly: &[egui::Pos2]) -> Vec<Rule15Bend> {
                 sign: turn_sign(din, dout),
                 after_horiz,
                 after_offset,
+                exits,
             }
         })
         .collect()
@@ -702,9 +921,16 @@ fn rule15_close_ok(
     q_sign: f32,
     q_after_horiz: bool,
     q_after_offset: f32,
+    q_exits: &[(u32, usize); 2],
     bends: &[Rule15Bend],
 ) -> bool {
     for b in bends {
+        // The bundle scope (the user's re-scope): rule 15 only applies to
+        // lines that share a (rectangle, edge) stub — a bend of a line
+        // that exits/arrives nowhere near `q`'s line is exempt.
+        if !exits_share(q_exits, &b.exits) {
+            continue;
+        }
         if b.horiz != q_horiz {
             continue;
         }
@@ -746,7 +972,7 @@ fn rule15_close_ok(
 /// centering pass slides bends, so its candidates are re-checked with
 /// this).
 fn path_rule15_ok(path: &[egui::Pos2], obs: &Obstacles<'_>) -> bool {
-    let own = rule15_bends_of(path);
+    let own = rule15_bends_of(path, obs.rects);
     own.iter().all(|q| {
         rule15_close_ok(
             q.point,
@@ -756,6 +982,7 @@ fn path_rule15_ok(path: &[egui::Pos2], obs: &Obstacles<'_>) -> bool {
             q.sign,
             q.after_horiz,
             q.after_offset,
+            &q.exits,
             obs.bends,
         ) && own.iter().all(|b| {
             rule15_close_ok(
@@ -766,6 +993,7 @@ fn path_rule15_ok(path: &[egui::Pos2], obs: &Obstacles<'_>) -> bool {
                 q.sign,
                 q.after_horiz,
                 q.after_offset,
+                &q.exits,
                 std::slice::from_ref(b),
             )
         })
@@ -962,8 +1190,28 @@ impl Turn {
 
 /// The direction of an axis-aligned vector as a sign key (two vectors
 /// point the same way iff their keys are equal).
+///
+/// The signs are computed by explicit comparison — **not** via
+/// [`f32::signum`]: on this toolchain `signum` is signbit-based
+/// (`signum(0.0) == 1.0`, `signum(-0.0) == -1.0`), which would map
+/// every direction with a zero component onto the same key (right
+/// `(1,0)` and down `(0,1)` both `(1,1)`) and collapse the four
+/// directions to two — silently breaking bend detection and the rule-15
+/// resume scan.
 fn dir_key(v: (f32, f32)) -> (i32, i32) {
-    (v.0.signum() as i32, v.1.signum() as i32)
+    (sign_of(v.0), sign_of(v.1))
+}
+
+/// The sign of a component: `+1` positive, `-1` negative, `0` zero —
+/// zero maps to `0` under any float semantics (unlike `signum` here).
+fn sign_of(v: f32) -> i32 {
+    if v > 0.0 {
+        1
+    } else if v < 0.0 {
+        -1
+    } else {
+        0
+    }
 }
 
 /// The bends of the grid path `pts` (the start tip first, when the first
@@ -1074,6 +1322,7 @@ fn rule15_closure_ok(
     no_first: usize,
     d2: usize,
     p: egui::Pos2,
+    q_exits: &[(u32, usize); 2],
     obs: &Obstacles<'_>,
 ) -> bool {
     let outward = DIRS[no_first ^ 1];
@@ -1106,6 +1355,7 @@ fn rule15_closure_ok(
             turn_sign(q.din, q.dout),
             after_horiz,
             after_offset,
+            q_exits,
             obs.bends,
         ) {
             return false;
@@ -1129,6 +1379,7 @@ fn rule15_terminus_ok(
     no_first: usize,
     no_last: usize,
     d: usize,
+    q_exits: &[(u32, usize); 2],
     obs: &Obstacles<'_>,
 ) -> bool {
     let mut pts = vec![grid.point_of(st / 4)];
@@ -1183,6 +1434,7 @@ fn rule15_terminus_ok(
             turn_sign(q.din, q.dout),
             after_horiz,
             after_offset,
+            q_exits,
             obs.bends,
         ) {
             return false;
@@ -1242,7 +1494,10 @@ fn astar(
     obs: &Obstacles<'_>,
     no_first: usize,
     no_last: usize,
+    q_exits: &[(u32, usize); 2],
 ) -> Option<Vec<egui::Pos2>> {
+    #[cfg(test)]
+    stats::note_astar();
     if start == goal {
         return Some(vec![grid.point_of(start)]);
     }
@@ -1280,7 +1535,7 @@ fn astar(
             // accepted; the search goes on with the other goal states
             // (the combo fails when none of them is valid).
             if rule15_terminus_ok(
-                &g, &parent, grid, st, no_first, no_last, d, obs,
+                &g, &parent, grid, st, no_first, no_last, d, q_exits, obs,
             ) {
                 // Reconstruct: walk the parent states back to the start.
                 let mut path = vec![grid.point_of(id)];
@@ -1324,26 +1579,76 @@ fn astar(
             };
             if bends_here {
                 let turns = turns_of(st, &parent, grid, &mut turn_cache, no_first);
-                if !rule15_closure_ok(&turns, no_first, d2, p, obs) {
+                if !rule15_closure_ok(&turns, no_first, d2, p, q_exits, obs) {
                     continue;
                 }
             }
             // Scan the nodes along the ray in direction d2: the first
             // blocked node blocks the whole ray beyond it (the hops are
             // collinear and would cross it), so the scan breaks there.
-            let mut step = 1_i64;
+            //
+            // The obstacle test runs **once per ray**, not per node: a
+            // prefix of a clear segment is clear (the distance to every
+            // obstacle only grows when the segment shrinks — and the
+            // rectangle bands are interior tests), so the clear steps
+            // of the ray form a prefix, and
+            //
+            // 1. a boolean pass finds the last *passable* node `k`
+            //    (the grid nodes alone — no obstacle test),
+            // 2. one `seg_clear` on the full hop `p → node(k)` settles
+            //    the whole ray when it is clear,
+            // 3. when it is not, a binary search over the monotone
+            //    prefix finds the last **clear** step `m ≤ k`
+            //    (`log2(k)` tests instead of `k`).
+            //
+            // The pushed states — and so the result — are exactly the
+            // ones the per-node test pushed.
+            let (nx_dir, ny_dir) = (dx as i64, dy as i64);
+            let mut k = 0_i64; // the last passable step (0 = none)
             loop {
-                let (nx, ny) = (xi as i64 + dx as i64 * step, yi as i64 + dy as i64 * step);
+                let step = k + 1;
+                let (nx, ny) = (xi as i64 + nx_dir * step, yi as i64 + ny_dir * step);
                 if nx < 0 || ny < 0 || nx >= grid.xs.len() as i64 || ny >= grid.ys.len() as i64 {
                     break;
                 }
                 let nid = (ny as usize) * grid.xs.len() + (nx as usize);
+                if !grid.passable[nid] {
+                    break;
+                }
+                k = step;
+            }
+            // The node of ray step `s` (the ray's origin is step 0).
+            let node_at = |s: i64| -> Option<usize> {
+                let nx = xi as i64 + nx_dir * s;
+                let ny = yi as i64 + ny_dir * s;
+                Some((ny as usize) * grid.xs.len() + (nx as usize))
+            };
+            // The full hop clear? (step 0 is the origin itself — the
+            // empty hop, always clear.)
+            let mut m = if k == 0 {
+                0
+            } else if obs.seg_clear(p, grid.point_of(node_at(k).unwrap())) {
+                k
+            } else {
+                // Binary search the last clear step of the monotone
+                // prefix [0, k]:
+                let (mut lo, mut hi) = (0_i64, k);
+                while lo < hi {
+                    let mid = (lo + hi + 1) / 2;
+                    if obs.seg_clear(p, grid.point_of(node_at(mid).unwrap())) {
+                        lo = mid;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                lo
+            };
+            let mut step = 1_i64;
+            while step <= m {
+                let nid = node_at(step).unwrap();
                 let q = grid.point_of(nid);
                 let len = l1(p, q);
                 step += 1;
-                if !grid.passable[nid] || !obs.seg_clear(p, q) {
-                    break; // the ray is blocked from here on
-                }
                 let ns = nid * 4 + d2;
                 if closed[ns] {
                     continue;
@@ -1429,15 +1734,18 @@ fn facing_pair(from: &Rectangle, to: &Rectangle) -> (usize, usize) {
 /// `pin` restricts the trial to the one edge pair `(pin.0, pin.1)`
 /// (the cycle-breaking convergence pass of [`route_all`], which pins
 /// every line to the canonical ports its group re-spaced to); `None`
-/// tries all sixteen pairs. `banned` skips the (rectangle, edge) pairs
-/// a knocked-out line's failed canonical placement forbids.
+/// tries all sixteen pairs. `banned` lists the (line, rectangle, edge)
+/// triples a knocked-out line's failed placement forbids **for that
+/// line only** — the contested edge stays open to the other lines.
 fn route_line(
     line: &Line,
     ports: &LinePorts,
     obs: &Obstacles<'_>,
     pin: Option<(usize, usize)>,
-    banned: &[(u32, usize)],
+    banned: &[(u32, u32, usize)],
 ) -> Option<(Vec<egui::Pos2>, usize, usize)> {
+    #[cfg(test)]
+    stats::note_line();
     let from_rect = obs.rect(line.from)?;
     let to_rect = obs.rect(line.to)?;
     let facing = facing_pair(from_rect, to_rect);
@@ -1475,14 +1783,17 @@ fn route_line(
     let mut ties: Vec<(f32, Vec<egui::Pos2>, usize, usize)> = Vec::new();
     for &(lb, _, _, ae, be) in &combos {
         // The cycle-breaking pin (the [`route_all`] convergence pass):
-        // only the pinned edge pair is tried; the banned (rectangle,
-        // edge) pairs (its exclusion list) are never tried.
+        // only the pinned edge pair is tried; the (line, rectangle,
+        // edge) triples this line's own failed placements forbids
+        // (its exclusion list) are never tried.
         if let Some(p) = pin
             && (ae, be) != p
         {
             continue;
         }
-        if banned.contains(&(line.from, ae)) || banned.contains(&(line.to, be)) {
+        if banned.contains(&(line.id, line.from, ae))
+            || banned.contains(&(line.id, line.to, be))
+        {
             continue;
         }
         // The combos are sorted by their lower bound: once a bound
@@ -1571,6 +1882,10 @@ fn route_combo(
     if !obs.stub_clear(&pa, line.from) || !obs.stub_clear(&pb, line.to) {
         return None;
     }
+    // The line's two (rectangle, edge) exits — the rule-15 bundle scope:
+    // a bend of another line is only compared when that line shares one
+    // of these (rectangles, edges) (the user's re-scope).
+    let exits = [exit_of(pa.point, obs.rects).unwrap_or(NO_EXIT), exit_of(pb.point, obs.rects).unwrap_or(NO_EXIT)];
     let grid = Grid::new([(pa.tip, pa.point), (pb.tip, pb.point)], obs);
     let start = grid.node_at(pa.tip)?;
     let goal = grid.node_at(pb.tip)?;
@@ -1583,7 +1898,7 @@ fn route_combo(
     // ([`rule15_closure_ok`], [`rule15_terminus_ok`]); a violated
     // spacing rules the hop (or the goal arrival) out, and the combo is
     // infeasible when the search exhausts without a valid arrival.
-    let grid_path = astar(&grid, start, goal, obs, no_first, no_last)?;
+    let grid_path = astar(&grid, start, goal, obs, no_first, no_last, &exits)?;
     let path = assemble_route(&pa, &pb, &grid_path);
     // The backstop re-check: rule 15 read off the merged path (it also
     // catches the degenerate routes — the start == goal early return —
@@ -1939,6 +2254,7 @@ const CONVERGENCE_ROUNDS: usize = 6;
 /// One routable line's chosen port edges — the edges of the `from` and
 /// the `to` rectangle the route actually connects to (the grouping
 /// input of [`respread_uneven_edges`], rule 12).
+#[derive(Clone, Copy)]
 struct PortChoice {
     /// The line's id.
     line_id: u32,
@@ -1947,6 +2263,14 @@ struct PortChoice {
     /// The edge index on the `to` rectangle (0..=3).
     to_edge: usize,
 }
+
+/// The repair budget: the maximum number of candidate re-routings the
+/// [`repair_pass`] evaluates (a deterministic bound — the repair also
+/// stops early on the first fully-routed canonical candidate). The
+/// deepest success the tests exercise is the squares.svg fixture at
+/// candidate 14; the budget leaves it generous headroom while keeping
+/// the exhausted scenes (which find nothing at any prefix) cheap.
+const REPAIR_BUDGET: usize = 64;
 
 /// Route every line of the document: the deterministic entry point the
 /// app consumes (the SVG build, the line hit tests and the Line tool's
@@ -1966,42 +2290,115 @@ struct PortChoice {
 /// [`respread_uneven_edges`]. The re-spacing moves ports, which can
 /// flip a line's cheapest edge and change the groups, so the iteration
 /// can cycle without a fixed point. When a pass's edge choices repeat
-/// an earlier pass's, the cycle is broken in one step: the repeated
+/// an earlier pass's, the cycle is broken in rounds: the repeated
 /// choice vector's groups are canonicalised and everything is re-routed
-/// **pinned to that vector** — the output holds rule 12 by construction
-/// (a line whose pinned ports cannot serve it falls back to the dashed
-/// unroutable line, rule 11). The iteration is also capped at
-/// [`MAX_ROUTING_PASSES`] (deterministic); a capped pass that is not
-/// canonical falls back to the shortest canonical pass seen, if any.
+/// **pinned to that vector**, then **free** (the knocked-out lines
+/// re-join on the re-spaced board, their own failed (line, rectangle,
+/// edge) triples banned for them alone); the rounds repeat until one
+/// holds rule 12 — bounded and deterministic. Every pass and every
+/// round's output is a candidate for the returned result, ranked by
+/// [`consider`]: rule-12 canonical spacing comes first (a canonical
+/// result is never displaced by a non-canonical one); among canonical
+/// results the dashed-line count beats the length; among the rest the
+/// total path length ascending decides. When the best is still
+/// imperfect — fully routed but non-canonical, or canonical but
+/// dashing lines — the bounded [`repair_pass`] tries to surface the
+/// fully-routed canonical arrangement the greedy passes missed. The
+/// iteration is also capped at [`MAX_ROUTING_PASSES`], the rounds at
+/// [`CONVERGENCE_ROUNDS`], the repair at [`REPAIR_BUDGET`]
+/// (deterministic budgets).
+/// A rect's pure-geometry order key: center (top-to-bottom, then
+/// left-to-right), then size. The tuple [`rect_order`] and the routing
+/// order / slot / repair tie-breaks compare — a relabeling of line ids
+/// ties only true twins (the same endpoint rects), so it only ever
+/// swaps which physical line fills which slot (the picture, the set of
+/// drawn segments, is invariant).
+type RectKey = (f32, f32, f32, f32);
+
+fn rect_geom_key(r: &Rectangle) -> RectKey {
+    (r.center.y, r.center.x, r.size.y, r.size.x)
+}
+
+fn key_cmp(a: &RectKey, b: &RectKey) -> std::cmp::Ordering {
+    a.0
+        .total_cmp(&b.0)
+        .then(a.1.total_cmp(&b.1))
+        .then(a.2.total_cmp(&b.2))
+        .then(a.3.total_cmp(&b.3))
+}
+
+/// The order of two lines' geometry keys ((from-rect, to-rect) each):
+/// the relabeling-invariant line discriminator (rule 10).
+fn line_key_cmp(a: &(RectKey, RectKey), b: &(RectKey, RectKey)) -> std::cmp::Ordering {
+    key_cmp(&a.0, &b.0).then(key_cmp(&a.1, &b.1))
+}
+
+/// The canonical rect order (rule 10): top-to-bottom, then left-to-
+/// right, then by size, and finally by id. A pure function of the
+/// rect's **geometry** — the id is only the last resort for degenerate
+/// identical-geometry rects; the color is never read (colors must not
+/// affect routing).
+fn rect_order(a: &Rectangle, b: &Rectangle) -> std::cmp::Ordering {
+    key_cmp(&rect_geom_key(a), &rect_geom_key(b)).then(a.id.cmp(&b.id))
+}
+
+/// The canonical orientations of the lines (rule 10): every line's
+/// `from` is the endpoint rect that comes first in [`rect_order`].
+/// The router's tie-breaks (the A* state order, the centering, the
+/// slot sort) are **not** reversal-symmetric, so a line flipped in
+/// the input would otherwise route a mirror-image route — one
+/// canonical orientation per line removes that variance at the root:
+/// flipping a line's direction in the input routes the same picture.
+/// The orientation is a function of the endpoint rects' geometry only
+/// (line id and colors are never read; a degenerate identical-geometry
+/// rect pair falls back to the rect id). A line whose endpoint rect is
+/// missing keeps its orientation (it is skipped anyway). The output
+/// preserves the input order and the line ids.
+fn canonical_orientations(squares: &[Rectangle], lines: &[Line]) -> Vec<Line> {
+    lines
+        .iter()
+        .map(|l| {
+            let ra = squares.iter().find(|r| r.id == l.from);
+            let rb = squares.iter().find(|r| r.id == l.to);
+            match (ra, rb) {
+                (Some(a), Some(b)) if rect_order(b, a) == std::cmp::Ordering::Less => Line {
+                    id: l.id,
+                    from: l.to,
+                    to: l.from,
+                    color: l.color,
+                },
+                _ => *l,
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine> {
+    // Rule 10: the canonical orientations — the routing below never
+    // sees the input's line directions (see [`canonical_orientations`]).
+    // The output keeps the canonical orientation: a routed path's first
+    // point is the canonical `from` port (the picture — the drawn
+    // segments — is the same route whichever end the input named `from`).
+    let lines = canonical_orientations(squares, lines);
+    let lines = lines.as_slice();
     let mut layout = PortLayout::new(squares, lines);
-    let mut results: Vec<RoutedLine> = Vec::new();
+    // The best result seen across all passes and convergence rounds —
+    // the rank of [`consider`] (deterministic: the first candidate of
+    // a rank wins its ties).
+    let mut best: Option<RouteBest> = None;
+    // The best fully-routed result seen — the repair's base: its edge
+    // choices cover **every** line (a complete assignment to re-pin
+    // from), even when `best` is a canonical result that dashed some.
+    let mut routed_best: Option<RouteBest> = None;
     // The choice vectors seen so far — the cycle detection below.
     let mut seen: Vec<Vec<(u32, usize, usize)>> = Vec::new();
-    // The shortest pass seen whose output holds rule 12: (total path
-    // length, routes) — the fallback for a capped non-canonical pass.
-    let mut best: Option<(f32, Vec<RoutedLine>)> = None;
     for pass in 0..MAX_ROUTING_PASSES {
         let (routed, choices) = route_pass(&layout, squares, lines, None, &[]);
         let canonical = rule12_holds(&layout, squares, lines, &choices);
-        if canonical {
-            let len: f32 = routed
-                .iter()
-                .filter_map(|r| r.path.as_ref())
-                .map(|p| path_length(p))
-                .sum();
-            if best.as_ref().is_none_or(|(blen, _)| len < blen - EPS) {
-                best = Some((len, routed.clone()));
-            }
-        }
-        results = routed;
+        consider(&mut best, &mut routed_best, &routed, &choices, canonical);
         if pass + 1 == MAX_ROUTING_PASSES {
             // The cap stopped the iteration: the last pass may carry
-            // non-canonical ports — fall back to the shortest canonical
-            // pass seen, if any.
-            if !canonical && let Some((_, routes)) = best {
-                return routes;
-            }
+            // non-canonical ports — the best-ranked result seen stands.
             break;
         }
         let key: Vec<(u32, usize, usize)> = choices
@@ -2015,17 +2412,21 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
             // port is blocked comes back unroutable and shrinks its
             // group, so the rounds repeat (each one re-spaces the
             // shrunken groups and routes the dropped lines free),
-            // bounded and deterministic. The first round's output that
-            // holds rule 12 wins; failing that, the best canonical
-            // pass seen, else this pass's ordinary (deterministic,
-            // fully routed) result.
+            // bounded and deterministic. Every round's output is a
+            // candidate for the best rank — a round that dashes lines
+            // never displaces a fully-routed one. The rounds stop at
+            // the first canonical output (rule 12 achieved); the
+            // repair epilogue still tries to remove the dashed lines
+            // from the best result.
             let mut pinned_choices = choices;
-            // The (rectangle, edge) pairs a knocked-out line may not
-            // exit from any more: the canonical placement of the pair
-            // it tried is what knocked it out, so the free rounds send
-            // it somewhere else instead of letting it re-join the same
-            // contested edge and undo the exclusion.
-            let mut banned: Vec<(u32, usize)> = Vec::new();
+            // The (line, rectangle, edge) triples a knocked-out line
+            // may not exit from any more: the canonical placement of
+            // the pair it tried is what knocked it out, so the free
+            // rounds send it somewhere else instead of letting it
+            // re-join the same contested edge and undo the exclusion.
+            // The triples are scoped to the knocked-out line — the
+            // contested edges stay open to the other lines.
+            let mut banned: Vec<(u32, u32, usize)> = Vec::new();
             for round in 0..CONVERGENCE_ROUNDS {
                 respread_uneven_edges(&mut layout, squares, lines, &pinned_choices);
                 // Alternate pinned and free rounds: the pinned round
@@ -2037,27 +2438,33 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
                 // pinned round.
                 let pins = (round % 2 == 0).then_some(pinned_choices.as_slice());
                 let (routed, rchoices) = route_pass(&layout, squares, lines, pins, &banned);
-                if rule12_holds(&layout, squares, lines, &rchoices) {
-                    return routed;
+                let canonical = rule12_holds(&layout, squares, lines, &rchoices);
+                consider(&mut best, &mut routed_best, &routed, &rchoices, canonical);
+                if canonical {
+                    // Rule 12 achieved: this round's output holds the
+                    // canonical spacing — stop the rounds (a later
+                    // round would only re-run the same dynamics). The
+                    // repair epilogue below still tries to surface a
+                    // fully-routed arrangement when this result dashes
+                    // lines.
+                    break;
                 }
                 if pins.is_some() {
-                    // Ban the knocked-out lines' tried edge pairs.
+                    // Ban the knocked-out lines' tried edge pairs —
+                    // for those lines only.
                     for c in &pinned_choices {
                         if rchoices.iter().any(|r| r.line_id == c.line_id) {
                             continue;
                         }
                         if let Some(l) = lines.iter().find(|l| l.id == c.line_id) {
-                            banned.push((l.from, c.from_edge));
-                            banned.push((l.to, c.to_edge));
+                            banned.push((c.line_id, l.from, c.from_edge));
+                            banned.push((c.line_id, l.to, c.to_edge));
                         }
                     }
                 }
                 pinned_choices = rchoices;
             }
-            if let Some((_, routes)) = best {
-                return routes;
-            }
-            return results;
+            break;
         }
         seen.push(key);
         // Rule 12: re-space the unevenly spaced edges (if any) and
@@ -2066,7 +2473,309 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
             break;
         }
     }
-    results
+    // The repair: the passes and the rounds route greedily, so a best
+    // that is not perfect — fully routed but non-canonical, or
+    // canonical but dashing some line — can stand even when a
+    // fully-routed canonical arrangement exists that needs non-greedy
+    // edge choices (the squares.svg scene). When that is the state, the
+    // bounded repair of [`repair_pass`] re-pins the group-mates of the
+    // over-subscribed edges of the best **fully-routed** candidate (its
+    // choices cover every line) and hands its fully-routed canonical
+    // candidates to the same acceptance — which then ranks one above
+    // any imperfect best.
+    let imperfect = best
+        .as_ref()
+        .is_some_and(|b| b.unroutable > 0 || !b.canonical);
+    if imperfect {
+        // The base: the best fully-routed candidate's choices — cloned
+        // so the borrow of `routed_best` ends before the repair takes it
+        // mutably (the repair's candidates feed the same acceptance).
+        let base = routed_best.as_ref().map(|rb| rb.choices.clone());
+        if let Some(base) = base {
+            repair_pass(squares, lines, &base, &mut best, &mut routed_best);
+        }
+    }
+    best.map(|b| b.routes).expect("the pass loop ran at least once")
+}
+
+/// The best routing result seen across the passes, the convergence
+/// rounds and the repair of [`route_all`], with its rank key: rule-12
+/// canonical spacing first, then — among canonical results — the
+/// dashed-line count ascending; among the rest the total path length
+/// ascending decides (see [`consider`]).
+struct RouteBest {
+    /// The number of dashed (unroutable) lines.
+    unroutable: u32,
+    /// Whether the result's port spacing holds rule 12.
+    canonical: bool,
+    /// The total path length of the routed lines.
+    length: f32,
+    /// The routed results (in the input order of the lines).
+    routes: Vec<RoutedLine>,
+    /// The routable lines' chosen port edges (the repair's base
+    /// assignment — complete when `unroutable == 0`).
+    choices: Vec<PortChoice>,
+}
+
+/// Take `routed` (with its `choices`) as a candidate for `best` (and,
+/// when fully routed, for `routed_best`): it replaces the current best
+/// only on a **strict** improvement of the rank — so the first candidate
+/// of a rank wins its ties and the whole selection is deterministic.
+/// The rank, in order:
+/// 1. **Rule 12's canonical spacing comes first** — a canonical result
+///    is never displaced by a non-canonical one, however many lines the
+///    non-canonical one routes: the dashed fallback is the last resort,
+///    but so is uneven port spacing (the contested-bundle scenes dash
+///    lines rather than accept uneven ports).
+/// 2. **Among canonical results, the dashed-line count** — fewer
+///    unroutable lines wins even against a shorter route (the
+///    squares.svg fixture: the fully-routed canonical arrangement beats
+///    a shorter canonical one that dashes a line).
+/// 3. **Among the rest, the total length** — the deterministic last
+///    resort (within the [`EPS`] tie band).
+///
+/// `routed_best` takes the fully-routed candidates ranked by length
+/// alone — the repair's base: its edge choices cover **every** line (a
+/// complete assignment to re-pin from), even when `best` is a canonical
+/// result that dashed some of them.
+fn consider(
+    best: &mut Option<RouteBest>,
+    routed_best: &mut Option<RouteBest>,
+    routed: &[RoutedLine],
+    choices: &[PortChoice],
+    canonical: bool,
+) {
+    let unroutable = routed.iter().filter(|r| r.path.is_none()).count() as u32;
+    let length: f32 = routed
+        .iter()
+        .filter_map(|r| r.path.as_ref())
+        .map(|p| path_length(p))
+        .sum();
+    let rank = (u8::from(!canonical), if canonical { unroutable } else { 0 });
+    let better = match best.as_ref() {
+        None => true,
+        Some(b) => {
+            let brank = (
+                u8::from(!b.canonical),
+                if b.canonical { b.unroutable } else { 0 },
+            );
+            rank < brank || (rank == brank && length < b.length - EPS)
+        }
+    };
+    if better {
+        *best = Some(RouteBest {
+            unroutable,
+            canonical,
+            length,
+            routes: routed.to_vec(),
+            choices: choices.to_vec(),
+        });
+    }
+    if unroutable == 0 {
+        let better_routed = match routed_best.as_ref() {
+            None => true,
+            Some(rb) => length < rb.length - EPS,
+        };
+        if better_routed {
+            *routed_best = Some(RouteBest {
+                unroutable,
+                canonical,
+                length,
+                routes: routed.to_vec(),
+                choices: choices.to_vec(),
+            });
+        }
+    }
+}
+
+/// The bounded deterministic repair of [`route_all`]: the greedy passes
+/// and the convergence rounds route each line through its cheapest edge
+/// pair, so an imperfect best can stand even when a fully-routed
+/// canonical arrangement exists that needs **non-greedy** edge choices
+/// (the squares.svg scene: the two lines leaving rect 1's right edge
+/// must move to its top edge — or the re-spaced contested groups' rule
+/// 15 spacing knocks a line out, and the ban-and-free rounds cannot
+/// undo the greedy choice). The repair re-pins **pairs of lines sharing
+/// a (rectangle, edge) group** in the base configuration (the best
+/// fully-routed candidate's choices — complete: they cover every line) —
+/// a shared edge is what over-subscribes the group, so its lines are the
+/// ones whose re-pinning can free it — to every alternative edge pair,
+/// and re-routes each candidate pinned to its own edges on a freshly
+/// re-spaced board. The first candidate that routes **every** line on
+/// canonical ports goes to the acceptance (which then ranks one above
+/// any imperfect best). The pairs are tried most-shared-group first
+/// (ties by the line ids), the candidates of a pair in the router's own
+/// trial-bound order (combined lower bound ascending — closest to the
+/// greedy choice first), deterministic, no randomness; the candidate
+/// count is capped at [`REPAIR_BUDGET`] (no unbounded search).
+fn repair_pass(
+    squares: &[Rectangle],
+    lines: &[Line],
+    base: &[PortChoice],
+    best: &mut Option<RouteBest>,
+    routed_best: &mut Option<RouteBest>,
+) {
+    // The line pairs sharing a (rectangle, edge) endpoint in `base`,
+    // most shared endpoints first. The order after that is the pair's
+    // **geometry**: the two lines' endpoint-rect keys, sorted within the
+    // pair (symmetric under a line-id relabeling — rule 10), then the
+    // line ids (the last resort among true twins).
+    let rect_gk = |id: u32| -> RectKey {
+        squares
+            .iter()
+            .find(|r| r.id == id)
+            .map_or((f32::MAX, f32::MAX, f32::MAX, f32::MAX), rect_geom_key)
+    };
+    let line_gk = |l: &Line| (rect_gk(l.from), rect_gk(l.to));
+    let mut pairs: Vec<(u32, u32, u32, (RectKey, RectKey), (RectKey, RectKey))> = Vec::new();
+    for (x, ca) in base.iter().enumerate() {
+        for cb in &base[x + 1..] {
+            let (Some(la), Some(lb)) = (
+                lines.iter().find(|l| l.id == ca.line_id),
+                lines.iter().find(|l| l.id == cb.line_id),
+            ) else {
+                continue;
+            };
+            let shared = [(la.from, ca.from_edge), (la.to, ca.to_edge)]
+                .iter()
+                .filter(|e| [(lb.from, cb.from_edge), (lb.to, cb.to_edge)].contains(e))
+                .count() as u32;
+            if shared > 0 {
+                let (ia, ib) = (ca.line_id.min(cb.line_id), ca.line_id.max(cb.line_id));
+                // The pair's geometry key, sorted within the pair — the
+                // (ia, ib) id order can flip under a relabeling, the
+                // sorted key cannot (equal keys: either order reads the
+                // same):
+                let (ka, kb) = (line_gk(la), line_gk(lb));
+                let (g1, g2) = if line_key_cmp(&ka, &kb) == std::cmp::Ordering::Less {
+                    (ka, kb)
+                } else {
+                    (kb, ka)
+                };
+                pairs.push((ia, ib, shared, g1, g2));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then(line_key_cmp(&a.3, &b.3))
+            .then(line_key_cmp(&a.4, &b.4))
+            .then(a.0.cmp(&b.0))
+            .then(a.1.cmp(&b.1))
+    });
+    // A line's 16 edge pairs keyed by the router's own trial bound (the
+    // tips' L1 distance + stubs, facing pairs first among equal bounds —
+    // see [`route_line`]), indexed by the combo index.
+    let init_layout = PortLayout::new(squares, lines);
+    let trial_keys = |line: &Line| -> Vec<(f32, usize, usize)> {
+        let mut keyed: Vec<(f32, usize, usize)> = Vec::with_capacity(16);
+        let facing = squares
+            .iter()
+            .find(|s| s.id == line.from)
+            .zip(squares.iter().find(|s| s.id == line.to))
+            .map(|(f, t)| facing_pair(f, t));
+        match init_layout.ports_of(line.id) {
+            Some(ports) => {
+                for (ci, (ae, be)) in (0..4_usize)
+                    .flat_map(|ae| (0..4).map(move |be| (ae, be)))
+                    .enumerate()
+                {
+                    let lb = l1(ports.from[ae].tip, ports.to[be].tip) + 2.0 * STUB;
+                    let facing_rank = usize::from(facing.is_none_or(|f| (ae, be) != f));
+                    keyed.push((lb, facing_rank, ci));
+                }
+            }
+            None => keyed.extend((0..16).map(|ci| (f32::MAX, 1usize, ci))),
+        }
+        keyed
+    };
+    let mut budget = REPAIR_BUDGET;
+    for &(ia, ib, _, _, _) in &pairs {
+        let (Some(ba), Some(bb)) = (
+            base.iter().find(|c| c.line_id == ia),
+            base.iter().find(|c| c.line_id == ib),
+        ) else {
+            continue;
+        };
+        let (Some(la), Some(lb)) = (
+            lines.iter().find(|l| l.id == ia),
+            lines.iter().find(|l| l.id == ib),
+        ) else {
+            continue;
+        };
+        let keys_a = trial_keys(la);
+        let keys_b = trial_keys(lb);
+        // The pair's candidates: the 255 non-identity edge-pair
+        // combinations in ascending combined trial bound (the two lines'
+        // bounds summed, facing ranks summed, then the combo indices) —
+        // the repair tries the re-pinnings closest to the greedy choice
+        // first, so the early exit lands on a short route.
+        let mut cands: Vec<(f32, usize, usize, usize)> = Vec::with_capacity(255);
+        for pa in 0..16usize {
+            for pb in 0..16usize {
+                if pa / 4 == ba.from_edge
+                    && pa % 4 == ba.to_edge
+                    && pb / 4 == bb.from_edge
+                    && pb % 4 == bb.to_edge
+                {
+                    continue; // the base configuration itself
+                }
+                cands.push((
+                    keys_a[pa].0 + keys_b[pb].0,
+                    keys_a[pa].1 + keys_b[pb].1,
+                    pa,
+                    pb,
+                ));
+            }
+        }
+        cands.sort_by(|x, y| {
+            x.0
+                .total_cmp(&y.0)
+                .then(x.1.cmp(&y.1))
+                .then(x.2.cmp(&y.2))
+                .then(x.3.cmp(&y.3))
+        });
+        for &(_, _, pa, pb) in &cands {
+            if budget == 0 {
+                return;
+            }
+            budget -= 1;
+            // The candidate: `base` with the two lines re-pinned.
+            let assignment: Vec<PortChoice> = base
+                .iter()
+                .map(|c| {
+                    if c.line_id == ia {
+                        PortChoice {
+                            line_id: ia,
+                            from_edge: pa / 4,
+                            to_edge: pa % 4,
+                        }
+                    } else if c.line_id == ib {
+                        PortChoice {
+                            line_id: ib,
+                            from_edge: pb / 4,
+                            to_edge: pb % 4,
+                        }
+                    } else {
+                        *c
+                    }
+                })
+                .collect();
+            let mut layout = PortLayout::new(squares, lines);
+            respread_uneven_edges(&mut layout, squares, lines, &assignment);
+            let (routed, rchoices) =
+                route_pass(&layout, squares, lines, Some(&assignment), &[]);
+            if routed.iter().all(|r| r.path.is_some())
+                && rule12_holds(&layout, squares, lines, &rchoices)
+            {
+                consider(best, routed_best, &routed, &rchoices, true);
+                // The first (closest-to-greedy) fully-routed canonical
+                // candidate wins — the acceptance then ranks one above
+                // any imperfect best.
+                return;
+            }
+        }
+    }
 }
 
 /// One full routing pass over the document with the given port layout
@@ -2075,9 +2784,11 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
 /// obstacles. With `pins` (the cycle-breaking pass of [`route_all`]),
 /// every pinned line must connect through the given edge pair — the
 /// rule-12 canonical ports the pin names — or it comes back unroutable.
-/// `banned` lists the (rectangle, edge) pairs no line may exit from
-/// (the convergence step's exclusion of the knocked-out lines' tried
-/// edges). Returns the results **in the input order** of `lines`, plus one
+/// `banned` lists the (line, rectangle, edge) triples no exit may use
+/// (the convergence step's per-line exclusion of the knocked-out
+/// lines' tried edges — a triple forbids **that line** from exiting
+/// through the rectangle's edge, the edge stays open to the others).
+/// Returns the results **in the input order** of `lines`, plus one
 /// [`PortChoice`] per routable line (the port edges the route landed
 /// on).
 fn route_pass(
@@ -2085,21 +2796,37 @@ fn route_pass(
     squares: &[Rectangle],
     lines: &[Line],
     pins: Option<&[PortChoice]>,
-    banned: &[(u32, usize)],
+    banned: &[(u32, u32, usize)],
 ) -> (Vec<RoutedLine>, Vec<PortChoice>) {
+    #[cfg(test)]
+    stats::note_pass();
     let mut by_id: Vec<&Rectangle> = squares.iter().collect();
     by_id.sort_by_key(|r| r.id);
-    // The routing order: shortest center-to-center distance first, ties
-    // by line id (the deterministic priority the user confirmed).
+    // The routing order: shortest center-to-center distance first, then
+    // the lines' endpoint-rect geometry (the pure-geometry discriminator
+    // — a relabeling of the line ids ties only true twins, rule 10),
+    // then the line id (the deterministic priority the user confirmed).
     let dist_sq = |l: &Line| match (find_center(&by_id, l.from), find_center(&by_id, l.to)) {
         (Some(p), Some(q)) => (p.x - q.x).powi(2) + (p.y - q.y).powi(2),
         _ => f32::MAX,
+    };
+    let rect_key = |id: u32| -> RectKey {
+        by_id
+            .binary_search_by(|r| r.id.cmp(&id))
+            .map(|i| rect_geom_key(by_id[i]))
+            .unwrap_or((f32::MAX, f32::MAX, f32::MAX, f32::MAX))
     };
     let mut order: Vec<&Line> = lines
         .iter()
         .filter(|l| layout.ports_of(l.id).is_some())
         .collect();
-    order.sort_by(|a, b| dist_sq(a).total_cmp(&dist_sq(b)).then(a.id.cmp(&b.id)));
+    order.sort_by(|a, b| {
+        dist_sq(a)
+            .total_cmp(&dist_sq(b))
+            .then(key_cmp(&rect_key(a.from), &rect_key(b.from)))
+            .then(key_cmp(&rect_key(a.to), &rect_key(b.to)))
+            .then(a.id.cmp(&b.id))
+    });
     let mut routed_obs: Vec<(u32, Vec<egui::Pos2>)> = Vec::new();
     // The rule-15 bend table: every routed line's bends, appended as the
     // lines route (the table the A* bend checks read).
@@ -2109,11 +2836,7 @@ fn route_pass(
     for line in order {
         // Safety: filtered by `ports_of` above.
         let ports = layout.ports_of(line.id).expect("filtered above");
-        let obs = Obstacles {
-            rects: squares,
-            routed: &routed_obs,
-            bends: &rule15_table,
-        };
+        let obs = Obstacles::new(squares, &routed_obs, &rule15_table);
         // The cycle-breaking pin: the edge pair the line must connect
         // through (None in the ordinary passes).
         let pin = pins.and_then(|ps| {
@@ -2128,7 +2851,7 @@ fn route_pass(
                 from_edge,
                 to_edge,
             });
-            rule15_table.extend(rule15_bends_of(&path));
+            rule15_table.extend(rule15_bends_of(&path, squares));
             routed_obs.push((line.id, path.clone()));
             results.push(RoutedLine {
                 id: line.id,

@@ -230,8 +230,14 @@ pub(crate) fn build_screen_svg(
     view: egui::Rect,
     pixel_size: egui::Vec2,
     aids: ScreenAids,
+    routed: Option<&[RoutedLine]>,
 ) -> String {
-    build_svg(squares, view, pixel_size, BuildOptions::screen(aids, lines))
+    build_svg(
+        squares,
+        view,
+        pixel_size,
+        BuildOptions::screen(aids, lines, routed),
+    )
 }
 
 /// What to include in an SVG build (see [`build_svg`]): named options
@@ -263,12 +269,22 @@ pub(crate) struct BuildOptions<'a> {
     /// on-screen builds only), and the color the committed line will
     /// get.
     preview_line: Option<(u32, u32, egui::Color32)>,
+    /// The placed lines' routes: `None` routes them here (the tests and
+    /// the save path); the screen path passes the `ImageView`'s cached
+    /// [`crate::routing::route_all`] result — one routing per document
+    /// geometry, not one per frame (the hover hit tests and the re-raster
+    /// share it).
+    routed: Option<&'a [RoutedLine]>,
 }
 
 impl<'a> BuildOptions<'a> {
     /// The on-screen flavor: grid + the screen aids (see
     /// [`ScreenAids`]), never metadata.
-    fn screen(aids: ScreenAids, lines: &'a [Line]) -> Self {
+    fn screen(
+        aids: ScreenAids,
+        lines: &'a [Line],
+        routed: Option<&'a [RoutedLine]>,
+    ) -> Self {
         Self {
             with_grid: true,
             with_metadata: false,
@@ -278,6 +294,7 @@ impl<'a> BuildOptions<'a> {
             preview: aids.preview,
             pending: aids.pending,
             preview_line: aids.preview_line,
+            routed,
         }
     }
 
@@ -292,6 +309,7 @@ impl<'a> BuildOptions<'a> {
             preview: None,
             pending: None,
             preview_line: None,
+            routed: None,
         }
     }
 }
@@ -423,7 +441,20 @@ pub(crate) fn build_svg(
         preview,
         pending,
         preview_line,
+        routed,
     } = opts;
+    // The routes: the caller's cached result when it has one (the screen
+    // path — one routing per document geometry), else routed here (the
+    // save path and the tests).
+    let routed_owned;
+    let routed = match routed {
+        Some(r) => std::borrow::Cow::Borrowed(r),
+        None => {
+            routed_owned = routing::route_all(squares, lines);
+            std::borrow::Cow::Owned(routed_owned)
+        }
+    };
+    let routed = routed.as_ref();
     // The hover highlight's margin and corner radius in SVG units:
     // `HOVER_HIGHLIGHT_MARGIN_PX` / `HOVER_HIGHLIGHT_RADIUS_PX` are
     // distances in screen pixels, and since the raster is
@@ -476,8 +507,9 @@ pub(crate) fn build_svg(
     // two rectangle centers, below the rectangles — only the part
     // between the borders shows.
     // One routing pass for the whole build (every line below is then a
-    // lookup, not a re-route):
-    let routed = routing::route_all(squares, lines);
+    // lookup, not a re-route) — or the caller's cached routes:
+    // `let routed = routing::route_all(squares, lines);` when none was
+    // passed (the shadowing `routed` above).
     for (line, routed) in lines.iter().zip(routed.iter()) {
         match routed_line(line, routed, squares) {
             Some(fragment) => svg.push_str(&fragment),

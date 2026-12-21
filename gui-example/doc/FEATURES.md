@@ -121,8 +121,10 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     allowed — each gets its own port slot on the shared
     edges, and the lines actually connected to one edge are evenly
     spaced on it (the router re-spaces the connected ports of every
-    uneven edge and re-routes until the spacing is stable).
-    tool's job. A new line gets the **Color** tool's currently selected
+    uneven edge and re-routes until the spacing is stable — rule 15
+    wins where the canonical placement would violate it). The tool only
+    *adds* lines — removing a placed line is the Delete tool's job. A
+    new line gets the **Color** tool's currently selected
 color, and the dashed preview shows it (at 50% opacity) before the
 commit. Placed lines are drawn as `<polyline>` elements below the squares
 in their own color and are saved with the file (the line's color is
@@ -215,7 +217,7 @@ part of the saved metadata). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.3.4`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.3.7`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -456,13 +458,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.3.4"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.3.7"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.3.4"`); otherwise the file name
+  fresh session reads `"not saved — 0.3.7"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -495,7 +497,15 @@ a button.
   edges of both endpoint rectangles, perpendicular exits, 90° bends,
   5-unit clearances to rectangle edges — and no bend within 5 units of
   any rectangle edge — 1-unit clearances between lines, the lines
-  connected to one edge evenly spaced on it, two parallel lines that
+  connected to one edge evenly spaced on it (rule 12 — best-effort on
+  an edge whose canonical placement rule 15 blocks), the returned
+  arrangement the best the router finds — canonical spacing first, then
+  fewer dashed lines, then shorter length — and when the greedy passes
+  dash a line that a non-greedy arrangement could route, a bounded
+  deterministic repair re-pins the contested port groups until the
+  fully-routed arrangement surfaces, the equal spacing
+  within a parallel bundle (rule 9) following from the even port spacing
+  and the preserved bend spacing, two parallel lines that
   bend in the same direction keeping the distance between them after
   the bend (rule 15), the shortest feasible
   path — the 5-unit minimum bend distance is soft and never lengthens

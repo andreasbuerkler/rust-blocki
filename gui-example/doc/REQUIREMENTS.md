@@ -148,7 +148,17 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   lines are routed: the routes are a pure function of the geometry, so
   no ordering of the lines can influence the result. (The router's
   routing order is derived from the geometry itself — it is part of the
-  definition, not an input.)
+  definition, not an input.) Clarified (user-confirmed): a pure
+  function of the geometry means the line **ids**, the line
+  **directions** (which end is `from`), the routing order, and the
+  **colors** never influence the routing — every diagram with the same
+  placement and connections looks the same. The router canonicalizes
+  each line's direction (the canonical `from` is the endpoint rect that
+  comes first in the canonical rect order); the output keeps the
+  canonical orientation — the drawn segments are the same route
+  whichever end the input named `from`. Tie-breaks are geometry-first;
+  ids are the last resort among true twins (lines with the same
+  endpoint rects), and colors are never read.
 - **Rule 11** — If a line can't be routed without crossing another line
   or rectangle edge, the line is considered as unroutable. This line
   shall be drawn as dashed line connected to the center of the
@@ -173,6 +183,13 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   shall have the equal depth, so the after-runs stay at the same
   distance; a bend that never resumes (a corner turn) pins its turn
   column exactly one spacing away from the parallel counterpart's.
+  Scope (user-confirmed): the rule applies within a **bundle** — any
+  two lines sharing a `(rectangle, edge)` stub, exit or arrive (their
+  sets of endpoint edges intersect). Line segments exiting the same
+  rectangle edge are routed parallel with the same distance as long as
+  they can be routed as a bundle; if one line of the bundle bends in a
+  different direction, the remaining lines keep the parallel routing
+  with the same distance.
   Exempt: runs that do not overlap, opposite turn directions,
   after-runs that are not parallel to each other (one line stepped,
   the other cornered), and pairs closer than the line clearance
@@ -202,7 +219,7 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   **never saved**.
 - **S3** — **Versioning:** the metadata stores the saved-file format
   version as `major.minor.patch` (`FILE_FORMAT_VERSION`, currently
-  `0.3.4`) — the constant is bumped with **every change**: the patch
+  `0.3.8`) — the constant is bumped with **every change**: the patch
   component on every change, the minor component when something in the
   saved file changes, the major component only on user request.
 - **S4** — **Load** **replaces** the image (ids `1..n`, lines remapped —

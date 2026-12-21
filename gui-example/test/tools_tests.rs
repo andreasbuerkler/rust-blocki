@@ -51,11 +51,14 @@ fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
         .doc
         .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, endpoints (70, 60) and (90, 60)
     let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // The routes come from the ImageView's cache (the same accessor the
+    // production hit test uses):
+    let routed = image.routed_lines();
     // on the segment (its midpoint) and within tolerance…
-    assert_eq!(image.hit_line(egui::pos2(80.0, 60.0), img_rect), Some(1));
-    assert_eq!(image.hit_line(egui::pos2(80.0, 62.5), img_rect), Some(1));
+    assert_eq!(image.hit_line(egui::pos2(80.0, 60.0), img_rect, &routed), Some(1));
+    assert_eq!(image.hit_line(egui::pos2(80.0, 62.5), img_rect, &routed), Some(1));
     // …but a point beyond `LINE_HIT_PX` (3 px) misses:
-    assert_eq!(image.hit_line(egui::pos2(80.0, 63.5), img_rect), None);
+    assert_eq!(image.hit_line(egui::pos2(80.0, 63.5), img_rect, &routed), None);
 }
 
 #[test]

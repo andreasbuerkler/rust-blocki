@@ -39,7 +39,7 @@ fn apply_load_after_a_partial_load_keeps_ids_unique() {
     // Delete would have removed both.)
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.3.4",
+        "version": "0.3.6",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -93,4 +93,66 @@ fn image_rect_fits_the_window_with_margins() {
     // Each dimension is floored at 10 px:
     let r = image_rect(20.0_f32, 20.0_f32);
     assert!(r.width() >= 10.0_f32 && r.height() >= 10.0_f32);
+}
+
+#[test]
+fn the_route_cache_reuses_one_routing_per_geometry() {
+    // The route cache (the routing performance work): the hover hit
+    // tests and the re-raster share one `route_all` per document
+    // geometry — a frame whose geometry did not change must not touch
+    // the router at all (the `routing::stats` counters: zero
+    // route_pass calls on the hit), and any geometry change re-routes
+    // exactly once.
+    let mut image = image();
+    image.doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(60.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.squares.push(Rectangle {
+        id: 2,
+        center: egui::pos2(100.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image
+        .doc
+        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214));
+    // The first query routes (and caches):
+    crate::routing::stats::reset();
+    let first = image.routed_lines();
+    let (passes, _, _) = crate::routing::stats::get();
+    assert!(passes > 0, "the first routed_lines must route");
+    // The hit: unchanged geometry reuses the cache — zero routing work:
+    for _ in 0..5 {
+        crate::routing::stats::reset();
+        let hit = image.routed_lines();
+        let (passes, lines, astars) = crate::routing::stats::get();
+        assert_eq!(
+            (passes, lines, astars),
+            (0, 0, 0),
+            "a cache hit must not touch the router"
+        );
+        assert_eq!(hit, first, "the cached routes must be identical");
+    }
+    // A geometry change (a drag move) invalidates and re-routes once:
+    image.doc.squares[0].center += egui::vec2(1.0, 0.0);
+    crate::routing::stats::reset();
+    let moved = image.routed_lines();
+    let (passes, _, _) = crate::routing::stats::get();
+    assert!(passes > 0, "a geometry change must re-route");
+    assert_ne!(moved, first);
+    // …and the new geometry is cached too:
+    crate::routing::stats::reset();
+    let _ = image.routed_lines();
+    let (passes, _, _) = crate::routing::stats::get();
+    assert_eq!(passes, 0);
+    // A pure recolor also re-routes (the cache keys the whole geometry,
+    // over-invalidating on purpose — exactness over cleverness):
+    image.doc.set_line_color(1, egui::Color32::BLUE);
+    crate::routing::stats::reset();
+    let _ = image.routed_lines();
+    let (passes, _, _) = crate::routing::stats::get();
+    assert!(passes > 0, "the color change re-routes (conservative key)");
 }

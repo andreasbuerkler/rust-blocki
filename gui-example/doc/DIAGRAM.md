@@ -11,7 +11,7 @@ classDiagram
         +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
         +update_line(ui: Ui, img_rect: Rect, tool: Tool, color: Color32) void
         +update_color(ui: Ui, img_rect: Rect, tool: Tool, color_tool: image_view_ColorTool) void
-        +hit_line(pos: Pos2, img_rect: Rect) Option~u32~
+        +hit_line(pos: Pos2, img_rect: Rect, routed: &[RoutedLine]) Option~u32~
         +update_tool_cursor(ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect], bands_active: bool, tool: Tool) void
     }
     class image_view_ColorTool {
@@ -31,6 +31,11 @@ classDiagram
         -svg_error: Option~String~
         -content_dirty: bool
     }
+    class image_view_RouteCache {
+        -squares: Vec~Rectangle~
+        -lines: Vec~Line~
+        -routed: Vec~RoutedLine~
+    }
     class image_view_InteractionState {
         -panning: bool
         -drag_state: Option~DragState~
@@ -44,7 +49,9 @@ classDiagram
         -doc: Document
         -render: image_view_RenderState
         -interaction: image_view_InteractionState
+        -routes: image_view_RouteCache
         +from_seed(seed: u64) Self
+        +routed_lines() Vec~RoutedLine~
         +show_svg(ui: Ui, img: Rect, tool_frame: image_view_ToolFrame~'_~) void
         +fit_view(img: Rect) f32
         +reraster_if_needed(ui: Ui, raster: Vec2) void
@@ -71,7 +78,8 @@ classDiagram
         -preview: Option~Rectangle~
         -pending: Option~u32~
         -preview_line: Option~(u32, u32, egui::Color32)~
-        +screen(aids: ScreenAids, lines: &'a [Line]) Self
+        -routed: Option~&'a [RoutedLine]~
+        +screen(aids: ScreenAids, lines: &'a [Line], routed: Option~&'a [RoutedLine]~) Self
         +save(lines: &'a [Line]) Self
     }
     class Feedback {
@@ -99,7 +107,7 @@ classDiagram
         -to: [Port; 4]
     }
     class SlotPort {
-        -key: f32
+        -key: (f32, f32)
         -line_id: u32
         -port: Port
     }
@@ -112,9 +120,20 @@ classDiagram
         -rects: &'a [Rectangle]
         -routed: &'a [(u32, Vec~egui::Pos2~
         -bends: &'a [Rule15Bend]
+        -rect_bands: Vec~(egui::Vec2, egui::Vec2)~
+        -segs: Vec~RoutedSeg~
+        +new(rects: &'a [Rectangle], routed: &'a [(u32, Vec~egui::Pos2~, bends: &'a [Rule15Bend]) Self
         +seg_clear(p: Pos2, q: Pos2) bool
         +stub_clear(port: &Port, exit_rect: u32) bool
         +rect(id: u32) Option~&Rectangle~
+    }
+    class RoutedSeg {
+        -a: Pos2
+        -b: Pos2
+        -x0: f32
+        -y0: f32
+        -x1: f32
+        -y1: f32
     }
     class Rule15Bend {
         -point: Pos2
@@ -124,6 +143,7 @@ classDiagram
         -sign: f32
         -after_horiz: bool
         -after_offset: f32
+        -exits: [(u32, usize); 2]
     }
     class Key {
     }
@@ -157,6 +177,13 @@ classDiagram
         -line_id: u32
         -from_edge: usize
         -to_edge: usize
+    }
+    class RouteBest {
+        -unroutable: u32
+        -canonical: bool
+        -length: f32
+        -routes: Vec~RoutedLine~
+        -choices: Vec~PortChoice~
     }
     class Rectangle {
         -id: u32
@@ -321,18 +348,26 @@ classDiagram
         +remove_lines_for_rect(id: u32) void
     }
     image_view_ToolFrame --> image_view_ColorTool
+    image_view_RouteCache --> Rectangle
+    image_view_RouteCache --> Line
+    image_view_RouteCache --> RoutedLine
     image_view_InteractionState --> DragState
     image_view_InteractionState --> RectangleHint
     image_view_InteractionState --> Rectangle
     image_view_ImageView --> Document
     image_view_ImageView --> image_view_RenderState
     image_view_ImageView --> image_view_InteractionState
+    image_view_ImageView --> image_view_RouteCache
+    image_view_ImageView ..> RoutedLine
     ScreenAids --> RectangleHint
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
     SlotPort --> Port
     PortLayout --> LinePorts
+    Obstacles --> RoutedSeg
+    RouteBest --> RoutedLine
+    RouteBest --> PortChoice
     RectangleHint --> Edges
     DragState ..> RectangleHint
     App --> Window

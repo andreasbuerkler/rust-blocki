@@ -18,6 +18,7 @@ fn empty_svg_render_has_grid_only() {
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(1280.0, 1280.0),
         ScreenAids::default(),
+        None,
     );
     assert!(svg.starts_with(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1280\" height=\"1280\" viewBox=\"0.00 0.00 160.00 160.00\">"
@@ -34,6 +35,7 @@ fn empty_svg_render_has_grid_only() {
         egui::Rect::from_min_size(egui::pos2(200.0, 200.0), egui::vec2(100.0, 100.0)),
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
+        None,
     );
     assert!(svg.contains("M210.00 200.00L210.00 300.00"));
 }
@@ -63,6 +65,7 @@ fn svg_hint_highlights_the_hovered_square() {
         view,
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
+        None,
     );
     assert!(svg.contains(base));
     assert!(!svg.contains(hl));
@@ -85,6 +88,7 @@ fn svg_hint_highlights_the_hovered_square() {
             }),
             ..Default::default()
         },
+        None,
     );
     assert!(svg.contains(base));
     assert!(!svg.contains(hl));
@@ -109,6 +113,7 @@ fn svg_hint_highlights_the_hovered_square() {
             }),
             ..Default::default()
         },
+        None,
     );
     assert!(svg.contains(base));
     assert!(!svg.contains(hl));
@@ -135,6 +140,7 @@ fn svg_hint_highlights_the_hovered_square() {
             }),
             ..Default::default()
         },
+        None,
     );
     assert!(svg.contains(base));
     assert!(svg.contains(hl));
@@ -170,6 +176,7 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
             preview: Some(preview),
             ..Default::default()
         },
+        None,
     );
     // the ghost: the same rx as a real square and its derived outline
     // (30% darker than the ghost fill), but 50% fill + stroke opacity
@@ -189,6 +196,7 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
         view,
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
+        None,
     );
     assert!(!svg.contains("fill-opacity"));
     assert!(!svg.contains("stroke-dasharray"));
@@ -225,6 +233,7 @@ fn placed_lines_connect_the_facing_edges_below_the_squares() {
         view,
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
+        None,
     );
     // The diagonal pair is routed orthogonally: rule 13 picks the
     // one-bend L over the tied two-bend Z's — out of sq1's right
@@ -286,19 +295,21 @@ fn lines_sharing_a_square_edge_render_spaced_along_it() {
         view,
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
+        None,
     );
     // The ports on sq1's right edge stay at the even slots (76.67 /
     // 83.33 — not stacked on the midpoint 80); the routes then bend
-    // toward the facing edges of sq2/sq3. Every tied 26.67-unit route
+    // toward the facing edges of sq2/sq3. Every tied 26.67-unit Z route
     // has the same two bends, so rule 13 cannot choose between them;
-    // the centering pass lands the halfway point of each path on the
-    // first bend, 6.67 along (the slide keeps the bends where the
-    // stubs and ports fix them and the tie band allows):
+    // the deterministic tie resolution (rule 10: the canonical
+    // orientation — line 1 flipped to 2→1, since sq2 sits higher —)
+    // lands the bends at x 103.33, and the centering pass keeps each
+    // path's halfway point on a bend (6.67 along the walk):
     assert!(svg.contains(
-        r##"<polyline points="90.00,76.67 96.67,76.67 96.67,70.00 110.00,70.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<polyline points="110.00,70.00 103.33,70.00 103.33,76.67 90.00,76.67" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<polyline points="90.00,83.33 96.67,83.33 96.67,90.00 110.00,90.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<polyline points="90.00,83.33 103.33,83.33 103.33,90.00 110.00,90.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
 }
 
@@ -356,6 +367,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
         view,
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
+        None,
     );
     assert!(svg.contains(
         r##"<polyline points="83.33,90.00 83.33,120.00 110.00,120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
@@ -376,6 +388,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
             line_hint: Some(1),
             ..Default::default()
         },
+        None,
     );
     assert!(svg.contains(
         r##"<polyline points="83.33,90.00 83.33,120.00 110.00,120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
@@ -400,6 +413,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
             line_hint: Some(99),
             ..Default::default()
         },
+        None,
     );
     assert!(!svg.contains("808080"));
     // the saved file never carries the line hint (a screen aid):
@@ -446,6 +460,7 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_along_it() {
         view,
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
+        None,
     );
     assert!(svg.contains(line));
     assert!(!svg.contains(hl));
@@ -460,6 +475,7 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_along_it() {
             line_hint: Some(1),
             ..Default::default()
         },
+        None,
     );
     assert!(svg.contains(line));
     assert!(svg.contains(hl));
@@ -493,6 +509,7 @@ fn a_line_with_a_missing_endpoint_is_skipped() {
         view,
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
+        None,
     );
     assert!(svg.find("<line").is_none());
     assert!(!svg.contains("d6d6d6"));
@@ -521,6 +538,7 @@ fn the_line_tool_pending_and_preview_render_like_screen_aids() {
             preview_line: Some((1, 2, egui::Color32::from_rgb(214, 214, 214))),
             ..Default::default()
         },
+        None,
     );
     // the dashed 50%-opacity preview polyline — the candidate routed
     // through the same router as the placed lines (the diagonal pair:
@@ -642,6 +660,7 @@ fn an_unroutable_line_renders_as_a_dashed_center_to_center_line() {
         view,
         egui::vec2(640.0, 640.0),
         ScreenAids::default(),
+        None,
     );
     // the dashed center-to-center fallback, in the line's color:
     assert!(svg.contains(
@@ -653,3 +672,4 @@ fn an_unroutable_line_renders_as_a_dashed_center_to_center_line() {
             .is_some_and(|i| i < svg.find("<rect").unwrap())
     );
 }
+
