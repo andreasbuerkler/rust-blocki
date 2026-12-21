@@ -1500,9 +1500,14 @@ fn the_rule_12_spacing_survives_a_contested_edge() {
     // every line routes and the canonical spacing holds on the contested
     // edge. (Under the pre-canonicalization input orientation, the same
     // scene dashed a line — the canonical orientation changes which
-    // arrangements are feasible, never the rules.) The output holds
-    // rule 12 on the connected lines, rule 15 on the routed ones, and
-    // is deterministic:
+    // arrangements are feasible, never the rules.) Under the clarified
+    // squeeze clause the scene is only fully routable **with** the
+    // dashed-line retry of rule 11: the greedy order walls line 5 (1→3)
+    // in — every combo sealed by the lines routed before it — and only
+    // the retry's promoted front finds the fully-routed arrangement. The
+    // output holds rule 12 on the connected lines, rule 15 (bend pairs
+    // **and** the squeeze clause) on the routed ones, and is
+    // deterministic:
     let r1 = rect_at(1, 63.0, 103.0, 16.0, 19.0);
     let r2 = rect_at(2, 132.0, 106.0, 18.0, 16.0);
     let r3 = rect_at(3, 133.0, 55.0, 19.0, 18.0);
@@ -1540,8 +1545,11 @@ fn the_rule_12_spacing_survives_a_contested_edge() {
 /// the incoming runs' supporting lines). The exemptions mirror
 /// [`rule15_close_ok`]: no shared stretch, after-runs that are not
 /// parallel (one line stepped, the other cornered), supporting lines
-/// closer than [`LINE_CLEARANCE`], and the collinear case. Returns a
-/// description of the first violation found, if any.
+/// closer than [`LINE_CLEARANCE`], and the collinear case. Then the
+/// clarified **squeeze** clause of the finished shapes: no pair may hold
+/// a two-bend step resuming parallel-adjacent strictly inside the
+/// bundle's port spacing. Returns a description of the first violation
+/// found, if any.
 fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String> {
     let mut all: Vec<(u32, Rule15Bend)> = Vec::new();
     for r in routed {
@@ -1582,6 +1590,24 @@ fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String
                     q.point, b.point, before, after
                 ));
             }
+        }
+    }
+    // The clarified squeeze clause, read off the finished shapes: no
+    // line's two-bend step may resume parallel-adjacent strictly inside
+    // its bundle partner's spacing (the bundle distance = the port
+    // spacing on the shared `(rectangle, edge)`).
+    let paths: Vec<(u32, &Vec<egui::Pos2>)> = routed
+        .iter()
+        .filter_map(|r| r.path.as_ref().map(|p| (r.id, p)))
+        .collect();
+    for (i, (id_a, pa)) in paths.iter().enumerate() {
+        for (j, (id_b, pb)) in paths.iter().enumerate() {
+            if i == j || squeeze_between(pa, pb, squares) {
+                continue;
+            }
+            return Some(format!(
+                "lines {id_a}/{id_b}: a step resumes inside the bundle's spacing ({pa:?} vs {pb:?})"
+            ));
         }
     }
     None
@@ -1999,6 +2025,158 @@ fn the_least_bends_route_on_a_rule15_pinned_column_wins() {
 }
 
 // ---------------------------------------------------------------------------
+// The user's current squares.svg: the rule-15 regression
+// ---------------------------------------------------------------------------
+
+/// The user's current `squares.svg` (v0.3.10): six rectangles and eight
+/// lines — the two twin pairs and the scene whose saved polylines used
+/// to carry the stale four-bend staircase of line `4→2`: the staircase
+/// squeezes the `(rect 3, left edge)` bundle's parallel runs from 10.77
+/// apart to 1.0 after their same-direction bends (and spends four bends
+/// on a two-bend corner of the same length). The dead-end tie-break plus
+/// the rule-15 pinned columns route the pair as two-bend corners whose
+/// turn columns sit exactly one spacing apart; the golden pins the scene
+/// against that regression (the file's polylines were refreshed to the
+/// golden, so the saved picture is the clean route — the staircase stays
+/// pinned as the regression the router must never produce again).
+fn current_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
+    let squares = vec![
+        rect_at(1, -7.89, 8.18, 16.08, 16.08),
+        rect_at(2, -31.995, 39.675, 16.03, 16.03),
+        rect_at(3, 28.615, 58.815, 16.03, 16.03),
+        rect_at(4, 127.54, 34.14, 16.06, 16.06),
+        rect_at(5, 178.51, 58.11, 16.0, 16.0),
+        rect_at(6, 142.235, 7.895, 16.03, 16.03),
+    ];
+    let lines = vec![
+        line(1, 3, 1),
+        line(2, 6, 5),
+        line(3, 4, 5),
+        line(4, 3, 2),
+        line(5, 1, 2),
+        line(6, 4, 6),
+        line(7, 5, 6),
+        line(8, 1, 3),
+    ];
+    (squares, lines)
+}
+
+#[test]
+fn the_current_squares_svg_scene_keeps_the_rule_15_spacing() {
+    let (squares, lines) = current_squares_svg_scene();
+    let routed = route_all(&squares, &lines);
+    // Every line stays routable (the tie-break-off router dashed line 7):
+    for r in &routed {
+        assert!(r.path.is_some(), "line {} must be routable", r.id);
+    }
+    // Rule 15: the parallel spacing survives the bends:
+    assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
+    // The golden routes: line 4→2 is the two-bend corner whose turn
+    // column x = -13.23 sits exactly one spacing (5.3433) from line 3→1's
+    // turn column x = -7.89 — the rule-15 pinned corner; the four-bend
+    // staircase the saved file used to carry is the regression pinned
+    // (the file's polylines now carry this golden route).
+    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -13.23,42.35 -13.23,61.49 20.60,61.49|5:-11.91,16.22 -11.91,37.00 -23.98,37.00|6:134.22,7.89 127.54,7.89 127.54,26.11|7:150.25,7.89 192.51,7.89 192.51,58.11 186.51,58.11|8:-3.87,16.22 -3.87,33.51 28.61,33.51 28.61,50.80";
+    assert_eq!(
+        routes_golden(&routed),
+        GOLDEN,
+        "the current scene's routes changed"
+    );
+}
+
+/// A polyline from coordinate pairs — the test-side counterpart of the
+/// saved polylines' point lists.
+fn pts(list: &[(f32, f32)]) -> Vec<egui::Pos2> {
+    list.iter().map(|&(x, y)| egui::pos2(x, y)).collect()
+}
+
+#[test]
+fn the_squeeze_step_of_the_saved_staircase_is_a_rule_15_violation() {
+    // The saved `squares.svg` pair: line 3→1 and the four-bend staircase
+    // of line 4→2 (rect 3 left-edge bundle, ports 5.3433 apart). The
+    // staircase leaves parallel, steps twice and resumes parallel 1.0
+    // from its partner — inside the bundle's spacing: the clarified
+    // squeeze clause flags it, in both walk directions.
+    let (squares, _) = current_squares_svg_scene();
+    let line1 = pts(&[
+        (-7.89, 16.22),
+        (-7.89, 56.14),
+        (20.60, 56.14),
+    ]);
+    let staircase = pts(&[
+        (-23.98, 42.35),
+        (-18.66, 42.35),
+        (-18.66, 57.14),
+        (14.60, 57.14),
+        (14.60, 61.49),
+        (20.60, 61.49),
+    ]);
+    let routed1 = [(99, line1.clone())];
+    let obs = Obstacles::new(&squares, &routed1, &[]);
+    assert!(
+        !path_rule15_ok(&staircase, &obs),
+        "the staircase must not squeeze into the bundle's spacing"
+    );
+    let routed4 = [(99, staircase.clone())];
+    let obs = Obstacles::new(&squares, &routed4, &[]);
+    assert!(
+        !path_rule15_ok(&line1, &obs),
+        "the verdict must not depend on the walk direction"
+    );
+    // The two-bend corner the router actually routes replaces the
+    // staircase and keeps the spacing: no violation.
+    let corner = pts(&[
+        (-23.98, 42.35),
+        (-13.23, 42.35),
+        (-13.23, 61.49),
+        (20.60, 61.49),
+    ]);
+    let routed1 = [(99, line1)];
+    let obs = Obstacles::new(&squares, &routed1, &[]);
+    assert!(path_rule15_ok(&corner, &obs), "the pinned corner must stay legal");
+}
+
+#[test]
+fn the_squeeze_clause_keeps_steps_away_and_equal_depth_steps_legal() {
+    // A step toward another edge lands farther from the partners than
+    // the bundle spacing: legal. The saved line 1→3 steps (down→right→
+    // down) and resumes 36.5 from line 3→1's runs — far above the 4.02
+    // of their shared rect-1-bottom bundle.
+    let (squares, _) = current_squares_svg_scene();
+    let line1 = pts(&[(-7.89, 16.22), (-7.89, 56.14), (20.60, 56.14)]);
+    let step_away = pts(&[
+        (-3.87, 16.22),
+        (-3.87, 33.51),
+        (28.62, 33.51),
+        (28.62, 50.80),
+    ]);
+    assert!(
+        squeeze_between(&step_away, &line1, &squares),
+        "a step away from the partners stays legal"
+    );
+    // Staggered equal-depth steps: both partners step by the same depth,
+    // the resumed runs keep the 20 of their shared left-edge bundle —
+    // legal; stepping by 5 instead resumes 15 apart — squeezed, flagged.
+    let stepped = pts(&[(0.0, 0.0), (50.0, 0.0), (50.0, 10.0), (100.0, 10.0)]);
+    let same_depth = pts(&[(0.0, 20.0), (50.0, 20.0), (50.0, 30.0), (100.0, 30.0)]);
+    let bad_depth = pts(&[(0.0, 20.0), (50.0, 20.0), (50.0, 25.0), (100.0, 25.0)]);
+    let rects = vec![
+        rect_at(1, -10.0, 10.0, 20.0, 20.0), // right edge carries (0,0) and (0,20)
+        rect_at(2, 110.0, 10.0, 20.0, 20.0), // left edge carries (100,10)
+        rect_at(3, 110.0, 30.0, 20.0, 20.0), // left edge carries (100,30)
+    ];
+    assert!(
+        squeeze_between(&stepped, &same_depth, &rects),
+        "equal-depth staggered steps keep the spacing"
+    );
+    assert!(
+        !squeeze_between(&stepped, &bad_depth, &rects),
+        "a step resuming inside the bundle's spacing is squeezed"
+    );
+}
+
+
+// ---------------------------------------------------------------------------
 // The direction-key primitive (the signum toolchain fix)
 // ---------------------------------------------------------------------------
 
@@ -2027,3 +2205,5 @@ fn the_direction_keys_distinguish_all_four_directions() {
     assert_eq!(sign_of(0.0), 0);
     assert_eq!(sign_of(-0.0), 0);
 }
+
+

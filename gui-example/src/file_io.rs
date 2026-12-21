@@ -45,7 +45,7 @@ use crate::view::clamp_view;
 /// major and minor only ([`check_version`]): a patch bump keeps every
 /// file loadable, a minor or major bump immediately makes files from
 /// the other version unloadable.
-pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 3, 9);
+pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 3, 10);
 
 /// `FILE_FORMAT_VERSION` as the `major.minor.patch` string — the form
 /// the metadata stores and the row-1 label shows.

@@ -58,11 +58,25 @@
 //!    ([`rule15_close_ok`]): the distance between the two lines after
 //!    the bend equals the distance before it (staggered steps with equal
 //!    depth are fine; a bend that never resumes keeps its turn column
-//!    exactly one spacing apart). Every edge pair of the two
-//!    endpoint rectangles is tried (facing pair and lowest lower-bound
-//!    first, with pruning); the cheapest feasible route wins.
+//!    exactly one spacing apart) — plus the clarified **squeeze** clause
+//!    ([`squeeze_between`]): a two-bend step must not resume
+//!    parallel-adjacent inside the bundle's spacing. The clause is read
+//!    on the finished shape by [`path_rule15_ok`] (the step's post-run
+//!    extent is only known there), never as a hop prune. Every edge pair
+//!    of the two endpoint rectangles is tried (facing pair and lowest
+//!    lower-bound first, with pruning); the cheapest feasible route wins.
 //!
-//! 3. **Rule-12 re-spacing** (`respread_uneven_edges`): the slots are
+//! 3. **The dashed-line retry** (the recovery step of [`route_all`]): a
+//!    pass whose greedy order **walls a line in** — every combo sealed by
+//!    the lines routed before it — dashes it. The pass is then re-run with
+//!    the dashed lines routed **first** (before the walls exist) and the
+//!    retry cascades: each retry's own dashed lines join the promoted
+//!    front (bounded by the line count, the promoted set only grows). The
+//!    result with the fewest dashed lines stands (ties keep the earlier
+//!    pass). The promoted lines are the geometry's own dashed lines —
+//!    never an input (rule 10); a pass with no dashed lines pays nothing.
+//!
+//! 4. **Rule-12 re-spacing** (`respread_uneven_edges`): the slots are
 //!    spaced among all the lines that *could* land on an edge, so an
 //!    edge whose slots not every candidate used comes out unevenly
 //!    spaced for the lines actually **connected** to it. After each
@@ -73,7 +87,7 @@
 //!    repeated until the spacing is stable or [`MAX_ROUTING_PASSES`] is
 //!    reached.
 //!
-//! 4. **Convergence** (the cycle-breaking step of [`route_all`]): the
+//! 5. **Convergence** (the cycle-breaking step of [`route_all`]): the
 //!    re-spacing moves ports, which can flip a line's cheapest edge and
 //!    change the groups — a scene whose spacing keeps flip-flopping has
 //!    no fixed point. When a pass's edge choices repeat an earlier
@@ -86,7 +100,7 @@
 //!    lines. The rounds repeat until one output holds rule 12 (bounded
 //!    by [`CONVERGENCE_ROUNDS`], deterministic).
 //!
-//! 5. **Acceptance & repair** ([`consider`], [`repair_pass`]): every
+//! 6. **Acceptance & repair** ([`consider`], [`repair_pass`]): every
 //!    pass's and round's output is a candidate for the returned result,
 //!    ranked by rule-12 canonical spacing first (a canonical result is
 //!    never displaced by a non-canonical one), then — among canonical
@@ -971,17 +985,129 @@ fn rule15_close_ok(
     true
 }
 
+/// The two-bend **steps** of one polyline: the segment the line follows
+/// once its bend is over — for every consecutive bend pair whose second
+/// bend turns back to the first bend's incoming direction. The post-step
+/// run of the step at bend `i` is the segment `poly[i+1] → poly[i+2]`
+/// (the run leaving the resumption bend in the original direction).
+fn steps_of(poly: &[egui::Pos2]) -> Vec<(egui::Pos2, egui::Pos2)> {
+    poly.windows(4)
+        .filter(|w| {
+            // the bend at w[1] turns from din to dout; the bend at w[2]
+            // turns back to din: the step's resumption
+            let din = dir_key((w[1].x - w[0].x, w[1].y - w[0].y));
+            let dout = dir_key((w[2].x - w[1].x, w[2].y - w[1].y));
+            let back = dir_key((w[3].x - w[2].x, w[3].y - w[2].y));
+            din != dout && back == din
+        })
+        .map(|w| (w[2], w[3]))
+        .collect()
+}
+
+/// The bundle spacing of two lines on their shared `(rectangle, edge)`:
+/// the distance between their two ports along that edge — the distance
+/// the bundle runs parallel at there. `None` when the two lines share no
+/// `(rectangle, edge)` (not a bundle) or an endpoint sits on no edge (a
+/// degenerate line — the squeeze clause has no reading for it).
+fn shared_port_distance(
+    a: &[egui::Pos2],
+    b: &[egui::Pos2],
+    rects: &[Rectangle],
+) -> Option<f32> {
+    let ea = [
+        exit_of(a[0], rects).unwrap_or(NO_EXIT),
+        exit_of(a[a.len() - 1], rects).unwrap_or(NO_EXIT),
+    ];
+    let eb = [
+        exit_of(b[0], rects).unwrap_or(NO_EXIT),
+        exit_of(b[b.len() - 1], rects).unwrap_or(NO_EXIT),
+    ];
+    let mut best = None;
+    for &ka in ea.iter() {
+        if ka == NO_EXIT || !eb.contains(&ka) {
+            continue;
+        }
+        let pa = if ea[0] == ka { a[0] } else { a[a.len() - 1] };
+        let pb = if eb[0] == ka { b[0] } else { b[b.len() - 1] };
+        // edges 0/1 run vertical (left/right), 2/3 horizontal: the port
+        // spacing is the coordinate difference along the edge
+        let d = match ka.1 {
+            0 | 1 => (pa.y - pb.y).abs(),
+            _ => (pa.x - pb.x).abs(),
+        };
+        best = Some(best.map_or(d, |m: f32| m.min(d)));
+    }
+    best
+}
+
+/// The clarified rule-15 **squeeze** clause, read off the finished
+/// polylines only (runs, spans, port offsets — never walk directions, so
+/// the verdict is independent of the routing direction): a bundle line's
+/// two-bend step must not resume parallel-adjacent **inside the bundle's
+/// spacing** — closer to a bundle partner's parallel run than the two
+/// lines' ports sit apart on their shared `(rectangle, edge)`. A step
+/// that resumes at the bundle distance (the staggered equal-depth steps)
+/// or farther away (a step toward another edge) stays legal; pairs closer
+/// than [`LINE_CLEARANCE`] (including collinear) are exempt as everywhere
+/// in rule 15.
+fn squeeze_dir(step_line: &[egui::Pos2], partner: &[egui::Pos2], rects: &[Rectangle]) -> bool {
+    let Some(bundle_d) = shared_port_distance(step_line, partner, rects) else {
+        return true; // not a bundle (or degenerate): no reading
+    };
+    for &(a, b) in &steps_of(step_line) {
+        let horiz = (b.y - a.y).abs() < EPS;
+        let (lo, hi) = if horiz {
+            (a.x.min(b.x), a.x.max(b.x))
+        } else {
+            (a.y.min(b.y), a.y.max(b.y))
+        };
+        let off = if horiz { a.y } else { a.x };
+        for w in partner.windows(2) {
+            let (c, d) = (w[0], w[1]);
+            if ((d.y - c.y).abs() < EPS) != horiz {
+                continue; // not parallel to the post-step run
+            }
+            let (clo, chi) = if horiz {
+                (c.x.min(d.x), c.x.max(d.x))
+            } else {
+                (c.y.min(d.y), c.y.max(d.y))
+            };
+            if hi.min(chi) - lo.max(clo) < EPS {
+                continue; // no shared stretch: not parallel-adjacent
+            }
+            let dist = (off - if horiz { c.y } else { c.x }).abs();
+            if dist < LINE_CLEARANCE - EPS {
+                continue; // too close to matter (incl. the collinear case)
+            }
+            if dist < bundle_d - EPS {
+                return false; // squeezed inside the bundle's spacing
+            }
+        }
+    }
+    true
+}
+
+/// Both directions of the squeeze clause between two lines: every step of
+/// `step_line` against `partner`'s runs and every step of `partner`
+/// against `step_line`'s.
+fn squeeze_between(path: &[egui::Pos2], other: &[egui::Pos2], rects: &[Rectangle]) -> bool {
+    squeeze_dir(path, other, rects) && squeeze_dir(other, path, rects)
+}
+
 /// Rule 15 for a **complete** path: every bend of `path` — every interior
 /// point, the stub tips included — whose after-run the complete path
 /// determines keeps the parallel same-direction spacing of the routed
 /// lines **and** of the path's own bends (the search checks the routed
 /// lines' table as it goes; the own-bend pairs are read here, off the
-/// finished shape). The post-routing check of a finished shape (the
+/// finished shape) — plus the clarified **squeeze** clause against every
+/// routed line (the step's post-run extent is only known on the finished
+/// shape, so the clause is read here, at the route's completion, and not
+/// as a hop prune). The post-routing check of a finished shape (the
 /// centering pass slides bends, so its candidates are re-checked with
 /// this).
 fn path_rule15_ok(path: &[egui::Pos2], obs: &Obstacles<'_>) -> bool {
     let own = rule15_bends_of(path, obs.rects);
-    own.iter().all(|q| {
+    let bends_ok = own.iter().all(|q| {
         rule15_close_ok(
             q.point,
             q.horiz,
@@ -1005,7 +1131,12 @@ fn path_rule15_ok(path: &[egui::Pos2], obs: &Obstacles<'_>) -> bool {
                 std::slice::from_ref(b),
             )
         })
-    })
+    });
+    bends_ok
+        && obs
+            .routed
+            .iter()
+            .all(|(_, poly)| squeeze_between(path, poly, obs.rects))
 }
 
 /// The L1 (Manhattan) distance between the two points — the grid's
@@ -1753,7 +1884,7 @@ fn astar(
             };
             // The full hop clear? (step 0 is the origin itself — the
             // empty hop, always clear.)
-            let mut m = if k == 0 {
+            let m = if k == 0 {
                 0
             } else if obs.seg_clear(p, grid.point_of(node_at(k).unwrap())) {
                 k
@@ -2571,7 +2702,48 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
     // The choice vectors seen so far — the cycle detection below.
     let mut seen: Vec<Vec<(u32, usize, usize)>> = Vec::new();
     for pass in 0..MAX_ROUTING_PASSES {
-        let (routed, choices) = route_pass(&layout, squares, lines, None, &[]);
+        let (routed, choices) = route_pass(&layout, squares, lines, None, &[], &[]);
+        // The dashed-line retry: a pass whose greedy order walls a line
+        // in (every combo sealed by the lines routed before it) dashes
+        // it — re-run the pass with the dashed lines routed **first**,
+        // before the walls exist, and cascade: each retry's own dashed
+        // lines join the promoted front (bounded by the line count, the
+        // promoted set only grows). The result with the fewest dashed
+        // lines stands; ties keep the earlier pass (the geometry, not an
+        // input, picked the promoted lines — rule 10).
+        let (routed, choices) = {
+            let dashed_of = |rs: &[RoutedLine]| -> Vec<u32> {
+                rs.iter()
+                    .filter(|r| r.path.is_none())
+                    .map(|r| r.id)
+                    .collect()
+            };
+            let (mut best_routed, mut best_choices) = (routed, choices);
+            let mut best_dashed = dashed_of(&best_routed).len();
+            let mut last_routed = best_routed.clone();
+            let mut promote: Vec<u32> = Vec::new();
+            for _ in 0..lines.len() {
+                let dashed = dashed_of(&last_routed);
+                if dashed.is_empty() || best_dashed == 0 {
+                    break;
+                }
+                for id in dashed {
+                    if !promote.contains(&id) {
+                        promote.push(id);
+                    }
+                }
+                let (retry, retry_choices) =
+                    route_pass(&layout, squares, lines, None, &[], &promote);
+                let retry_dashed = dashed_of(&retry).len();
+                if retry_dashed < best_dashed {
+                    best_routed = retry.clone();
+                    best_choices = retry_choices;
+                    best_dashed = retry_dashed;
+                }
+                last_routed = retry;
+            }
+            (best_routed, best_choices)
+        };
         let canonical = rule12_holds(&layout, squares, lines, &choices);
         consider(&mut best, &mut routed_best, &routed, &choices, canonical);
         if pass + 1 == MAX_ROUTING_PASSES {
@@ -2615,7 +2787,7 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
                 // canonicalises the re-joined groups for the next
                 // pinned round.
                 let pins = (round % 2 == 0).then_some(pinned_choices.as_slice());
-                let (routed, rchoices) = route_pass(&layout, squares, lines, pins, &banned);
+                let (routed, rchoices) = route_pass(&layout, squares, lines, pins, &banned, &[]);
                 let canonical = rule12_holds(&layout, squares, lines, &rchoices);
                 consider(&mut best, &mut routed_best, &routed, &rchoices, canonical);
                 if canonical {
@@ -2942,7 +3114,7 @@ fn repair_pass(
             let mut layout = PortLayout::new(squares, lines);
             respread_uneven_edges(&mut layout, squares, lines, &assignment);
             let (routed, rchoices) =
-                route_pass(&layout, squares, lines, Some(&assignment), &[]);
+                route_pass(&layout, squares, lines, Some(&assignment), &[], &[]);
             if routed.iter().all(|r| r.path.is_some())
                 && rule12_holds(&layout, squares, lines, &rchoices)
             {
@@ -2975,6 +3147,7 @@ fn route_pass(
     lines: &[Line],
     pins: Option<&[PortChoice]>,
     banned: &[(u32, u32, usize)],
+    promote: &[u32],
 ) -> (Vec<RoutedLine>, Vec<PortChoice>) {
     #[cfg(test)]
     stats::note_pass();
@@ -2984,6 +3157,11 @@ fn route_pass(
     // the lines' endpoint-rect geometry (the pure-geometry discriminator
     // — a relabeling of the line ids ties only true twins, rule 10),
     // then the line id (the deterministic priority the user confirmed).
+    // The `promote` ids route **first** (before every other line, in the
+    // same order among themselves): the retry of a pass that dashed
+    // lines sends its knocked-out lines to the front, so they route
+    // before the other lines wall them in (the geometry, not an input,
+    // decides which lines those are — rule 10).
     let dist_sq = |l: &Line| match (find_center(&by_id, l.from), find_center(&by_id, l.to)) {
         (Some(p), Some(q)) => (p.x - q.x).powi(2) + (p.y - q.y).powi(2),
         _ => f32::MAX,
@@ -2999,11 +3177,15 @@ fn route_pass(
         .filter(|l| layout.ports_of(l.id).is_some())
         .collect();
     order.sort_by(|a, b| {
-        dist_sq(a)
-            .total_cmp(&dist_sq(b))
-            .then(key_cmp(&rect_key(a.from), &rect_key(b.from)))
-            .then(key_cmp(&rect_key(a.to), &rect_key(b.to)))
-            .then(a.id.cmp(&b.id))
+        usize::from(!promote.contains(&a.id))
+            .cmp(&usize::from(!promote.contains(&b.id)))
+            .then(
+                dist_sq(a)
+                    .total_cmp(&dist_sq(b))
+                    .then(key_cmp(&rect_key(a.from), &rect_key(b.from)))
+                    .then(key_cmp(&rect_key(a.to), &rect_key(b.to)))
+                    .then(a.id.cmp(&b.id)),
+            )
     });
     let mut routed_obs: Vec<(u32, Vec<egui::Pos2>)> = Vec::new();
     // The rule-15 bend table: every routed line's bends, appended as the

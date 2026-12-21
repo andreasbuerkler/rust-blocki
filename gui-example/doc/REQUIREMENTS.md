@@ -163,6 +163,13 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   or rectangle edge, the line is considered as unroutable. This line
   shall be drawn as dashed line connected to the center of the
   rectangles. An unroutable line is **not** an obstacle for other lines.
+  Clarified (user-confirmed): before a line counts as unroutable, the
+  router retries the pass with the dashed lines routed **first** — a
+  line whose combos are all sealed by the lines routed before it is a
+  routing-order artifact, not geometry — cascading over the retry's own
+  dashed lines (bounded, deterministic; the promoted lines are the
+  geometry's own, rule 10). The result with the fewest dashed lines
+  stands.
 - **Rule 12** — All lines connected to the same rectangles edge must be
   evenly spaced on the edge between the corners. Canonically the
   connected ports sit on the `(rank + 1) / (n + 1)` fractions of the
@@ -190,6 +197,17 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   they can be routed as a bundle; if one line of the bundle bends in a
   different direction, the remaining lines keep the parallel routing
   with the same distance.
+  Clarified (user-confirmed) — the **squeeze** clause: lines exiting or
+  arriving at stubs on rectangle edges always form a bundle and shall
+  be routed parallel with equal distance, independent of the routing
+  direction. A line clearly violates the rule when it is routed
+  parallel from its stub, bends twice, and is routed parallel again
+  **strictly closer** to a bundle partner than the bundle's distance —
+  the port spacing of the two lines on their shared `(rectangle, edge)`.
+  A step that resumes at the bundle distance (the equal-depth staggered
+  steps) or farther away stays legal; the verdict is read off the
+  finished shape (runs, spans, port offsets), never off the walk
+  direction.
   Exempt: runs that do not overlap, opposite turn directions,
   after-runs that are not parallel to each other (one line stepped,
   the other cornered), and pairs closer than the line clearance
@@ -219,7 +237,7 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   **never saved**.
 - **S3** — **Versioning:** the metadata stores the saved-file format
   version as `major.minor.patch` (`FILE_FORMAT_VERSION`, currently
-  `0.3.9`) — the constant is bumped with **every change**: the patch
+  `0.3.10`) — the constant is bumped with **every change**: the patch
   component on every change, the minor component when something in the
   saved file changes, the major component only on user request.
 - **S4** — **Load** **replaces** the image (ids `1..n`, lines remapped —

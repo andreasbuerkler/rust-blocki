@@ -217,7 +217,7 @@ part of the saved metadata). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.3.9`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, currently `0.3.10`), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -458,13 +458,13 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.3.9"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — 0.3.10"`) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.3.9"`); otherwise the file name
+  fresh session reads `"not saved — 0.3.10"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -500,7 +500,10 @@ a button.
   connected to one edge evenly spaced on it (rule 12 — best-effort on
   an edge whose canonical placement rule 15 blocks), the returned
   arrangement the best the router finds — canonical spacing first, then
-  fewer dashed lines, then shorter length — and when the greedy passes
+  fewer dashed lines, then shorter length — a pass that dashed a line
+  is retried with the dashed lines routed first (cascading over the
+  retry's own dashed lines — the recovery for a line the greedy order
+  walled in, rule 11), and when the greedy passes
   dash a line that a non-greedy arrangement could route, a bounded
   deterministic repair re-pins the contested port groups until the
   fully-routed arrangement surfaces, the equal spacing
@@ -508,7 +511,10 @@ a button.
   and the preserved bend spacing, two parallel lines of one
   bundle — lines sharing a `(rectangle, edge)` stub — that bend in the
   same direction keeping the distance between them after the bend
-  (rule 15), the shortest feasible
+  (rule 15 — and a bundle line's two-bend step may never resume
+  parallel-adjacent strictly inside the bundle's port spacing, the
+  clarified squeeze clause, read off the finished shape in either walk
+  direction), the shortest feasible
   path — the 5-unit minimum bend distance is soft and never lengthens
   a route — fewest bends among the equal-length ties (the candidate
    grid carries the **rule-15 pinned turn columns** — the columns the
