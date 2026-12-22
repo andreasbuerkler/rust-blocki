@@ -524,9 +524,13 @@ a button.
    deterministic
   and a pure function of the geometry: independent of the order in
   which the lines are routed, of the line ids, of the lines'
-  directions and of the colors (rule 10 — the router canonicalizes
-  each line's direction and the output keeps the canonical
-  orientation) — and of the sub-precision accumulation of a drag: the
+  directions, of the colors and of the **other line clusters** (rule
+  10 — the router canonicalizes each line's direction and the output
+  keeps the canonical orientation; the scene splits into its
+  line-connected components, each routed alone against the obstacle
+  set — every rect's clearance zone and the earlier components' routes
+  — so a far-away cluster never re-routes another's lines) — and of
+  the sub-precision accumulation of a drag: the
   router first quantizes every square onto the grid precision the file
   format stores (2 decimals — the exact geometry a load rebuilds from
   the saved file), so the picture on screen is the picture the save

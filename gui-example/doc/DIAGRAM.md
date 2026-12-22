@@ -122,7 +122,8 @@ classDiagram
         -bends: &'a [Rule15Bend]
         -rect_bands: Vec~(egui::Vec2, egui::Vec2)~
         -segs: Vec~RoutedSeg~
-        +new(rects: &'a [Rectangle], routed: &'a [(u32, Vec~egui::Pos2~, bends: &'a [Rule15Bend]) Self
+        -frozen: usize
+        +new(rects: &'a [Rectangle], routed: &'a [(u32, Vec~egui::Pos2~, bends: &'a [Rule15Bend], frozen: usize) Self
         +seg_clear(p: Pos2, q: Pos2) bool
         +stub_clear(port: &Port, exit_rect: u32) bool
         +rect(id: u32) Option~&Rectangle~

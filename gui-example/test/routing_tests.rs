@@ -1292,7 +1292,7 @@ fn the_centering_pass_slides_the_middle_segment_and_never_grows() {
     let a = rect_at(1, 40.0, 60.0, 20.0, 20.0);
     let b = rect_at(2, 100.0, 100.0, 20.0, 20.0);
     let squares = [a, b];
-    let obs = Obstacles::new(&squares, &[], &[]);
+    let obs = Obstacles::new(&squares, &[], &[], 0);
     // Segments 50, 30, 40 — total 120, halfway 60 inside the middle
     // segment (bends at 50 and 80, midpoints at 25, 65, 100):
     let z = vec![
@@ -1737,7 +1737,7 @@ fn rule15_reads_the_after_run_off_a_complete_path() {
         egui::pos2(50.0, 30.0),
         egui::pos2(100.0, 30.0),
     ];
-    let obs = Obstacles::new(&[], &[], &bends);
+    let obs = Obstacles::new(&[], &[], &bends, 0);
     assert!(path_rule15_ok(&same_depth, &obs));
     // The same path stepping by 5 instead: the after-runs sit 25 apart,
     // not 20 — flagged:
@@ -1948,10 +1948,15 @@ fn the_user_scene_routes_within_the_work_budget() {
     // The deterministic work budget (the regression guard for the
     // routing performance work): one route_all over the user's scene
     // must not exceed these call counts. The bound is the level the
-    // pre-optimization router hit — every optimization must keep it
-    // at or below, never above.
+    // router hits — every optimization must keep it at or below, never
+    // above. The component split (each line-connected component runs
+    // its own convergence sequence) doubles the route_pass count for
+    // this two-component scene — 4 passes per component, 8 total —
+    // while the route_line count stays put: each pass routes half the
+    // lines, but there are twice as many passes (4 lines x 8 passes =
+    // 8 lines x 4 passes = 32).
     assert!(
-        passes <= 4,
+        passes <= 8,
         "route_pass calls exceeded the budget: {passes}"
     );
     assert!(
@@ -2091,8 +2096,17 @@ fn the_squares_svg_staircase_scene_keeps_the_rule_15_spacing() {
     // geometry quantization flipped it off the rect-2-right corner — the
     // squeeze regression the old golden pinned is pinned by the
     // shape-based test above, not by this routing); every edge's
-    // connected lines sit on the canonical even spacing.
-    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-31.99,47.69 -31.99,59.11 -10.22,59.11 -10.22,61.49 20.60,61.49|5:-11.91,16.22 -11.91,39.67 -23.98,39.67|6:134.22,7.90 127.54,7.90 127.54,26.11|7:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|8:-3.87,16.22 -3.87,33.51 28.62,33.51 28.62,50.80";
+    // connected lines sit on the canonical even spacing. Line 4's turn
+    // column moved -10.22 → -8.25 (and its run row 59.11 → 57.14) on the
+    // component split: the old 59.11 row was the +1.0 hug coordinate of
+    // the **red** line 7's point (192.51, 58.11) — ~200 units away in x,
+    // only in the grid because the single-pass router hugged every routed
+    // line. Line 4's L-shape is length-invariant in its corner (any
+    // (x, y) sums to 66.39), so the two corners are equal-cost and the
+    // grid's row order alone picked between them. The frozen carryover
+    // routes now stay out of the grid (locality), so the far-away red hug
+    // row is gone and line 4 takes the equal-cost component-local corner.
+    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-31.99,47.69 -31.99,57.14 -8.25,57.14 -8.25,61.49 20.60,61.49|5:-11.91,16.22 -11.91,39.67 -23.98,39.67|6:134.22,7.90 127.54,7.90 127.54,26.11|7:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|8:-3.87,16.22 -3.87,33.51 28.62,33.51 28.62,50.80";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -2128,13 +2142,13 @@ fn the_squeeze_step_of_the_saved_staircase_is_a_rule_15_violation() {
         (20.60, 61.49),
     ]);
     let routed1 = [(99, line1.clone())];
-    let obs = Obstacles::new(&squares, &routed1, &[]);
+    let obs = Obstacles::new(&squares, &routed1, &[], 0);
     assert!(
         !path_rule15_ok(&staircase, &obs),
         "the staircase must not squeeze into the bundle's spacing"
     );
     let routed4 = [(99, staircase.clone())];
-    let obs = Obstacles::new(&squares, &routed4, &[]);
+    let obs = Obstacles::new(&squares, &routed4, &[], 0);
     assert!(
         !path_rule15_ok(&line1, &obs),
         "the verdict must not depend on the walk direction"
@@ -2148,7 +2162,7 @@ fn the_squeeze_step_of_the_saved_staircase_is_a_rule_15_violation() {
         (20.60, 61.49),
     ]);
     let routed1 = [(99, line1)];
-    let obs = Obstacles::new(&squares, &routed1, &[]);
+    let obs = Obstacles::new(&squares, &routed1, &[], 0);
     assert!(path_rule15_ok(&corner, &obs), "the pinned corner must stay legal");
 }
 
@@ -2381,4 +2395,108 @@ fn quantize_squares_rebuilds_the_file_round_trip_geometry() {
     let qq = quantize_squares(&[q])[0];
     assert_eq!(qq.center.x.to_bits(), q.center.x.to_bits(), "idempotent (x)");
     assert_eq!(qq.center.y.to_bits(), q.center.y.to_bits(), "idempotent (y)");
+}
+
+// ---------------------------------------------------------------------------
+// The on-disk squares.svg placement: the components route locally. The red
+// cluster used to reach the blue one through the shared repair budget and
+// the all-lines candidate boards, so the blue line 8 (1->3) came out
+// unrouted (a dashed line) on this placement.
+// ---------------------------------------------------------------------------
+
+/// The scene of the user's on-disk `squares.svg` (v0.3.11): rect 3 moved
+/// directly below rect 1. Centers from the saved file's rect corners. The
+/// two line-disconnected components — the blue rects 1-3 with lines 1, 4,
+/// 5, 8 and the red rects 4-6 with lines 2, 3, 6, 7 — sit ~100 units
+/// apart, so neither may influence the other's routing.
+fn disk_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
+    let squares = vec![
+        rect_at(1, -7.89, 8.18, 16.08, 16.08),
+        rect_at(2, -31.995, 39.675, 16.03, 16.03),
+        rect_at(3, -3.925, 43.405, 16.03, 16.03),
+        rect_at(4, 127.54, 34.14, 16.06, 16.06),
+        rect_at(5, 178.51, 58.11, 16.0, 16.0),
+        rect_at(6, 142.235, 7.895, 16.03, 16.03),
+    ];
+    let lines = vec![
+        line(1, 3, 1),
+        line(2, 6, 5),
+        line(3, 4, 5),
+        line(4, 3, 2),
+        line(5, 1, 2),
+        line(6, 4, 6),
+        line(7, 5, 6),
+        line(8, 1, 3),
+    ];
+    (squares, lines)
+}
+
+#[test]
+fn the_disk_squares_svg_scene_routes_every_line() {
+    // The user-reported placement (rect 3 directly below rect 1): every
+    // line routes — the blue line 8 (1->3) included — and the invariant
+    // set holds.
+    let (squares, lines) = disk_squares_svg_scene();
+    let routed = route_all(&squares, &lines);
+    for r in &routed {
+        let path = r
+            .path
+            .as_ref()
+            .expect("every line routable (the blue line 8 included)");
+        assert_well_formed(path, &squares);
+    }
+    assert_eq!(
+        port_spacing_problem(&routed, &lines, &squares),
+        None,
+        "rule 12 violated"
+    );
+    assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
+    // The golden: the blue lines (1, 4, 5, 8) on their blue-only picture
+    // and the red lines (2, 3, 6, 7) on their red-only picture — the
+    // locality property pinned by `the_far_apart_components_route_locally`.
+    const GOLDEN: &str = "1:-7.89,16.22 -7.89,26.45 -6.60,26.45 -6.60,35.39|2:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,39.67 -17.96,39.67 -17.96,43.40 -11.94,43.40|5:-15.93,8.18 -31.99,8.18 -31.99,31.66|6:134.22,7.90 127.54,7.90 127.54,26.11|7:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|8:0.15,8.18 6.15,8.18 6.15,22.49 -1.25,22.49 -1.25,35.39";
+    assert_eq!(
+        routes_golden(&routed),
+        GOLDEN,
+        "the on-disk scene's routes changed"
+    );
+}
+
+#[test]
+fn the_far_apart_components_route_locally() {
+    // The user's invariant: the red rectangles sit far from the blue ones
+    // and must not affect the blue routing (and, symmetrically, the blue
+    // must not affect the red). Each component's routes are exactly the
+    // ones routing it **alone**: the far-away component neither binds
+    // clearance (it is ~100 units off) nor joins the grid (the frozen
+    // carryover routes stay out of the hug coordinates), so a component's
+    // picture is a pure function of its own geometry.
+    let (squares, lines) = disk_squares_svg_scene();
+    let full = route_all(&squares, &lines);
+    // The blue component alone (rects 1-3, lines 1, 4, 5, 8).
+    let blue_sq: Vec<Rectangle> = squares.iter().filter(|s| s.id <= 3).cloned().collect();
+    let blue_ln: Vec<Line> = lines
+        .iter()
+        .filter(|l| matches!(l.id, 1 | 4 | 5 | 8))
+        .copied()
+        .collect();
+    let blue_only = route_all(&blue_sq, &blue_ln);
+    // The red component alone (rects 4-6, lines 2, 3, 6, 7).
+    let red_sq: Vec<Rectangle> = squares.iter().filter(|s| s.id >= 4).cloned().collect();
+    let red_ln: Vec<Line> = lines
+        .iter()
+        .filter(|l| matches!(l.id, 2 | 3 | 6 | 7))
+        .copied()
+        .collect();
+    let red_only = route_all(&red_sq, &red_ln);
+    // Every blue line: the full scene's route == the blue-only route.
+    for bl in &blue_only {
+        let fr = full.iter().find(|r| r.id == bl.id).expect("blue line in the full scene");
+        assert_eq!(fr.path, bl.path, "blue line {} moved with the red component", bl.id);
+    }
+    // Every red line: the full scene's route == the red-only route.
+    for rl in &red_only {
+        let fr = full.iter().find(|r| r.id == rl.id).expect("red line in the full scene");
+        assert_eq!(fr.path, rl.path, "red line {} moved with the blue component", rl.id);
+    }
 }

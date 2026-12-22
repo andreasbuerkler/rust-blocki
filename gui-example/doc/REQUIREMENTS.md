@@ -158,7 +158,12 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   canonical orientation — the drawn segments are the same route
   whichever end the input named `from`. Tie-breaks are geometry-first;
   ids are the last resort among true twins (lines with the same
-  endpoint rects), and colors are never read.
+  endpoint rects), and colors are never read. Clarified
+  (user-confirmed): the scene splits into its **line-connected
+  components**, and each component's routes are a pure function of its
+  own geometry plus whatever physically binds it (the clearance zones
+  and routes that intersect its corridor) — **far-apart, unconnected
+  rectangles and lines can never influence another component's routes**.
 - **Rule 11** — If a line can't be routed without crossing another line
   or rectangle edge, the line is considered as unroutable. This line
   shall be drawn as dashed line connected to the center of the

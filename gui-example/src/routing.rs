@@ -15,7 +15,16 @@
 //! grid precision the file format stores (see [`quantize_squares`]) —
 //! the display and the save then always route the same, rounded scene,
 //! and the routing can never depend on the sub-precision accumulation of
-//! a drag. It runs in passes:
+//! a drag. [`route_all`] splits the scene into its **line-connected
+//! components** — the rects a chain of lines links (`line_components`) —
+//! and runs the pipeline below **per component** (`route_component`):
+//! the components share nothing but the obstacle set (every rect of the
+//! scene binds its clearance zone for every route, and the final routes
+//! of the components routed before bind theirs as frozen line obstacles —
+//! the crossing-line detours), never any search state, so a far-away
+//! component never moves another's routes (locality — a component's
+//! picture is a pure function of its own geometry plus the geometry that
+//! physically binds it, rule 10). It runs in passes:
 //!
 //! 1. **Ports** ([`PortLayout`]): every line gets a candidate port on
 //!    *every* edge of *both* of its endpoint rectangles — the ports on a
@@ -661,6 +670,17 @@ struct Obstacles<'a> {
     /// The routed polylines flattened into their segments, each with
     /// its AABB — the [`seg_clear`] pre-filter (see there).
     segs: Vec<RoutedSeg>,
+    /// The number of **leading** `routed` entries that are frozen
+    /// carryover routes — the final routes of the components routed
+    /// before this one in [`route_all`]. They bind their clearance and
+    /// their passability like any routed line, but they never join the
+    /// grid's hug coordinates: the grid of this component's search
+    /// stays the grid of the component alone, so a far-away frozen
+    /// route cannot renumber the nodes and shift the tie-breaks of
+    /// this component's picture (the components are line-disconnected,
+    /// so the frozen routes share no rectangle — and no bundle — with
+    /// this component's lines anyway).
+    frozen: usize,
 }
 
 /// One flattened routed segment with its axis-aligned bounding box —
@@ -679,11 +699,17 @@ struct RoutedSeg {
 
 impl<'a> Obstacles<'a> {
     /// Build the obstacle set: the flattened routed segments and the
-    /// precomputed rectangle bands (see the struct docs).
+    /// precomputed rectangle bands (see the struct docs). `frozen` is
+    /// the number of leading `routed` entries that are frozen carryover
+    /// routes (see the field docs) — they bind their clearance like any
+    /// routed line, but they stay out of the grid's hug coordinates;
+    /// [`route_pass`] passes the component's frozen count, the unit
+    /// tests pass 0.
     fn new(
         rects: &'a [Rectangle],
         routed: &'a [(u32, Vec<egui::Pos2>)],
         bends: &'a [Rule15Bend],
+        frozen: usize,
     ) -> Self {
         let rect_bands = rects
             .iter()
@@ -721,6 +747,7 @@ impl<'a> Obstacles<'a> {
             bends,
             rect_bands,
             segs,
+            frozen,
         }
     }
 
@@ -1274,10 +1301,22 @@ impl Grid {
             ys.push((rect.min.y - RECT_CLEARANCE, false));
             ys.push((rect.max.y + RECT_CLEARANCE, false));
         }
-        for (_, poly) in obs.routed {
+        for (ri, (_, poly)) in obs.routed.iter().enumerate() {
+            // The frozen carryover routes (the components routed before
+            // this one) stay out of the grid's coordinates: they bind
+            // their clearance through the passability below and the
+            // segment checks, but hugging them would renumber every
+            // node of this component's grid and shift the tie-breaks
+            // of the search — a far-away frozen route must not move
+            // this component's picture (they share no rectangle, so
+            // their rule-15 pinned coordinates below would be skipped
+            // anyway).
+            if ri < obs.frozen {
+                continue;
+            }
+            // Hug a routed line at the clearance: the parallel lines
+            // and the corner wraps around its points.
             for p in poly {
-                // Hug a routed line at the clearance: the parallel lines
-                // and the corner wraps around its points.
                 xs.push((p.x - LINE_CLEARANCE, false));
                 xs.push((p.x + LINE_CLEARANCE, false));
                 ys.push((p.y - LINE_CLEARANCE, false));
@@ -2632,6 +2671,20 @@ const REPAIR_BUDGET: usize = 64;
 /// app consumes (the SVG build, the line hit tests and the Line tool's
 /// preview all go through it).
 ///
+/// The lines are routed **per line-connected component** (the rects a
+/// chain of lines links — [`line_components`]): each component runs the
+/// whole pipeline below alone ([`route_component`]), with every
+/// rectangle of the scene and the final routes of the components routed
+/// before it (the shortest connection first — the frozen-obstacle order
+/// mirrors the global shortest-first semantics) in its obstacle set.
+/// The components share nothing but the obstacle set — not the passes,
+/// not the convergence rounds, not the repair budget, not the
+/// acceptance — so a component's result is exactly the one routing it
+/// alone against those obstacles would give: deleting or moving a
+/// far-away component never changes a component's routes (locality —
+/// the routing of one cluster is a pure function of its own geometry
+/// plus the geometry that physically binds it, rule 10).
+///
 /// The lines are routed one by one in the fixed order — shortest
 /// center-to-center distance first, ties by line id — each against the
 /// rectangles and the already-routed lines as obstacles (see
@@ -2744,6 +2797,168 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
     // segments — is the same route whichever end the input named `from`).
     let lines = canonical_orientations(squares, lines);
     let lines = lines.as_slice();
+    // Locality: the lines split into their line-connected components —
+    // the rects a chain of lines links ([`line_components`]) — and each
+    // component runs the whole pipeline below **alone**
+    // ([`route_component`]): its own passes, convergence rounds, repair
+    // budget and acceptance. The components share nothing but the
+    // obstacle set — every rectangle of the scene binds its clearance
+    // zone for every route (rules 1 and 2), and each component routes
+    // against the **final routes of the components routed before it**
+    // (frozen line obstacles — the crossing-line detour semantics, the
+    // shortest connection first): a component's result is exactly the
+    // one routing it alone against those obstacles would give. Deleting
+    // or moving a far-away component therefore never changes a
+    // component's routes (the squares.svg red cluster influenced the
+    // blue one through the shared repair budget and the all-lines
+    // candidate boards — that dependency is gone by construction).
+    let mut out: Vec<Option<RoutedLine>> = vec![None; lines.len()];
+    // The previous components' final routes — the frozen line obstacles
+    // of the components routed after them (an unroutable line has no
+    // path and stays no obstacle — rule 11).
+    let mut frozen: Vec<(u32, Vec<egui::Pos2>)> = Vec::new();
+    for comp in line_components(squares, lines) {
+        let comp_lines: Vec<Line> = comp.iter().map(|&i| lines[i]).collect();
+        let routed = route_component(squares, &comp_lines, &frozen);
+        // `route_component` returns its lines in input order — the
+        // scatter back to the global input order is positional.
+        for (pos, &gi) in comp.iter().enumerate() {
+            out[gi] = Some(routed[pos].clone());
+        }
+        for r in &routed {
+            if let Some(path) = &r.path {
+                frozen.push((r.id, path.clone()));
+            }
+        }
+    }
+    out.into_iter()
+        .map(|r| r.expect("every line is routed by its component"))
+        .collect()
+}
+
+/// The line-connected components of the scene: the rects a chain of
+/// lines links, with every line attached to the component of its
+/// (existing) endpoint rects. Returns the line **indices** (into the
+/// input `lines`) per component, ascending within a component, the
+/// components ordered by their **routing key** — the same geometry-first
+/// discriminator the line order of [`route_pass`] uses, read per
+/// component: the smallest center-to-center distance of the component's
+/// lines first (the component holding the globally shortest connection
+/// routes first — the frozen-obstacle order mirrors the global
+/// shortest-first semantics), then the component's geometry-first line
+/// key, then the line id (the last resort among true twins, rule 10). A
+/// line with one missing endpoint rect joins the existing one's
+/// component; a line whose endpoint rects are **both** missing forms a
+/// singleton component (it routes unroutable wherever it sits — the
+/// component carries no rect at all, and its distance key is maximal,
+/// so it routes last). Every input line lands in exactly one component.
+fn line_components(squares: &[Rectangle], lines: &[Line]) -> Vec<Vec<usize>> {
+    // Union-find over the rects the lines touch: a line links its
+    // endpoint rects. The line ids and the colors never enter (rule 10).
+    let mut parent: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    for l in lines {
+        for id in [l.from, l.to] {
+            if squares.iter().any(|r| r.id == id) {
+                parent.entry(id).or_insert(id);
+            }
+        }
+    }
+    fn find(parent: &mut std::collections::HashMap<u32, u32>, id: u32) -> u32 {
+        let mut root = id;
+        while parent[&root] != root {
+            root = parent[&root];
+        }
+        let mut cur = id;
+        while cur != root {
+            let next = parent[&cur];
+            parent.insert(cur, root);
+            cur = next;
+        }
+        root
+    }
+    for l in lines {
+        let (fa, fb) = (
+            squares.iter().any(|r| r.id == l.from),
+            squares.iter().any(|r| r.id == l.to),
+        );
+        if fa && fb {
+            let (ra, rb) = (find(&mut parent, l.from), find(&mut parent, l.to));
+            if ra != rb {
+                // The smaller id becomes the root — deterministic.
+                let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
+                parent.insert(hi, lo);
+            }
+        }
+    }
+    // The components: the line indices per rect root, plus one singleton
+    // per line whose endpoint rects are both missing.
+    let mut comps: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+    let mut singletons: Vec<Vec<usize>> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let (fa, fb) = (
+            squares.iter().any(|r| r.id == l.from),
+            squares.iter().any(|r| r.id == l.to),
+        );
+        match (fa, fb) {
+            (true, _) => comps.entry(find(&mut parent, l.from)).or_default().push(i),
+            (false, true) => comps.entry(find(&mut parent, l.to)).or_default().push(i),
+            (false, false) => singletons.push(vec![i]),
+        }
+    }
+    let mut list: Vec<Vec<usize>> = comps.into_values().collect();
+    list.extend(singletons);
+    // The routing key per component (see the doc): the smallest
+    // center-to-center distance of the component's lines (a line with a
+    // missing endpoint rect contributes the maximal distance), then the
+    // component's geometry-first line key, then the smallest line id.
+    let center_of = |id: u32| squares.iter().find(|r| r.id == id).map(|r| r.center);
+    let dist_sq_of = |l: &Line| match (center_of(l.from), center_of(l.to)) {
+        (Some(p), Some(q)) => (p.x - q.x).powi(2) + (p.y - q.y).powi(2),
+        _ => f32::MAX,
+    };
+    let rect_key = |id: u32| -> RectKey {
+        squares
+            .iter()
+            .find(|r| r.id == id)
+            .map_or((f32::MAX, f32::MAX, f32::MAX, f32::MAX), rect_geom_key)
+    };
+    let line_gk = |l: &Line| (rect_key(l.from), rect_key(l.to));
+    let key_of = |comp: &Vec<usize>| -> (f32, (RectKey, RectKey), u32) {
+        let ls: Vec<&Line> = comp.iter().map(|&i| &lines[i]).collect();
+        let min_dist = ls.iter().map(|l| dist_sq_of(l)).fold(f32::MAX, f32::min);
+        let min_gk = ls
+            .iter()
+            .map(|l| line_gk(l))
+            .min_by(|a, b| line_key_cmp(a, b))
+            .unwrap_or(((f32::MAX, f32::MAX, f32::MAX, f32::MAX), (f32::MAX, f32::MAX, f32::MAX, f32::MAX)));
+        let min_id = ls.iter().map(|l| l.id).min().unwrap_or(u32::MAX);
+        (min_dist, min_gk, min_id)
+    };
+    list.sort_by(|a, b| {
+        let (ka, kb) = (key_of(a), key_of(b));
+        ka.0
+            .total_cmp(&kb.0)
+            .then(line_key_cmp(&ka.1, &kb.1))
+            .then(ka.2.cmp(&kb.2))
+    });
+    list
+}
+
+/// The routing pipeline for one line-connected component (the body of
+/// [`route_all`] below the component split): the passes, the convergence
+/// rounds, the repair and the acceptance run over the component's lines
+/// alone — with **every** rectangle of the scene and the `frozen` routes
+/// (the final routes of the components routed before this one) in the
+/// obstacle set, so the other components' rects keep binding their
+/// clearance zones and their routes keep detouring each other without
+/// sharing any search state (the repair budget, the candidate boards and
+/// the acceptance are component-local). Returns the results **in the
+/// input order** of `lines`.
+fn route_component(
+    squares: &[Rectangle],
+    lines: &[Line],
+    frozen: &[(u32, Vec<egui::Pos2>)],
+) -> Vec<RoutedLine> {
     let mut layout = PortLayout::new(squares, lines);
     // The best result seen across all passes and convergence rounds —
     // the rank of [`consider`] (deterministic: the first candidate of
@@ -2762,7 +2977,7 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
     // epilogue below only fires when they did not.
     let mut rounds_ran = false;
     for pass in 0..MAX_ROUTING_PASSES {
-        let (routed, choices) = route_pass(&layout, squares, lines, None, &[], &[]);
+        let (routed, choices) = route_pass(&layout, squares, lines, None, &[], &[], frozen);
         // The dashed-line retry: a pass whose greedy order walls a line
         // in (every combo sealed by the lines routed before it) dashes
         // it — re-run the pass with the dashed lines routed **first**,
@@ -2793,7 +3008,7 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
                     }
                 }
                 let (retry, retry_choices) =
-                    route_pass(&layout, squares, lines, None, &[], &promote);
+                    route_pass(&layout, squares, lines, None, &[], &promote, frozen);
                 let retry_dashed = dashed_of(&retry).len();
                 if retry_dashed < best_dashed {
                     best_routed = retry.clone();
@@ -2827,6 +3042,7 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
                 choices,
                 &mut best,
                 &mut routed_best,
+                frozen,
             );
             rounds_ran = true;
             break;
@@ -2855,6 +3071,7 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
             last_choices,
             &mut best,
             &mut routed_best,
+            frozen,
         );
     }
     // The repair: the passes and the rounds route greedily, so a best
@@ -2876,7 +3093,7 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
         // mutably (the repair's candidates feed the same acceptance).
         let base = routed_best.as_ref().map(|rb| rb.choices.clone());
         if let Some(base) = base {
-            repair_pass(squares, lines, &base, &mut best, &mut routed_best);
+            repair_pass(squares, lines, &base, &mut best, &mut routed_best, frozen);
         }
     }
     best.map(|b| b.routes).expect("the pass loop ran at least once")
@@ -2904,6 +3121,7 @@ fn convergence_rounds(
     pinned_choices: Vec<PortChoice>,
     best: &mut Option<RouteBest>,
     routed_best: &mut Option<RouteBest>,
+    frozen: &[(u32, Vec<egui::Pos2>)],
 ) {
     let mut pinned_choices = pinned_choices;
     // The (line, rectangle, edge) triples a knocked-out line may not
@@ -2922,7 +3140,7 @@ fn convergence_rounds(
         // then canonicalises the re-joined groups for the next pinned
         // round.
         let pins = (round % 2 == 0).then_some(pinned_choices.as_slice());
-        let (routed, rchoices) = route_pass(layout, squares, lines, pins, &banned, &[]);
+        let (routed, rchoices) = route_pass(layout, squares, lines, pins, &banned, &[], frozen);
         let canonical = rule12_holds(layout, squares, lines, &rchoices);
         consider(best, routed_best, &routed, &rchoices, canonical);
         if canonical {
@@ -3066,6 +3284,7 @@ fn repair_pass(
     base: &[PortChoice],
     best: &mut Option<RouteBest>,
     routed_best: &mut Option<RouteBest>,
+    frozen: &[(u32, Vec<egui::Pos2>)],
 ) {
     // The line pairs sharing a (rectangle, edge) endpoint in `base`,
     // most shared endpoints first. The order after that is the pair's
@@ -3216,7 +3435,7 @@ fn repair_pass(
             let mut layout = PortLayout::new(squares, lines);
             respread_uneven_edges(&mut layout, squares, lines, &assignment);
             let (routed, rchoices) =
-                route_pass(&layout, squares, lines, Some(&assignment), &[], &[]);
+                route_pass(&layout, squares, lines, Some(&assignment), &[], &[], frozen);
             if routed.iter().all(|r| r.path.is_some())
                 && rule12_holds(&layout, squares, lines, &rchoices)
             {
@@ -3233,7 +3452,11 @@ fn repair_pass(
 /// One full routing pass over the document with the given port layout
 /// and optional edge pins: the lines routed shortest-direct-distance
 /// first, each against the rectangles and the already-routed lines as
-/// obstacles. With `pins` (the cycle-breaking pass of [`route_all`]),
+/// obstacles. `frozen` seeds the obstacle set with the final routes of
+/// the line-disconnected components routed before this pass's component
+/// in [`route_all`] — they bind their clearance like routed lines (the
+/// detour semantics) without being re-routed here. With `pins` (the
+/// cycle-breaking pass of [`route_all`]),
 /// every pinned line must connect through the given edge pair — the
 /// rule-12 canonical ports the pin names — or it comes back unroutable.
 /// `banned` lists the (line, rectangle, edge) triples no exit may use
@@ -3250,6 +3473,7 @@ fn route_pass(
     pins: Option<&[PortChoice]>,
     banned: &[(u32, u32, usize)],
     promote: &[u32],
+    frozen: &[(u32, Vec<egui::Pos2>)],
 ) -> (Vec<RoutedLine>, Vec<PortChoice>) {
     #[cfg(test)]
     stats::note_pass();
@@ -3289,7 +3513,15 @@ fn route_pass(
                     .then(a.id.cmp(&b.id)),
             )
     });
-    let mut routed_obs: Vec<(u32, Vec<egui::Pos2>)> = Vec::new();
+    // The frozen routes (the final routes of the components routed
+    // before this one in [`route_all`]) seed the obstacle set: they bind
+    // their clearance like any routed line (the crossing-line detours),
+    // without being re-routed here. Their bends never join the rule-15
+    // table — a bundle is a pair of lines sharing a (rectangle, edge),
+    // and the frozen routes share no rectangle with this component's
+    // lines (the components are line-disconnected), so no bundle pairs
+    // with them exist.
+    let mut routed_obs: Vec<(u32, Vec<egui::Pos2>)> = frozen.to_vec();
     // The rule-15 bend table: every routed line's bends, appended as the
     // lines route (the table the A* bend checks read).
     let mut rule15_table: Vec<Rule15Bend> = Vec::new();
@@ -3298,7 +3530,7 @@ fn route_pass(
     for line in order {
         // Safety: filtered by `ports_of` above.
         let ports = layout.ports_of(line.id).expect("filtered above");
-        let obs = Obstacles::new(squares, &routed_obs, &rule15_table);
+        let obs = Obstacles::new(squares, &routed_obs, &rule15_table, frozen.len());
         // The cycle-breaking pin: the edge pair the line must connect
         // through (None in the ordinary passes).
         let pin = pins.and_then(|ps| {
