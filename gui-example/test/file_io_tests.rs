@@ -10,6 +10,16 @@ use super::*;
 use crate::model::tests::sample_rectangle;
 use crate::svg::{ScreenAids, build_screen_svg};
 
+/// The hand-written fixtures below carry the placeholder `__VERSION__`
+/// instead of a hardcoded number: the load gate compares major.minor
+/// against the current format version — the crate `version` in
+/// Cargo.toml, the single source of truth (`env!("CARGO_PKG_VERSION")`)
+/// — so the helper stamps the fixtures with it and they never rot with
+/// a bump.
+fn stamp_version(svg: &str) -> String {
+    svg.replace("__VERSION__", &file_format_version_string())
+}
+
 #[test]
 fn empty_svg_save_has_no_grid() {
     let svg = build_save_svg(
@@ -72,8 +82,9 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
     // size and every rectangle's geometry — the same numbers as the
     // <rect> elements:
     let json: serde_json::Value = serde_json::from_str(metadata_text(&saved).unwrap()).unwrap();
-    // the format version gate is stamped in (the current version):
-    assert_eq!(json["version"], serde_json::json!("0.3.12"));
+    // the format version gate is stamped in (the current version —
+    // the crate `version` in Cargo.toml, the single source of truth):
+    assert_eq!(json["version"], serde_json::json!(env!("CARGO_PKG_VERSION")));
     assert_eq!(json["viewBox"], serde_json::json!([0.0, 0.0, 160.0, 160.0]));
     assert_eq!(
         json["canvas"],
@@ -206,9 +217,9 @@ fn load_rejects_an_unparseable_fill_color() {
     // Strict schema: an unparseable `fill` rejects the file (the old
     // `DEFAULT_COLOR` fallback is gone — the app always writes a valid
     // `#rrggbb`):
-    let svg = r##"<svg><metadata>{
+    let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.3.6",
+        "version": "__VERSION__",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -216,8 +227,8 @@ fn load_rejects_an_unparseable_fill_color() {
             {"id": 1, "shape": "rect", "x": 70, "y": 70, "width": 20, "height": 20, "rx": 3, "fill": "not-a-color", "stroke": "#b32e0d", "stroke-width": 0.8}
         ],
         "lines": []
-    }</metadata></svg>"##;
-    let err = parse_saved_svg(svg).unwrap_err();
+    }</metadata></svg>"##);
+    let err = parse_saved_svg(&svg).unwrap_err();
     assert!(
         err.contains("invalid fill color"),
         "unexpected error: {err}"
@@ -243,27 +254,39 @@ fn load_empty_metadata_yields_no_squares() {
 
 #[test]
 fn load_clamps_an_out_of_range_saved_view() {
-    let svg = r#"<svg><metadata>{"format":"squares-svg","version":"0.3.6","generator":"gui-example","viewBox":[500,500,100,100],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#;
-    let (_, _lines, view) = parse_saved_svg(svg).unwrap();
+    let svg = stamp_version(
+        r#"<svg><metadata>{"format":"squares-svg","version":"__VERSION__","generator":"gui-example","viewBox":[500,500,100,100],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#,
+    );
+    let (_, _lines, view) = parse_saved_svg(&svg).unwrap();
     // kept inside the placeable region [-240, 400]²:
     assert_eq!(
         view,
         egui::Rect::from_min_size(egui::pos2(300.0, 300.0), egui::vec2(100.0, 100.0))
     );
-    let svg = r#"<svg><metadata>{"format":"squares-svg","version":"0.3.6","generator":"gui-example","viewBox":[0,0,2000,2000],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#;
-    let (_, _lines, view) = parse_saved_svg(svg).unwrap();
+    let svg = stamp_version(
+        r#"<svg><metadata>{"format":"squares-svg","version":"__VERSION__","generator":"gui-example","viewBox":[0,0,2000,2000],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#,
+    );
+    let (_, _lines, view) = parse_saved_svg(&svg).unwrap();
     // the zoom limits apply to a saved view too:
     assert_eq!(view.width(), MAX_VIEW);
     assert_eq!(view.height(), MAX_VIEW);
 }
 
 #[test]
-fn file_format_version_pins_the_current_one() {
-    // Pins the current format version: bump it with every change — the
-    // patch component, the minor component when something in the saved
-    // file changes, the major component only on user request — and
-    // update this test.
-    assert_eq!(file_format_version_string(), "0.3.12");
+fn file_format_version_is_a_valid_major_minor_patch() {
+    // `FILE_FORMAT_VERSION` is the crate `version` in Cargo.toml — the
+    // single source of truth, read at compile time via
+    // `env!("CARGO_PKG_VERSION")` (no second definition in the code;
+    // bump it in Cargo.toml with every change — the patch component on
+    // every change, the minor component when something in the saved
+    // file changes, the major component only on user request). The
+    // load gate parses it, so it must be exactly three numeric
+    // components:
+    assert!(
+        parse_version_parts(FILE_FORMAT_VERSION).is_ok(),
+        "the Cargo.toml version must be exactly major.minor.patch for the load gate"
+    );
+    assert_eq!(file_format_version_string(), FILE_FORMAT_VERSION);
 }
 
 #[test]
@@ -277,24 +300,33 @@ fn load_rejects_files_from_a_different_major_or_minor_version() {
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(640.0, 640.0),
     );
-    for version in ["0.0.9", "0.1.0", "0.2.99", "1.0.0"] {
-        let svg = valid.replace(
-            "\"version\":\"0.3.12\"",
-            &format!("\"version\":\"{version}\""),
-        );
+    // The mutated versions are derived from the current one (the crate
+    // `version` in Cargo.toml — the single source of truth), so the
+    // test never rots with a bump:
+    let [major, minor, _patch] =
+        parse_version_parts(FILE_FORMAT_VERSION).expect("a valid format version");
+    let (other_major, other_minor) = (major + 1, minor + 1);
+    let stamped = format!("\"version\":\"{}\"", file_format_version_string());
+    for version in [
+        format!("{major}.{other_minor}.99"), // different minor (high patch)
+        format!("{major}.{other_minor}.0"),  // different minor
+        format!("{other_major}.0.9"),        // different major
+        format!("{other_major}.0.0"),        // different major
+    ] {
+        let svg = valid.replace(&stamped, &format!("\"version\":\"{version}\""));
         let err = parse_saved_svg(&svg).unwrap_err();
         assert!(err.contains("version mismatch"), "unexpected error: {err}");
     }
     // …and a version that is not `major.minor.patch` (the old bare
     // integer `1`, four components, non-numeric, or missing entirely)
     // is invalid:
-    let svg = valid.replace("\"version\":\"0.3.12\"", "\"version\": 1");
+    let svg = valid.replace(&stamped, "\"version\": 1");
     assert!(parse_saved_svg(&svg).is_err());
-    let svg = valid.replace("\"version\":\"0.3.12\"", "\"version\": \"1.2.3.4\"");
+    let svg = valid.replace(&stamped, "\"version\": \"1.2.3.4\"");
     assert!(parse_saved_svg(&svg).is_err());
-    let svg = valid.replace("\"version\":\"0.3.12\"", "\"version\": \"abc\"");
+    let svg = valid.replace(&stamped, "\"version\": \"abc\"");
     assert!(parse_saved_svg(&svg).is_err());
-    let svg = valid.replace("\"version\":\"0.3.12\",", "");
+    let svg = valid.replace(&format!("{stamped},"), "");
     assert!(parse_saved_svg(&svg).is_err());
 }
 
@@ -309,14 +341,18 @@ fn load_accepts_files_from_another_patch_version() {
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(640.0, 640.0),
     );
-    for version in ["0.3.0", "0.3.1", "0.3.3", "0.3.99"] {
-        let svg = valid.replace(
-            "\"version\":\"0.3.12\"",
-            &format!("\"version\":\"{version}\""),
-        );
+    // Derived from the current major.minor (the crate `version` in
+    // Cargo.toml — the single source of truth), so the test never rots
+    // with a bump:
+    let [major, minor, _patch] =
+        parse_version_parts(FILE_FORMAT_VERSION).expect("a valid format version");
+    let stamped = format!("\"version\":\"{}\"", file_format_version_string());
+    for patch in [0, 1, 3, 99] {
+        let version = format!("{major}.{minor}.{patch}");
+        let svg = valid.replace(&stamped, &format!("\"version\":\"{version}\""));
         assert!(
             parse_saved_svg(&svg).is_ok(),
-            "a file from patch {version} of 0.3 must load"
+            "a file from patch {version} of {major}.{minor} must load"
         );
     }
 }
@@ -412,9 +448,9 @@ fn parse_saved_svg_remaps_keeps_duplicate_lines_and_drops_invalid_ones() {
     // for the same pair (reversed), a self-loop and a missing endpoint
     // (a line with a missing `from`/`to` id is now *rejected* — see
     // `load_rejects_a_line_with_a_missing_endpoint_id`):
-    let svg = r##"<svg><metadata>{
+    let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.3.6",
+        "version": "__VERSION__",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -429,8 +465,8 @@ fn parse_saved_svg_remaps_keeps_duplicate_lines_and_drops_invalid_ones() {
             {"from": 7, "to": 7, "color": "#d6d6d6"},
             {"from": 7, "to": 3, "color": "#d6d6d6"}
         ]
-    }</metadata></svg>"##;
-    let (squares, lines, _view) = parse_saved_svg(svg).unwrap();
+    }</metadata></svg>"##);
+    let (squares, lines, _view) = parse_saved_svg(&svg).unwrap();
     // rectangle ids are reassigned 1..n in document order:
     assert_eq!(
         squares.iter().map(|s| s.id).collect::<Vec<_>>(),
@@ -465,9 +501,9 @@ fn load_rejects_a_line_with_a_missing_endpoint_id() {
     // Strict schema: a line entry without its `from` id is malformed
     // metadata — the whole file is rejected (the older loader silently
     // dropped such a line; the older-version tolerance is gone):
-    let svg = r##"<svg><metadata>{
+    let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.3.6",
+        "version": "__VERSION__",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -479,8 +515,8 @@ fn load_rejects_a_line_with_a_missing_endpoint_id() {
             {"from": 7, "to": 9, "color": "#d6d6d6"},
             {"to": 9}
         ]
-    }</metadata></svg>"##;
-    assert!(parse_saved_svg(svg).is_err());
+    }</metadata></svg>"##);
+    assert!(parse_saved_svg(&svg).is_err());
 }
 
 #[test]
@@ -488,9 +524,9 @@ fn load_rejects_an_unparseable_line_color() {
     // Strict schema: an unparseable line `color` rejects the file (the
     // app always writes a valid `#rrggbb`) — the line counterpart of
     // `load_rejects_an_unparseable_fill_color`:
-    let svg = r##"<svg><metadata>{
+    let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.3.6",
+        "version": "__VERSION__",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -501,8 +537,8 @@ fn load_rejects_an_unparseable_line_color() {
         "lines": [
             {"from": 7, "to": 9, "color": "not-a-color"}
         ]
-    }</metadata></svg>"##;
-    let err = parse_saved_svg(svg).unwrap_err();
+    }</metadata></svg>"##);
+    let err = parse_saved_svg(&svg).unwrap_err();
     assert!(
         err.contains("invalid line color"),
         "unexpected error: {err}"
@@ -514,9 +550,9 @@ fn load_rejects_a_line_with_a_missing_color() {
     // Strict schema: `color` is a required field — a line entry without
     // it is malformed metadata and rejects the whole file (a
     // deserialization failure, like a missing `from`/`to`):
-    let svg = r##"<svg><metadata>{
+    let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.3.6",
+        "version": "__VERSION__",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -527,8 +563,8 @@ fn load_rejects_a_line_with_a_missing_color() {
         "lines": [
             {"from": 7, "to": 9}
         ]
-    }</metadata></svg>"##;
-    assert!(parse_saved_svg(svg).is_err());
+    }</metadata></svg>"##);
+    assert!(parse_saved_svg(&svg).is_err());
 }
 
 #[test]
@@ -538,9 +574,9 @@ fn load_skips_malformed_entries_and_keeps_ids_contiguous() {
     // contiguous ids 1..n in document order. (The old code assigned
     // ids from the list *index*, so this file yielded ids [1, 3] — a
     // gap that collided with `apply_load`'s `next_id = n + 1`.)
-    let svg = r##"<svg><metadata>{
+    let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.3.6",
+        "version": "__VERSION__",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -552,8 +588,8 @@ fn load_skips_malformed_entries_and_keeps_ids_contiguous() {
         "lines": [
             {"from": 5, "to": 8, "color": "#d6d6d6"}
         ]
-    }</metadata></svg>"##;
-    let (squares, lines, _view) = parse_saved_svg(svg).unwrap();
+    }</metadata></svg>"##);
+    let (squares, lines, _view) = parse_saved_svg(&svg).unwrap();
     // the malformed entry is skipped…
     assert_eq!(squares.len(), 2);
     // …and the kept ids stay contiguous 1..n, not index-based [1, 3]:

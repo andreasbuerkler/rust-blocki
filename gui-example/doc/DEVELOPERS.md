@@ -40,7 +40,7 @@ split into small modules:
 | [src/image_view/mod.rs](../src/image_view/mod.rs) | the `ImageView` class (over the `Document`): the render state (the SVG texture + its screen-aid content), the **route cache** (`RouteCache` + `routed_lines` — the `route_all` result keyed on the exact document geometry, compared field-by-field: the hover hit tests and the re-raster share one routing per geometry, not one per frame — a pure view change never re-routes), view manipulation (zoom/pan, the double-click reset), the IO bridge (`save_inputs`, `apply_load`), `image_rect`, the per-frame tool-input bundle (`ToolFrame` + `ColorTool`), and the `tools` submodule |
 | [src/image_view/tools.rs](../src/image_view/tools.rs) | the `ImageView` tool interactions: the 12 left-click methods (the `update_square_drag`/`update_add`/`update_delete`/`update_line`/`update_color` updates and their grab/hint/drag helpers, the `clear_*` cleanups, `update_tool_cursor`), as methods on `ImageView`; `hit_line` consumes the route cache's routes (no per-frame re-route) |
 | [src/input.rs](../src/input.rs) | the shared pointer-input layer: `PointerFrame` (the per-frame pointer snapshot), the pure `primary_really_held` gate (real hold vs. phantom hold), and `GrabRelease` (the `Window`'s phantom-hold state after a native move/resize) |
-| [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the strict `<metadata>` JSON schema and its parser — version-gated by `FILE_FORMAT_VERSION` (bump: patch with every change, minor when the saved file changes, major on user request; load compares major.minor only), `file_format_version_string`, `check_version`, `round2` — the 2-decimal rounding, the single source of the format's precision, reused by `routing::quantize_squares`) and the Save/Load feedback status |
+| [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the strict `<metadata>` JSON schema and its parser — version-gated by `FILE_FORMAT_VERSION` (the crate `version` in [Cargo.toml](../Cargo.toml) — the single source of truth, read at compile time via `env!("CARGO_PKG_VERSION")`; bump there: patch with every change, minor when the saved file changes, major on user request; load compares major.minor only), `file_format_version_string`, `check_version`, `round2` — the 2-decimal rounding, the single source of the format's precision, reused by `routing::quantize_squares`) and the Save/Load feedback status |
 | [src/layout.rs](../src/layout.rs) | window layout geometry: the shared button-rows/image margins, row height, row gaps and bottom margin — the single source of truth for the y 10–38 / y 48–76 button rows and the y 86 image top |
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
 | [src/icons.rs](../src/icons.rs) | the ten button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments (the Add and Color draws take the selected color while their tool is active, the button foreground otherwise) |
@@ -114,10 +114,11 @@ the selected color)); saved-file
 metadata (the JSON reconstruction data with every rectangle's
 position/size/style + every line's endpoints and color, plus the
 format `version`) and its parsing (round-trip load — including each
-line's color —, the stored `version` pinned to `0.3.12`, the version
+line's color —, the stored `version` equal to the crate version
+(Cargo.toml — the single source of truth), the version
 gate (major and minor only: a file from a different major or minor —
-`0.0.9`/`0.1.0`/`0.2.99`/`1.0.0` — is rejected, a different patch of the
-same major.minor — `0.3.0`/`0.3.1`/`0.3.3`/`0.3.99` — loads, and a malformed
+the test derives the mismatching versions from the current one — is
+rejected, a different patch of the same major.minor loads, and a malformed
 one —
 non-numeric components, an extra component, a missing field, a numeric
 value — is rejected), orphan/self lines dropped on load (several lines
@@ -168,7 +169,7 @@ each only while the other owner is also inactive;
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
 starts `None`, so a fresh session shows `"not saved"` (the label always
-appends the format version — `"not saved — 0.3.12"`); `truncate_to_width`,
+appends the format version — the crate version from Cargo.toml); `truncate_to_width`,
 `file_name_label` and the `Tooltips` draw are egui-font-dependent and
 untested by the repo's no-`Context` convention).
 
@@ -267,16 +268,17 @@ notes](FEATURES.md#implementation-notes)):
   changes go to this file (dependency-set changes are noted here).
 - Keep `cargo test` green — it covers the SVG builder and the save/load
   metadata round-trip.
-- Bump `FILE_FORMAT_VERSION` in
-  [src/file_io.rs](../src/file_io.rs) (major, minor, patch) with
+- Bump the `version` field of [Cargo.toml](../Cargo.toml) with
   **every change** — the patch component on every change, the minor
   component when something in the saved file changes (e.g. the
-  metadata schema), the major component only on user request — update
-  the version-pinned tests (`file_io_tests.rs`,
-  `image_view_tests.rs`), and **mirror the same version in the
-  `version` field of [Cargo.toml](../Cargo.toml)** (the crate version
-  tracks the file format version — the two must never drift apart).
-  The version gate in `check_version` compares
+  metadata schema), the major component only on user request. It is
+  the **single source of truth** for the version: `FILE_FORMAT_VERSION`
+  in [src/file_io.rs](../src/file_io.rs) reads it at compile time
+  (`env!("CARGO_PKG_VERSION")`) and the tests derive their fixtures
+  from it — there is no second definition to keep in sync, and the
+  crate version tracks the file format version by construction. The
+  version must stay exactly `major.minor.patch` (three numeric
+  components). The version gate in `check_version` compares
   **major and minor only** (the patch is ignored), so a patch bump keeps
   every file loadable, while a minor or major bump makes files from the
   other version unloadable immediately — the bump is part of the change,

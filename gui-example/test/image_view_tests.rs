@@ -37,9 +37,12 @@ fn apply_load_after_a_partial_load_keeps_ids_unique() {
     // kept squares ids [1, 3] while `apply_load` set `next_id = 3`, so
     // the new square would have shared id 3 with the second one —
     // Delete would have removed both.)
+    // The fixture stamps the current format version (the crate
+    // `version` in Cargo.toml — the single source of truth) so it
+    // never rots with a bump:
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
-        "version": "0.3.6",
+        "version": "__VERSION__",
         "generator": "gui-example",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
@@ -49,8 +52,9 @@ fn apply_load_after_a_partial_load_keeps_ids_unique() {
             {"id": 8, "shape": "rect", "x": 110, "y": 110, "width": 20, "height": 20, "rx": 0, "fill": "#7db9ff", "stroke": "#6ba9ea", "stroke-width": 1}
         ],
         "lines": []
-    }</metadata></svg>"##;
-    let (squares, lines, view) = crate::file_io::parse_saved_svg(svg).unwrap();
+    }</metadata></svg>"##
+    .replace("__VERSION__", &crate::file_io::file_format_version_string());
+    let (squares, lines, view) = crate::file_io::parse_saved_svg(&svg).unwrap();
     let mut image = image();
     image.apply_load(squares, lines, view);
     // the two kept squares are ids 1..2, so the next id is 3:

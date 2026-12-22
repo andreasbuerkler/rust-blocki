@@ -241,8 +241,9 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
 - **S2** — Grid, hover cues and previews are screen aids and are
   **never saved**.
 - **S3** — **Versioning:** the metadata stores the saved-file format
-  version as `major.minor.patch` (`FILE_FORMAT_VERSION`, currently
-  `0.3.10`) — the constant is bumped with **every change**: the patch
+  version as `major.minor.patch` (`FILE_FORMAT_VERSION` — the crate
+  `version` in Cargo.toml, the single source of truth) — the version is
+  bumped with **every change**: the patch
   component on every change, the minor component when something in the
   saved file changes, the major component only on user request.
 - **S4** — **Load** **replaces** the image (ids `1..n`, lines remapped —

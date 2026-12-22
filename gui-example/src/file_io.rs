@@ -16,13 +16,15 @@
 //! `build_svg` builder this module's `build_save_svg` wraps.
 //!
 //! The saved format is versioned: the writer stamps
-//! `FILE_FORMAT_VERSION` (`major.minor.patch`) into the metadata JSON
+//! `FILE_FORMAT_VERSION` (`major.minor.patch` — the crate `version` in
+//! Cargo.toml, the single source of truth) into the metadata JSON
 //! (`version` field) and the loader accepts files whose stored **major
 //! and minor** match it — the patch is ignored (`check_version`). Bump
-//! the patch component with every change, the minor component when
-//! something in the saved file changes and the major component only on
-//! user request — a minor or major bump immediately makes files from
-//! the other version unloadable, a patch bump does not.
+//! the Cargo.toml `version`'s patch component with every change, the
+//! minor component when something in the saved file changes and the
+//! major component only on user request — a minor or major bump
+//! immediately makes files from the other version unloadable, a patch
+//! bump does not.
 
 use std::collections::HashMap;
 
@@ -34,26 +36,50 @@ use crate::model::{IMG_SIZE, Line, MAX_VIEW, MIN_VIEW, Rectangle};
 use crate::svg::{BuildOptions, RX, STROKE_WIDTH, build_svg, hex_color, outline_color};
 use crate::view::clamp_view;
 
-/// The saved-file format version (major, minor, patch): the `version`
+/// The saved-file format version (`major.minor.patch`): the `version`
 /// field of the metadata JSON (see [`svg_metadata`]) and the number
 /// shown next to the file name in row 1.
 ///
-/// **Bump this with every change** — the patch component on every
-/// change, the minor component when something in the saved file
+/// **Single source of truth:** the crate `version` in Cargo.toml, read
+/// at compile time — there is no second definition in the code, and
+/// the crate version tracks the file format version by construction.
+///
+/// **Bump it in Cargo.toml with every change** — the patch component on
+/// every change, the minor component when something in the saved file
 /// changes (e.g. the [`MetaDoc`]/[`MetaRect`]/[`MetaLine`] schema),
 /// the major component only on user request. The load gate compares
 /// major and minor only ([`check_version`]): a patch bump keeps every
 /// file loadable, a minor or major bump immediately makes files from
-/// the other version unloadable.
-pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 3, 12);
+/// the other version unloadable. The version must stay exactly
+/// `major.minor.patch` (three numeric components) — the load gate
+/// parses it as such.
+pub(crate) const FILE_FORMAT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// `FILE_FORMAT_VERSION` as the `major.minor.patch` string — the form
 /// the metadata stores and the row-1 label shows.
 pub(crate) fn file_format_version_string() -> String {
-    format!(
-        "{}.{}.{}",
-        FILE_FORMAT_VERSION.0, FILE_FORMAT_VERSION.1, FILE_FORMAT_VERSION.2
-    )
+    FILE_FORMAT_VERSION.to_owned()
+}
+
+/// Parse a `major.minor.patch` version string into its three numeric
+/// components — exactly three non-negative integers, no more and no
+/// less (the form [`FILE_FORMAT_VERSION`] and the stored metadata
+/// `version` both use).
+fn parse_version_parts(version: &str) -> Result<[u32; 3], String> {
+    let mut parts = version.split('.');
+    let mut got = [0_u32; 3];
+    for slot in got.iter_mut() {
+        *slot = parts
+            .next()
+            .and_then(|part| part.parse::<u32>().ok())
+            .ok_or_else(|| format!("invalid version \"{version}\" (expected major.minor.patch)"))?;
+    }
+    if parts.next().is_some() {
+        return Err(format!(
+            "invalid version \"{version}\" (expected major.minor.patch)"
+        ));
+    }
+    Ok(got)
 }
 
 /// Check a stored `version` (the metadata's `version` field) against
@@ -64,23 +90,15 @@ pub(crate) fn file_format_version_string() -> String {
 /// major or minor, a non-numeric or missing component, or an extra one
 /// rejects the file.
 fn check_version(stored: &str) -> Result<(), String> {
-    let mut parts = stored.split('.');
-    let mut got = [0_u32; 3];
-    for slot in got.iter_mut() {
-        *slot = parts
-            .next()
-            .and_then(|part| part.parse::<u32>().ok())
-            .ok_or_else(|| format!("invalid version \"{stored}\" (expected major.minor.patch)"))?;
-    }
-    if parts.next().is_some() {
+    let got = parse_version_parts(stored)?;
+    let current = parse_version_parts(FILE_FORMAT_VERSION).map_err(|_| {
+        format!(
+            "the app's own version \"{FILE_FORMAT_VERSION}\" is not major.minor.patch — fix the version in Cargo.toml"
+        )
+    })?;
+    if (got[0], got[1]) != (current[0], current[1]) {
         return Err(format!(
-            "invalid version \"{stored}\" (expected major.minor.patch)"
-        ));
-    }
-    if (got[0], got[1]) != (FILE_FORMAT_VERSION.0, FILE_FORMAT_VERSION.1) {
-        return Err(format!(
-            "version mismatch: file version {stored}, app version {} — the file must carry the same major.minor version",
-            file_format_version_string()
+            "version mismatch: file version {stored}, app version {FILE_FORMAT_VERSION} — the file must carry the same major.minor version"
         ));
     }
     Ok(())

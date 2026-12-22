@@ -217,7 +217,8 @@ part of the saved metadata). While Line is active, the cursor over the
   JSON document — every rectangle's position, size, shape and style,
   every line's two endpoint rectangles (by id) and its color, plus the
   saved-file format `version` (`major.minor.patch` —
-  `FILE_FORMAT_VERSION`, currently `0.3.10`), the `viewBox` and canvas
+  `FILE_FORMAT_VERSION`, the crate `version` in Cargo.toml — the
+  single source of truth), the `viewBox` and canvas
   size — enough to
   reconstruct the image from the file alone. While the
   attempt is still fresh, a `Saved`/`Failed` status appears next to the button
@@ -458,13 +459,15 @@ a button.
 - **File-name label (row 1 center):** the loaded or last-saved file's
   name and the saved-file format version, centered in row 1 between the
   left edge and the window controls (`file_name_label`):
-  `"{name} — {version}"` (e.g. `"squares — 0.3.10"`) — plain painter text
+  `"{name} — {version}"` (e.g. `"squares — <version>"`, the version
+  being the crate `version` from Cargo.toml — the single source of
+  truth) — plain painter text
   — the same idiom as the Save/Load status labels (12 px, gray 230, no
   layout space), drawn at the row's vertical center
   (`(ROW_TOP + ROW_1_BOTTOM) / 2` = 24). The app shell computes the text
   from `FileIo::current_file`: `None` (no successful save or load yet)
   renders the name as `"not saved"` (the version always shows, so a
-  fresh session reads `"not saved — 0.3.10"`); otherwise the file name
+  fresh session reads `"not saved — <version>"`); otherwise the file name
   (last path component, lossy — `file_name_of`) plus
   `file_format_version_string()`. The full path stays reachable as a
   hover tooltip over the label (via the `Tooltips` collector — no egui
@@ -832,10 +835,11 @@ a button.
   holding the JSON document from
   `svg_metadata` — `id`/`shape`/`x`/`y`/`width`/`height`/`rx`/`fill`/
   `stroke`/`stroke-width` per rectangle, `from`/`to` rectangle ids and
-  `color` per line, plus the format `version` (`FILE_FORMAT_VERSION` as
-  `major.minor.patch` — bump it with every change: the patch component,
-  the minor component when something in the saved file changes, the
-  major component only on user request),
+  `color` per line, plus the format `version` (`FILE_FORMAT_VERSION` —
+  the crate `version` in Cargo.toml, the single source of truth — as
+  `major.minor.patch`; bump it in Cargo.toml with every change: the
+  patch component, the minor component when something in the saved file
+  changes, the major component only on user request),
   `viewBox` and canvas size;
   all numbers are rounded to at most 2 decimals — the same precision as
   the `{:.2}` `<rect>` attributes, since the `f32 → f64` conversion would
