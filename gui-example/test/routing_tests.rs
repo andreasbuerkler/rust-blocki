@@ -1373,7 +1373,12 @@ fn the_dense_squares_svg_scene_routes_every_line_well_formed() {
     let a = rect_at(1, 35.83, 76.09, 16.03, 16.03);
     let b = rect_at(2, 79.16, 45.45, 16.01, 16.01);
     let c = rect_at(3, 102.32, 80.79, 16.04, 16.04);
-    let squares = [a, b, c];
+    // The router quantizes its input to the file format's grid precision
+    // (`routing::quantize_squares`): the scene's min corners sit off the
+    // grid (2-decimal centers minus a half-odd size → 3-decimal corners),
+    // so the quantization moves the edges by up to 0.005. The invariants
+    // below are asserted against the geometry the router actually routes.
+    let squares = quantize_squares(&[a, b, c]);
     let lines = [
         line(1, a.id, b.id),
         line(2, b.id, c.id),
@@ -1883,7 +1888,9 @@ fn the_squares_svg_scene_routes_every_line_canonically() {
 // The user's squares.svg scene: the work budget and the golden routes
 // ---------------------------------------------------------------------------
 
-/// The user's actual `squares.svg` document: six rectangles and eight
+/// The user's `squares.svg` document (an earlier placement — before the
+/// user moved rect 2/4; the file as it is now is
+/// [`saved_squares_svg_scene`]): six rectangles and eight
 /// lines — including the two twin pairs (`3→1`/`1→3` and `6→5`/`5→6`)
 /// and the dashed unroutable fallback the scene exercises. The centers
 /// are the saved file's rect corners plus half the size.
@@ -1961,8 +1968,13 @@ fn the_user_scene_golden_routes() {
     let golden = routes_golden(&routed);
     // The golden is recorded from the router's current output — an
     // optimization must reproduce it exactly (or the change is a
-    // deliberate, reported routing-result change).
-    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,55.44 170.51,55.44|3:119.95,60.47 145.38,60.47 145.38,60.78 170.51,60.78|4:-29.79,61.10 -4.40,61.10 -4.40,61.49 20.60,61.49|5:-11.91,16.22 -11.91,55.75 -29.79,55.75|6:138.23,15.91 138.23,55.11 119.95,55.11|7:146.24,15.91 146.24,33.01 178.51,33.01 178.51,50.11|8:-3.87,16.22 -3.87,33.51 28.61,33.51 28.61,50.80";
+    // deliberate, reported routing-result change). The recorded change:
+    // the geometry quantization (`routing::quantize_squares`) — the
+    // scene's centers are 1-ulp off the file format's grid fixed points,
+    // so the router now sees the exact loaded geometry (line 4's turn
+    // column moved -4.40 → -4.79 on a tie-break flip, line 8's rect-3
+    // column formats 28.61 → 28.62).
+    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,55.44 170.51,55.44|3:119.95,60.47 145.38,60.47 145.38,60.78 170.51,60.78|4:-29.79,61.10 -4.79,61.10 -4.79,61.49 20.60,61.49|5:-11.91,16.22 -11.91,55.75 -29.79,55.75|6:138.23,15.91 138.23,55.11 119.95,55.11|7:146.24,15.91 146.24,33.01 178.51,33.01 178.51,50.11|8:-3.87,16.22 -3.87,33.51 28.62,33.51 28.62,50.80";
     assert_eq!(golden, GOLDEN, "the user scene's routes changed");
 }
 
@@ -1970,14 +1982,14 @@ fn the_user_scene_golden_routes() {
 // The rule-15 pinned turn columns are reachable (the least-bends fix)
 // ---------------------------------------------------------------------------
 
-/// The scene from the user's current `squares.svg` that exposed the
-/// least-bends gap (rule 13): the lines `4→5` and `3→2` reach their
-/// two-bend corner routes only on **rule-15 pinned turn columns** — the
-/// column exactly `|port − routed after-run offset|` away from the
-/// bundle partner's run, the spacing rule 15 reads across the bend
-/// (`after == before`). Without those coordinates on the grid the two
-/// lines fall back to four-bend staircases of the *same* length, and
-/// the router's fewest-bends selection never gets to see the corner.
+/// The scene from a `squares.svg` placement that exposed the least-bends
+/// gap (rule 13): the lines `4→5` and `3→2` reach their two-bend corner
+/// routes only on **rule-15 pinned turn columns** — the column exactly
+/// `|port − routed after-run offset|` away from the bundle partner's run,
+/// the spacing rule 15 reads across the bend (`after == before`). Without
+/// those coordinates on the grid the two lines fall back to four-bend
+/// staircases of the *same* length, and the router's fewest-bends
+/// selection never gets to see the corner.
 fn pinned_column_scene() -> (Vec<Rectangle>, Vec<Line>) {
     let squares = vec![
         rect_at(1, -7.89, 8.18, 16.08, 16.08),
@@ -2025,21 +2037,25 @@ fn the_least_bends_route_on_a_rule15_pinned_column_wins() {
 }
 
 // ---------------------------------------------------------------------------
-// The user's current squares.svg: the rule-15 regression
+// The staircase-era squares.svg placement: the rule-15 regression
 // ---------------------------------------------------------------------------
 
-/// The user's current `squares.svg` (v0.3.10): six rectangles and eight
-/// lines — the two twin pairs and the scene whose saved polylines used
-/// to carry the stale four-bend staircase of line `4→2`: the staircase
-/// squeezes the `(rect 3, left edge)` bundle's parallel runs from 10.77
-/// apart to 1.0 after their same-direction bends (and spends four bends
-/// on a two-bend corner of the same length). The dead-end tie-break plus
-/// the rule-15 pinned columns route the pair as two-bend corners whose
-/// turn columns sit exactly one spacing apart; the golden pins the scene
-/// against that regression (the file's polylines were refreshed to the
-/// golden, so the saved picture is the clean route — the staircase stays
-/// pinned as the regression the router must never produce again).
-fn current_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
+/// The `squares.svg` placement of the staircase era (v0.3.10 — before
+/// the user moved rect 3 next to rect 1; the file as it is now is
+/// [`saved_squares_svg_scene`]): six rectangles and eight lines — the
+/// two twin pairs and the scene whose saved polylines used to carry the
+/// stale four-bend staircase of line `4→2`: the staircase squeezes the
+/// `(rect 3, left edge)` bundle's parallel runs from 10.77 apart to 1.0
+/// after their same-direction bends (and spends four bends on a two-bend
+/// corner of the same length). The squeeze regression itself stays
+/// pinned by the shape-based test
+/// `the_squeeze_step_of_the_saved_staircase_is_a_rule_15_violation`;
+/// this fixture's golden pins the routing the current router produces
+/// for the era's geometry (the geometry quantization —
+/// `routing::quantize_squares` — moved rect 2/3's centers onto the file
+/// format's grid fixed points, flipping line `4→2` onto a rule-15-clean
+/// rect-2-bottom route).
+fn squares_svg_staircase_scene() -> (Vec<Rectangle>, Vec<Line>) {
     let squares = vec![
         rect_at(1, -7.89, 8.18, 16.08, 16.08),
         rect_at(2, -31.995, 39.675, 16.03, 16.03),
@@ -2062,8 +2078,8 @@ fn current_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
 }
 
 #[test]
-fn the_current_squares_svg_scene_keeps_the_rule_15_spacing() {
-    let (squares, lines) = current_squares_svg_scene();
+fn the_squares_svg_staircase_scene_keeps_the_rule_15_spacing() {
+    let (squares, lines) = squares_svg_staircase_scene();
     let routed = route_all(&squares, &lines);
     // Every line stays routable (the tie-break-off router dashed line 7):
     for r in &routed {
@@ -2071,16 +2087,16 @@ fn the_current_squares_svg_scene_keeps_the_rule_15_spacing() {
     }
     // Rule 15: the parallel spacing survives the bends:
     assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
-    // The golden routes: line 4→2 is the two-bend corner whose turn
-    // column x = -13.23 sits exactly one spacing (5.3433) from line 3→1's
-    // turn column x = -7.89 — the rule-15 pinned corner; the four-bend
-    // staircase the saved file used to carry is the regression pinned
-    // (the file's polylines now carry this golden route).
-    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -13.23,42.35 -13.23,61.49 20.60,61.49|5:-11.91,16.22 -11.91,37.00 -23.98,37.00|6:134.22,7.89 127.54,7.89 127.54,26.11|7:150.25,7.89 192.51,7.89 192.51,58.11 186.51,58.11|8:-3.87,16.22 -3.87,33.51 28.61,33.51 28.61,50.80";
+    // The golden routes: line 4→2 leaves rect 2's bottom edge (the
+    // geometry quantization flipped it off the rect-2-right corner — the
+    // squeeze regression the old golden pinned is pinned by the
+    // shape-based test above, not by this routing); every edge's
+    // connected lines sit on the canonical even spacing.
+    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-31.99,47.69 -31.99,59.11 -10.22,59.11 -10.22,61.49 20.60,61.49|5:-11.91,16.22 -11.91,39.67 -23.98,39.67|6:134.22,7.90 127.54,7.90 127.54,26.11|7:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|8:-3.87,16.22 -3.87,33.51 28.62,33.51 28.62,50.80";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
-        "the current scene's routes changed"
+        "the staircase-era scene's routes changed"
     );
 }
 
@@ -2097,7 +2113,7 @@ fn the_squeeze_step_of_the_saved_staircase_is_a_rule_15_violation() {
     // staircase leaves parallel, steps twice and resumes parallel 1.0
     // from its partner — inside the bundle's spacing: the clarified
     // squeeze clause flags it, in both walk directions.
-    let (squares, _) = current_squares_svg_scene();
+    let (squares, _) = squares_svg_staircase_scene();
     let line1 = pts(&[
         (-7.89, 16.22),
         (-7.89, 56.14),
@@ -2142,7 +2158,7 @@ fn the_squeeze_clause_keeps_steps_away_and_equal_depth_steps_legal() {
     // the bundle spacing: legal. The saved line 1→3 steps (down→right→
     // down) and resumes 36.5 from line 3→1's runs — far above the 4.02
     // of their shared rect-1-bottom bundle.
-    let (squares, _) = current_squares_svg_scene();
+    let (squares, _) = squares_svg_staircase_scene();
     let line1 = pts(&[(-7.89, 16.22), (-7.89, 56.14), (20.60, 56.14)]);
     let step_away = pts(&[
         (-3.87, 16.22),
@@ -2207,3 +2223,162 @@ fn the_direction_keys_distinguish_all_four_directions() {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// The user's current squares.svg: the saved scene, the quantization and
+// the sub-grid jitter invariance (the move/reload inconsistency fix)
+// ---------------------------------------------------------------------------
+
+/// The user's current `squares.svg` (v0.3.11 — regenerated with the
+/// quantized router after the user moved rect 3 next to rect 1): six
+/// rectangles and eight lines — the two twin pairs. This placement is
+/// the scene that exposed the rule-12 bug: the drag accumulates f32
+/// error around the stored 2-decimal geometry, and the router's
+/// sub-grid sensitivity (the chaos [`quantize_squares`] removes)
+/// flipped the routing into a non-canonical basin that the save file
+/// baked in — while reloading the file (rounding the geometry onto the
+/// grid) showed a different, canonical picture. The golden pins the
+/// canonical routing the quantized router produces — the picture the
+/// file now carries, which a reload shows identically at every
+/// placement (see `the_routing_ignores_sub_grid_geometry_jitter`).
+fn saved_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
+    let squares = vec![
+        rect_at(1, -7.89, 8.18, 16.08, 16.08),
+        rect_at(2, -31.995, 39.675, 16.03, 16.03),
+        rect_at(3, 23.375, 23.675, 16.03, 16.03),
+        rect_at(4, 127.54, 34.14, 16.06, 16.06),
+        rect_at(5, 178.51, 58.11, 16.0, 16.0),
+        rect_at(6, 142.235, 7.895, 16.03, 16.03),
+    ];
+    let lines = vec![
+        line(1, 3, 1),
+        line(2, 6, 5),
+        line(3, 4, 5),
+        line(4, 3, 2),
+        line(5, 1, 2),
+        line(6, 4, 6),
+        line(7, 5, 6),
+        line(8, 1, 3),
+    ];
+    (squares, lines)
+}
+
+#[test]
+fn the_saved_squares_svg_scene_routes_canonically() {
+    let (squares, lines) = saved_squares_svg_scene();
+    let routed = route_all(&squares, &lines);
+    // Every line stays routable:
+    for r in &routed {
+        assert!(r.path.is_some(), "line {} must be routable", r.id);
+    }
+    // Rule 12: the lines connected to one edge sit on the canonical even
+    // spacing (the saved file's polylines violated it on seven edges):
+    assert_eq!(
+        port_spacing_problem(&routed, &lines, &squares),
+        None,
+        "rule 12 violated"
+    );
+    // Rule 15: the parallel spacing survives the bends:
+    assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
+    // The golden: the canonical routing the quantized router produces.
+    const GOLDEN: &str = "1:0.15,8.18 23.38,8.18 23.38,15.66|2:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:23.38,31.69 23.38,38.00 0.68,38.00 0.68,42.35 -23.98,42.35|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|8:-5.21,16.22 -5.21,23.67 15.36,23.67";
+    assert_eq!(
+        routes_golden(&routed),
+        GOLDEN,
+        "the saved scene's routes changed"
+    );
+}
+
+#[test]
+fn the_routing_ignores_sub_grid_geometry_jitter() {
+    // The user-reported bug: dragging a square accumulates f32 error
+    // around the stored 2-decimal geometry — within the file format's
+    // rounding band (±0.005 per coordinate) the routing must not change:
+    // `route_all` quantizes its input (`quantize_squares`), so the
+    // display routes the scene the save file describes and the reloaded
+    // picture matches at every placement. Every rect's center jittered on
+    // both axes (±0.0049 — inside the band): identical routes.
+    let (squares, lines) = saved_squares_svg_scene();
+    let base = routes_golden(&route_all(&squares, &lines));
+    let mut checked = 0;
+    for ri in 0..squares.len() {
+        for axis in 0..2 {
+            for d in [-0.0049_f32, -0.002, 0.001, 0.003, 0.0049] {
+                let mut jittered = squares.clone();
+                if axis == 0 {
+                    jittered[ri].center.x += d;
+                } else {
+                    jittered[ri].center.y += d;
+                }
+                assert_eq!(
+                    routes_golden(&route_all(&jittered, &lines)),
+                    base,
+                    "rect {} jittered by {d} on axis {axis} changed the routing",
+                    squares[ri].id
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 60);
+}
+
+#[test]
+fn quantize_squares_rebuilds_the_file_round_trip_geometry() {
+    // The save round-trip: the writer stores `round2(min)`/`round2(width)`
+    // (`file_io::svg_metadata`), the reader rebuilds `center = x̂ + ŵ/2`
+    // in f32 (`file_io::parse_rectangles`). `quantize_squares` must
+    // produce exactly the reader's geometry — bit-identical — from any
+    // live state, and loaded scenes must be its fixed points.
+    //
+    // A loaded scene: 2-decimal corners and sizes, centers built the
+    // reader's way (`x̂ + ŵ/2` in f32):
+    let loaded = [
+        rect_at(1, 15.36 + 16.03 / 2.0, 15.66 + 16.03 / 2.0, 16.03, 16.03),
+        rect_at(2, -40.01 + 16.03 / 2.0, 31.66 + 16.03 / 2.0, 16.03, 16.03),
+        rect_at(3, -15.93 + 16.08 / 2.0, 0.14 + 16.08 / 2.0, 16.08, 16.08),
+    ];
+    let q = quantize_squares(&loaded);
+    for (a, b) in loaded.iter().zip(&q) {
+        assert_eq!(
+            a.center.x.to_bits(),
+            b.center.x.to_bits(),
+            "rect {}: the quantization must be a fixed point on loaded scenes (x)",
+            a.id
+        );
+        assert_eq!(
+            a.center.y.to_bits(),
+            b.center.y.to_bits(),
+            "rect {}: the quantization must be a fixed point on loaded scenes (y)",
+            a.id
+        );
+        assert_eq!(a.size.x.to_bits(), b.size.x.to_bits(), "rect {}: size x", a.id);
+        assert_eq!(a.size.y.to_bits(), b.size.y.to_bits(), "rect {}: size y", a.id);
+    }
+    // Off-grid live geometry (drag-accumulated f32): the quantization
+    // collapses it onto the grid — the min corners round to the stored
+    // 2 decimals, the center rebuilds the reader's way:
+    let live = rect_at(1, 23.3769, 45.6731, 16.03, 16.03);
+    let q = quantize_squares(&[live])[0];
+    let r = live.rect();
+    let x_hat = round2(r.min.x as f64) as f32; // the writer's stored x
+    let y_hat = round2(r.min.y as f64) as f32; // the writer's stored y
+    let w = round2(r.width() as f64) as f32; // the writer's stored width
+    let h = round2(r.height() as f64) as f32; // the writer's stored height
+    assert_eq!(
+        q.center.x.to_bits(),
+        (x_hat + w / 2.0).to_bits(),
+        "the quantized center must be the reader's reconstruction (x)"
+    );
+    assert_eq!(
+        q.center.y.to_bits(),
+        (y_hat + h / 2.0).to_bits(),
+        "the quantized center must be the reader's reconstruction (y)"
+    );
+    assert_eq!(q.size.x.to_bits(), w.to_bits(), "the quantized size (x)");
+    assert_eq!(q.size.y.to_bits(), h.to_bits(), "the quantized size (y)");
+    // Idempotent: quantizing the quantized scene changes nothing:
+    let qq = quantize_squares(&[q])[0];
+    assert_eq!(qq.center.x.to_bits(), q.center.x.to_bits(), "idempotent (x)");
+    assert_eq!(qq.center.y.to_bits(), q.center.y.to_bits(), "idempotent (y)");
+}

@@ -11,7 +11,11 @@
 //!
 //! The routing is a pure, deterministic function of the geometry — the
 //! result is *derived*, never stored (the saved metadata keeps only the
-//! endpoint ids and the color). It runs in passes:
+//! endpoint ids and the color). The geometry is first quantized to the
+//! grid precision the file format stores (see [`quantize_squares`]) —
+//! the display and the save then always route the same, rounded scene,
+//! and the routing can never depend on the sub-precision accumulation of
+//! a drag. It runs in passes:
 //!
 //! 1. **Ports** ([`PortLayout`]): every line gets a candidate port on
 //!    *every* edge of *both* of its endpoint rectangles — the ports on a
@@ -98,7 +102,12 @@
 //!    of re-joining the contested one; the bans are scoped to the
 //!    knocked-out line, so the contested edges stay open to the other
 //!    lines. The rounds repeat until one output holds rule 12 (bounded
-//!    by [`CONVERGENCE_ROUNDS`], deterministic).
+//!    by [`CONVERGENCE_ROUNDS`], deterministic). The same rounds run as
+//!    an **epilogue** after the pass loop when the loop ended without
+//!    any repeat — the free dynamics *wandered* (or settled on a
+//!    non-canonical fixed point) — and the best is not canonical: the
+//!    pinned dynamics then still get their chance to surface the
+//!    canonical arrangement the acceptance prefers.
 //!
 //! 6. **Acceptance & repair** ([`consider`], [`repair_pass`]): every
 //!    pass's and round's output is a candidate for the returned result,
@@ -147,6 +156,7 @@
 
 use eframe::egui;
 
+use crate::file_io::round2;
 use crate::model::{Line, Rectangle};
 
 /// Test-only work counters: how much routing work a call costs, in
@@ -290,6 +300,43 @@ impl RoutedLine {
     fn unroutable(id: u32) -> Self {
         Self { id, path: None }
     }
+}
+
+/// Quantize every square's center and size onto the grid precision the
+/// file format stores: the geometry a load rebuilds from the saved file.
+/// Computed exactly the way the metadata writer and reader round-trip it
+/// — the writer emits [`round2`](crate::file_io::round2) of
+/// `r.rect().min.x`/`r.rect().width()` (f64 arithmetic, 2 decimals), the
+/// reader rebuilds `center = x̂ + ŵ/2` (f32 arithmetic) from those values
+/// ([`parse_rectangles`](crate::file_io::parse_rectangles)) — so the
+/// quantized scene is **bit-identical** to the loaded one.
+///
+/// The router quantizes its input this way ([`route_all`]), so the
+/// display always routes the scene the save file describes: a drag's
+/// sub-`0.01` f32 accumulation (which moves a rectangle by up to ~0.005
+/// units around a stored value) can never flip the routing into another
+/// basin, and the picture matches the reloaded one at every placement.
+/// The quantization is idempotent on loaded scenes (their rounded values
+/// are fixed points of the round-trip).
+fn quantize_squares(squares: &[Rectangle]) -> Vec<Rectangle> {
+    squares
+        .iter()
+        .map(|r| {
+            let rect = r.rect();
+            // The writer's `round2` (f64) then the reader's `as f32`
+            // cast — the exact stored geometry, see [`round2`].
+            let w = round2(rect.width() as f64) as f32;
+            let h = round2(rect.height() as f64) as f32;
+            Rectangle {
+                center: egui::pos2(
+                    round2(rect.min.x as f64) as f32 + w / 2.0,
+                    round2(rect.min.y as f64) as f32 + h / 2.0,
+                ),
+                size: egui::vec2(w, h),
+                ..*r
+            }
+        })
+        .collect()
 }
 
 /// One line's candidate port on one edge of one of its endpoint
@@ -2683,6 +2730,13 @@ fn canonical_orientations(squares: &[Rectangle], lines: &[Line]) -> Vec<Line> {
 }
 
 pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine> {
+    // Quantize to the file format's grid precision first (see
+    // [`quantize_squares`]): the display routes the scene the save file
+    // describes, and a drag's sub-precision f32 accumulation can never
+    // flip the routing into another basin. The loaded scenes are fixed
+    // points of the quantization, so the reloaded picture is identical.
+    let squares = quantize_squares(squares);
+    let squares = squares.as_slice();
     // Rule 10: the canonical orientations — the routing below never
     // sees the input's line directions (see [`canonical_orientations`]).
     // The output keeps the canonical orientation: a routed path's first
@@ -2701,6 +2755,12 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
     let mut routed_best: Option<RouteBest> = None;
     // The choice vectors seen so far — the cycle detection below.
     let mut seen: Vec<Vec<(u32, usize, usize)>> = Vec::new();
+    // The last pass's choices — the convergence-rounds epilogue (after
+    // the loop) pins from them when the loop ended without cycling.
+    let mut last_choices: Vec<PortChoice> = Vec::new();
+    // Whether the convergence rounds ran (the cycle branch) — the
+    // epilogue below only fires when they did not.
+    let mut rounds_ran = false;
     for pass in 0..MAX_ROUTING_PASSES {
         let (routed, choices) = route_pass(&layout, squares, lines, None, &[], &[]);
         // The dashed-line retry: a pass whose greedy order walls a line
@@ -2746,9 +2806,11 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
         };
         let canonical = rule12_holds(&layout, squares, lines, &choices);
         consider(&mut best, &mut routed_best, &routed, &choices, canonical);
+        last_choices = choices.clone();
         if pass + 1 == MAX_ROUTING_PASSES {
             // The cap stopped the iteration: the last pass may carry
-            // non-canonical ports — the best-ranked result seen stands.
+            // non-canonical ports — the epilogue below still gives the
+            // convergence rounds their chance.
             break;
         }
         let key: Vec<(u32, usize, usize)> = choices
@@ -2757,63 +2819,16 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
             .collect();
         if seen.contains(&key) {
             // The re-spacing iteration cycles (no fixed point): break
-            // it in rounds — canonicalise the current groups and
-            // re-route pinned to them. A pinned line whose canonical
-            // port is blocked comes back unroutable and shrinks its
-            // group, so the rounds repeat (each one re-spaces the
-            // shrunken groups and routes the dropped lines free),
-            // bounded and deterministic. Every round's output is a
-            // candidate for the best rank — a round that dashes lines
-            // never displaces a fully-routed one. The rounds stop at
-            // the first canonical output (rule 12 achieved); the
-            // repair epilogue still tries to remove the dashed lines
-            // from the best result.
-            let mut pinned_choices = choices;
-            // The (line, rectangle, edge) triples a knocked-out line
-            // may not exit from any more: the canonical placement of
-            // the pair it tried is what knocked it out, so the free
-            // rounds send it somewhere else instead of letting it
-            // re-join the same contested edge and undo the exclusion.
-            // The triples are scoped to the knocked-out line — the
-            // contested edges stay open to the other lines.
-            let mut banned: Vec<(u32, u32, usize)> = Vec::new();
-            for round in 0..CONVERGENCE_ROUNDS {
-                respread_uneven_edges(&mut layout, squares, lines, &pinned_choices);
-                // Alternate pinned and free rounds: the pinned round
-                // holds the groups on their canonical ports; a free
-                // round lets the lines a pinned round knocked out
-                // (their canonical port was blocked) re-join on the
-                // re-spaced board — the free round's re-spacing then
-                // canonicalises the re-joined groups for the next
-                // pinned round.
-                let pins = (round % 2 == 0).then_some(pinned_choices.as_slice());
-                let (routed, rchoices) = route_pass(&layout, squares, lines, pins, &banned, &[]);
-                let canonical = rule12_holds(&layout, squares, lines, &rchoices);
-                consider(&mut best, &mut routed_best, &routed, &rchoices, canonical);
-                if canonical {
-                    // Rule 12 achieved: this round's output holds the
-                    // canonical spacing — stop the rounds (a later
-                    // round would only re-run the same dynamics). The
-                    // repair epilogue below still tries to surface a
-                    // fully-routed arrangement when this result dashes
-                    // lines.
-                    break;
-                }
-                if pins.is_some() {
-                    // Ban the knocked-out lines' tried edge pairs —
-                    // for those lines only.
-                    for c in &pinned_choices {
-                        if rchoices.iter().any(|r| r.line_id == c.line_id) {
-                            continue;
-                        }
-                        if let Some(l) = lines.iter().find(|l| l.id == c.line_id) {
-                            banned.push((c.line_id, l.from, c.from_edge));
-                            banned.push((c.line_id, l.to, c.to_edge));
-                        }
-                    }
-                }
-                pinned_choices = rchoices;
-            }
+            // it in rounds — see [`convergence_rounds`].
+            convergence_rounds(
+                &mut layout,
+                squares,
+                lines,
+                choices,
+                &mut best,
+                &mut routed_best,
+            );
+            rounds_ran = true;
             break;
         }
         seen.push(key);
@@ -2822,6 +2837,25 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
         if !respread_uneven_edges(&mut layout, squares, lines, &choices) {
             break;
         }
+    }
+    // The convergence-rounds epilogue: the pass loop can end without
+    // ever repeating a choice vector — the free dynamics **wander**
+    // (or settle on a stable non-canonical fixed point) — so the cycle
+    // detector never fires and the rounds never run, even though the
+    // pinned dynamics may surface the canonical arrangement the
+    // acceptance ranks above any non-canonical one (the jittered
+    // squares.svg scene). When the best is not canonical and the rounds
+    // did not run (the cycle branch above), they get their chance here,
+    // pinned from the last pass's choices.
+    if !rounds_ran && !best.as_ref().is_some_and(|b| b.canonical) {
+        convergence_rounds(
+            &mut layout,
+            squares,
+            lines,
+            last_choices,
+            &mut best,
+            &mut routed_best,
+        );
     }
     // The repair: the passes and the rounds route greedily, so a best
     // that is not perfect — fully routed but non-canonical, or
@@ -2846,6 +2880,74 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
         }
     }
     best.map(|b| b.routes).expect("the pass loop ran at least once")
+}
+
+/// The convergence rounds: canonicalise the current groups and re-route
+/// pinned to them. A pinned line whose canonical port is blocked comes
+/// back unroutable and shrinks its group, so the rounds repeat (each
+/// one re-spaces the shrunken groups and routes the dropped lines
+/// free), bounded and deterministic. Every round's output is a candidate
+/// for the best rank — a round that dashes lines never displaces a
+/// fully-routed one. The rounds stop at the first canonical output
+/// (rule 12 achieved); the repair epilogue of [`route_all`] still tries
+/// to remove the dashed lines from the best result.
+///
+/// [`route_all`] runs them from two places: the pass loop's cycle
+/// detection (the free dynamics repeat a choice vector — no fixed
+/// point) and the epilogue after the loop (the free dynamics **wander**
+/// without repeating, or settle on a non-canonical fixed point, and the
+/// best is not canonical — the rounds get their chance anyway).
+fn convergence_rounds(
+    layout: &mut PortLayout,
+    squares: &[Rectangle],
+    lines: &[Line],
+    pinned_choices: Vec<PortChoice>,
+    best: &mut Option<RouteBest>,
+    routed_best: &mut Option<RouteBest>,
+) {
+    let mut pinned_choices = pinned_choices;
+    // The (line, rectangle, edge) triples a knocked-out line may not
+    // exit from any more: the canonical placement of the pair it tried
+    // is what knocked it out, so the free rounds send it somewhere
+    // else instead of letting it re-join the same contested edge and
+    // undo the exclusion. The triples are scoped to the knocked-out
+    // line — the contested edges stay open to the other lines.
+    let mut banned: Vec<(u32, u32, usize)> = Vec::new();
+    for round in 0..CONVERGENCE_ROUNDS {
+        respread_uneven_edges(layout, squares, lines, &pinned_choices);
+        // Alternate pinned and free rounds: the pinned round holds the
+        // groups on their canonical ports; a free round lets the lines
+        // a pinned round knocked out (their canonical port was blocked)
+        // re-join on the re-spaced board — the free round's re-spacing
+        // then canonicalises the re-joined groups for the next pinned
+        // round.
+        let pins = (round % 2 == 0).then_some(pinned_choices.as_slice());
+        let (routed, rchoices) = route_pass(layout, squares, lines, pins, &banned, &[]);
+        let canonical = rule12_holds(layout, squares, lines, &rchoices);
+        consider(best, routed_best, &routed, &rchoices, canonical);
+        if canonical {
+            // Rule 12 achieved: this round's output holds the canonical
+            // spacing — stop the rounds (a later round would only re-run
+            // the same dynamics). The repair epilogue still tries to
+            // surface a fully-routed arrangement when this result dashes
+            // lines.
+            break;
+        }
+        if pins.is_some() {
+            // Ban the knocked-out lines' tried edge pairs — for those
+            // lines only.
+            for c in &pinned_choices {
+                if rchoices.iter().any(|r| r.line_id == c.line_id) {
+                    continue;
+                }
+                if let Some(l) = lines.iter().find(|l| l.id == c.line_id) {
+                    banned.push((c.line_id, l.from, c.from_edge));
+                    banned.push((c.line_id, l.to, c.to_edge));
+                }
+            }
+        }
+        pinned_choices = rchoices;
+    }
 }
 
 /// The best routing result seen across the passes, the convergence

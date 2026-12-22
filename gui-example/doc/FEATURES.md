@@ -526,7 +526,12 @@ a button.
   which the lines are routed, of the line ids, of the lines'
   directions and of the colors (rule 10 — the router canonicalizes
   each line's direction and the output keeps the canonical
-  orientation) —
+  orientation) — and of the sub-precision accumulation of a drag: the
+  router first quantizes every square onto the grid precision the file
+  format stores (2 decimals — the exact geometry a load rebuilds from
+  the saved file), so the picture on screen is the picture the save
+  file describes and a reload shows it identically at every placement
+  —
   see the `routing` module and the routing rules in
   [REQUIREMENTS.md](REQUIREMENTS.md)),
   in the line's own color @

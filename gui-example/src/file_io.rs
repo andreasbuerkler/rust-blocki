@@ -45,7 +45,7 @@ use crate::view::clamp_view;
 /// major and minor only ([`check_version`]): a patch bump keeps every
 /// file loadable, a minor or major bump immediately makes files from
 /// the other version unloadable.
-pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 3, 10);
+pub(crate) const FILE_FORMAT_VERSION: (u32, u32, u32) = (0, 3, 11);
 
 /// `FILE_FORMAT_VERSION` as the `major.minor.patch` string — the form
 /// the metadata stores and the row-1 label shows.
@@ -349,8 +349,10 @@ pub(crate) fn svg_metadata(squares: &[Rectangle], lines: &[Line], view: egui::Re
 
 /// Round to 2 decimals: the saved file's number precision (the `<rect>`
 /// attributes are formatted with `{:.2}`; the metadata JSON matches it —
-/// see [`svg_metadata`]).
-fn round2(v: f64) -> f64 {
+/// see [`svg_metadata`]). The router quantizes its input geometry with
+/// this exact rounding (see `routing::quantize_squares`), so the shared
+/// formula is the single source of the format's precision.
+pub(crate) fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
