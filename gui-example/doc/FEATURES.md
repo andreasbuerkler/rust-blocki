@@ -514,21 +514,28 @@ a button.
   early as soon as a candidate improves on the best, until the
   fully-routed (shorter) arrangement surfaces; a canonical best
   the dynamics settled on cleanly gets no repair, the deeper
-  search being reserved for the scenes that signal they struggled, the equal spacing
-  within a parallel bundle (rule 15) following from the even port spacing
-  and the preserved bend spacing, two parallel lines of one
-  bundle — lines sharing a `(rectangle, edge)` stub — that bend in the
-  same direction keeping the distance between them after the bend
-  (rule 15 — and a bundle line's two-bend step may never resume
-  parallel-adjacent strictly inside the bundle's port spacing, the
-  clarified squeeze clause, read off the finished shape in either walk
-  direction), the shortest feasible
+  search being reserved for the scenes that signal they struggled,
+  and within a parallel bundle (rule 15 — two or more lines sharing a
+  `(rectangle, edge)`; a lone line is no bundle) every bend is read
+  **on its own**, independent of what the line does afterwards: two
+  same-direction bends on parallel incoming runs keep their
+  after-bend distance — the distance between the parallel after-runs
+  leaving the bends immediately — at one of the pair's bundle
+  spacings (the two lines' port distances on the shared
+  `(rectangle, edge)` where their ports are neighbours; after a bend
+  the spacing may change to another connected bundle's, even a
+  smaller one — the transfer) or beyond every one of them (the lines
+  leave the bundle); a smaller-than-spacing after-distance (including
+  the collinear case) is illegal, and the rule wins over rule 8's
+  centering (bends turning in opposite directions or on different
+  axes, and runs closer than the line clearance, are exempt), the
+  shortest feasible
   path — the 5-unit minimum bend distance is soft and never lengthens
   a route — fewest bends among the equal-length ties (the candidate
-   grid carries the **rule-15 pinned turn columns** — the columns the
-   bundle partners' bends force the new line's runs onto — so the
-   corner routes the spacing enforces are reachable, and among
-   equal-cost arrivals the one that can close rule 15 wins),
+   grid carries the **rule-15 pinned columns and rows** — the
+   perpendicular-axis coordinates at the routed bends' after-offsets
+   ± the shared exits' port spacings — so the corner routes the
+   spacing enforces are reachable),
    deterministic
   and a pure function of the geometry: independent of the order in
   which the lines are routed, of the line ids, of the lines'

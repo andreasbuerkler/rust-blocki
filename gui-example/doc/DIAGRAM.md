@@ -120,6 +120,7 @@ classDiagram
         -rects: &'a [Rectangle]
         -routed: &'a [(u32, Vec~egui::Pos2~
         -bends: &'a [Rule15Bend]
+        -edge_ports: Vec~((u32, usize), Vec<f32>)~
         -rect_bands: Vec~(egui::Vec2, egui::Vec2)~
         -segs: Vec~RoutedSeg~
         -frozen: usize
@@ -139,11 +140,7 @@ classDiagram
     class Rule15Bend {
         -point: Pos2
         -horiz: bool
-        -lo: f32
-        -hi: f32
         -sign: f32
-        -after_horiz: bool
-        -after_offset: f32
         -exits: [(u32, usize); 2]
         -ports: Pos2; 2]
     }
@@ -166,12 +163,6 @@ classDiagram
         +new(tips: Pos2); 2], obs: &Obstacles~'_~) Self
         +node_at(p: Pos2) Option~usize~
         +point_of(id: usize) Pos2
-    }
-    class Turn {
-        -point: Pos2
-        -din: (f32, f32)
-        -dout: (f32, f32)
-        +run_start(prev: Option~&Turn~, outward: (f32, f32)) Pos2
     }
     class CenterKey {
     }
