@@ -500,17 +500,22 @@ a button.
   edges of both endpoint rectangles, perpendicular exits, 90° bends,
   5-unit clearances to rectangle edges — and no bend within 5 units of
   any rectangle edge — 1-unit clearances between lines, the lines
-  connected to one edge evenly spaced on it (rule 12 — best-effort on
-  an edge whose canonical placement rule 15 blocks), the returned
-  arrangement the best the router finds — canonical spacing first, then
+  connected to one edge evenly spaced on it (rule 12 — a hard rule, the
+  dashed fallback of rule 11 on an edge whose canonical placement rule
+  15 blocks), the returned arrangement the best the router finds —
+  canonical spacing first, then
   fewer dashed lines, then shorter length — a pass that dashed a line
   is retried with the dashed lines routed first (cascading over the
   retry's own dashed lines — the recovery for a line the greedy order
-  walled in, rule 11), and when the greedy passes
-  dash a line that a non-greedy arrangement could route, a bounded
-  deterministic repair re-pins the contested port groups until the
-  fully-routed arrangement surfaces, the equal spacing
-  within a parallel bundle (rule 9) following from the even port spacing
+  walled in, rule 11), and when the greedy dynamics struggled —
+  a pass dashed a line, or a re-spacing round banned a line's
+  canonical placement (a round knocked a line out) — a bounded
+  deterministic repair re-pins the contested port groups, stopping
+  early as soon as a candidate improves on the best, until the
+  fully-routed (shorter) arrangement surfaces; a canonical best
+  the dynamics settled on cleanly gets no repair, the deeper
+  search being reserved for the scenes that signal they struggled, the equal spacing
+  within a parallel bundle (rule 15) following from the even port spacing
   and the preserved bend spacing, two parallel lines of one
   bundle — lines sharing a `(rectangle, edge)` stub — that bend in the
   same direction keeping the distance between them after the bend

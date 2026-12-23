@@ -145,6 +145,7 @@ classDiagram
         -after_horiz: bool
         -after_offset: f32
         -exits: [(u32, usize); 2]
+        -ports: Pos2; 2]
     }
     class Key {
     }

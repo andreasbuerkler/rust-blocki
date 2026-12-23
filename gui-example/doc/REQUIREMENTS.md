@@ -109,42 +109,68 @@ throughout the code and docs.
 
 ## Routing rules
 
-The routing invariants every line must satisfy — the user-confirmed
+The routing invariants every line shall satisfy — the user-confirmed
 rules, referenced as **rule N**. “Units” are SVG units (the canvas
-grid unit). Every rule is hard except **rule 3**: a route may violate
-rule 3 only when fulfilling it would make the path longer (rule 7).
+grid unit). Rules 1, 2, 4, 5, 6, 12, 14 and 15 are **hard**; rule 3 is
+**soft** (see the rule); rules 8 and 13 are **objectives** — they
+choose *among* routes that satisfy every hard rule, so a route may
+fail them without becoming illegal; rule 11 defines the fallback
+drawing for a line that cannot satisfy the hard rules at all — the
+dashed straight line follows **no rule** other than connecting the
+centers of the two rectangles. Rule 9 was removed (it followed from
+rules 12 and 15); rule 4's minimum-distance clause was split out into
+its own rule 5. The numbering of the rules is unchanged, so every
+"rule N" reference stays stable. When rules collide, the
+[rule precedence](#rule-precedence) decides.
 
-- **Rule 1** — Lines must exit a rectangle perpendicular to the
+- **Rule 1** — Lines shall exit a rectangle perpendicular to the
   rectangle edge.
-- **Rule 2** — Lines must only move horizontally and vertically, with
+- **Rule 2** — Lines shall only move horizontally and vertically, with
   90° bends.
-- **Rule 3** — Minimum distance between bends is 5 units. *Soft:* per
-  rule 7 a route is never lengthened to fulfill it — the constraint
-  only breaks ties between otherwise equal routes.
-- **Rule 4** — Lines must not cross each other and must keep a minimum
-  distance of 1 unit between other lines.
-- **Rule 5** — Lines must not overlap other lines.
-- **Rule 6** — Lines must not cross rectangle edges and must keep a
+- **Rule 3** — Minimum distance between **consecutive** bends is 5
+  units (the connecting run may not be shorter than 5; stub lengths
+  are rule 14's job). *Soft:* per rule 7 a route is never lengthened
+  to fulfill it — the constraint only breaks ties between routes of
+  equal length **and** equal bend count (rule 13).
+- **Rule 4** — Lines shall not cross each other.
+- **Rule 5** — Lines shall keep a minimum distance of 1 unit between
+  any two **routed** lines (Euclidean segment-to-segment distance).
+  Unroutable dashed lines (rule 11) are exempt on both sides; within
+  a bundle, rule 15's spacing governs the members' mutual distance.
+  If the minimum distance is violated, the line shall fall back to
+  unroutable — it is drawn as rule 11's dashed line.
+- **Rule 6** — Lines shall not cross rectangle edges and shall keep a
   minimum distance of 5 units to rectangle edges. The one exception is
-  the connecting stub: the line must touch its own rectangle's edge
-  (rule 1), so the stub leaving a port is exempt from that rectangle's
-  clearance.
-- **Rule 7** — Lines must be routed with the shortest possible path
-  that does not violate any other rule than rule 3. In other words:
-  rule 3 is only valid if the path does not get longer to fulfill it —
-  the shortest path is the top priority; a path is never lengthened
-  (nor made more bent, rule 13) to fulfill rule 3.
+  the connecting stub: the line shall touch its own rectangle's edge
+  (rule 1), so the stubs at the line's own ports — leaving **or
+  arriving**, read off the finished shape (rule 15) — are exempt from
+  their rectangle's clearance; a stub may touch its edge but never
+  pass through it (the crossing clause).
+- **Rule 7** — Lines shall be routed with the shortest possible path
+  that satisfies every hard rule. The shortest path is the top
+  *per-line* priority — the arrangement-level dashed-line count
+  (rule 11) outranks it, see [rule
+  precedence](#rule-precedence). No path is ever lengthened (nor made
+  more bent) to fulfill a soft rule: rule 3 is dropped when it would
+  cost length, and rules 8/13 only choose among shortest routes.
 - **Rule 8** — If a line has bends, the bends should be centered
-  relative to the line length (the halfway point of the total path
-  length lands on a bend or a segment's midpoint). Centering **shapes**
-  the chosen shortest route (the bend slides) and never grows it; when
-  the route cannot be centered — a two-segment L-path whose corner the
-  ports fix, or every slide blocked — the shortest route stands
-  uncentered, and among the fewest-bend shortest routes the first
-  centerable one wins.
-- **Rule 9** — If multiple lines are routed parallel in bundles, the
-  spacing between all lines shall be equal.
-- **Rule 10** — Routing must be independent of the order in which the
+  relative to the line length: for multi-bend routes the bends shall
+  have equal distances — consecutive bends sit at equal distances
+  along the total path — and for a single bend the halfway point of
+  the total path length lands on the bend.
+  Centering **shapes** the chosen shortest route (the bend slides) and
+  never grows it; when the route cannot be centered — a two-segment
+  L-path whose corner the ports fix, or every slide blocked — the
+  shortest route stands uncentered, and among the fewest-bend shortest
+  routes the first centerable one in the router's deterministic,
+  geometry-only candidate order wins. Rule 8 is a **best-effort**
+  objective: the hard rules always win over centering — in particular
+  **rule 15 wins over rule 8**, so a slide that would violate rule 15
+  (or rule 14) is not centerable and the route simply stands
+  uncentered rather than breaking the bundle's spacing. Where
+  centering and rule 3 conflict, **rule 3 wins** (both are objectives
+  behind length and bends).
+- **Rule 10** — Routing shall be independent of the order in which the
   lines are routed: the routes are a pure function of the geometry, so
   no ordering of the lines can influence the result. (The router's
   routing order is derived from the geometry itself — it is part of the
@@ -154,71 +180,133 @@ rule 3 only when fulfilling it would make the path longer (rule 7).
   **colors** never influence the routing — every diagram with the same
   placement and connections looks the same. The router canonicalizes
   each line's direction (the canonical `from` is the endpoint rect that
-  comes first in the canonical rect order); the output keeps the
-  canonical orientation — the drawn segments are the same route
+  comes first in the canonical rect order — top-to-bottom, then
+  left-to-right); the output keeps the canonical orientation — the
+  drawn segments are the same route
   whichever end the input named `from`. Tie-breaks are geometry-first;
-  ids are the last resort among true twins (lines with the same
-  endpoint rects), and colors are never read. Clarified
-  (user-confirmed): the scene splits into its **line-connected
-  components**, and each component's routes are a pure function of its
-  own geometry plus whatever physically binds it (the clearance zones
-  and routes that intersect its corridor) — **far-apart, unconnected
-  rectangles and lines can never influence another component's routes**.
-- **Rule 11** — If a line can't be routed without crossing another line
-  or rectangle edge, the line is considered as unroutable. This line
-  shall be drawn as dashed line connected to the center of the
-  rectangles. An unroutable line is **not** an obstacle for other lines.
-  Clarified (user-confirmed): before a line counts as unroutable, the
-  router retries the pass with the dashed lines routed **first** — a
-  line whose combos are all sealed by the lines routed before it is a
-  routing-order artifact, not geometry — cascading over the retry's own
-  dashed lines (bounded, deterministic; the promoted lines are the
-  geometry's own, rule 10). The result with the fewest dashed lines
-  stands.
-- **Rule 12** — All lines connected to the same rectangles edge must be
+  ids are the last-resort tie-break among true twins (lines with the
+  same endpoint rects) — the twins' routes are identical either way,
+  so the picture never depends on an id — and colors are never read.
+  Clarified (user-confirmed): the scene splits into its
+  **line-connected components**, and each component's routes are a
+  pure function of its own geometry plus whatever physically binds it
+  (the clearance zones and routes of other components that intersect
+  its own) — **far-apart, unconnected rectangles and lines can never
+  influence another component's routes**.
+- **Rule 11** — If a line can't be routed without violating a hard
+  rule (crossing another line or a rectangle edge, breaking a
+  clearance or the canonical port spacing — rules 4/5/6/12/14/15), the
+  line is considered as unroutable.
+  This line shall be drawn as dashed line connected to the center of
+  the rectangles; the dashed line follows **no rule** other than
+  connecting the centers of the two rectangles — every routing rule is
+  exempt. An unroutable line is **not** an obstacle for
+  other lines. Clarified (user-confirmed): before a line counts as
+  unroutable, the router retries the pass with the dashed lines routed
+  **first** — a line whose **port choices** are all sealed by the
+  lines routed before it is a routing-order artifact, not geometry —
+  cascading over the retry's own dashed lines (bounded, deterministic;
+  the promoted lines are the geometry's own, rule 10). The result with
+  the fewest dashed lines stands; on an equal count, the shorter total
+  length wins ([rule precedence](#rule-precedence)).
+- **Rule 12** — All lines connected to the same rectangles edge shall be
   evenly spaced on the edge between the corners. Canonically the
   connected ports sit on the `(rank + 1) / (n + 1)` fractions of the
   edge (equal gaps and equal end margins — a lone line at the edge's
   midpoint); the router re-spaces every edge whose connected ports are
   off the canonical spread and re-routes until the spacing is stable.
-- **Rule 13** — Lines must use the least amount of bends possible.
+  `rank` is **0-based**, so the fractions run `1/(n+1) … n/(n+1)`
+  with equal end margins (a 1-based reading would put the last port on
+  the corner). Rule 12 is a **hard rule** like the others: the
+  canonical spacing is never violated by a routed line — a candidate
+  that cannot hold it falls back to rule 11. A dashed line (rule 11)
+  occupies no port and does not count toward the edge's `n`. The
+  re-spacing loop is deterministic and bounded.
+- **Rule 13** — Lines shall use the least amount of bends possible.
   Among the equal-length shortest routes the fewest bends wins (a
   3-bend detour where a 1-bend route ties on length is always reduced).
 - **Rule 14** — No bends are allowed within 5 units distance from a
   rectangle edge. Every bend — including the first bend at a stub tip —
   keeps at least 5 units to every rectangle edge.
-- **Rule 15** — If two lines are routed parallel and bend in the same
-  direction, the distance between them **after** the bend shall equal
-  the distance **before** it (the distance between the incoming runs'
-  supporting lines). Staggered same-direction steps are allowed — the
-  bends may sit at different positions along the runs — but the steps
-  shall have the equal depth, so the after-runs stay at the same
-  distance; a bend that never resumes (a corner turn) pins its turn
-  column exactly one spacing away from the parallel counterpart's.
-  Scope (user-confirmed): the rule applies within a **bundle** — any
-  two lines sharing a `(rectangle, edge)` stub, exit or arrive (their
-  sets of endpoint edges intersect). Line segments exiting the same
-  rectangle edge are routed parallel with the same distance as long as
-  they can be routed as a bundle; if one line of the bundle bends in a
-  different direction, the remaining lines keep the parallel routing
-  with the same distance.
-  Clarified (user-confirmed) — the **squeeze** clause: lines exiting or
-  arriving at stubs on rectangle edges always form a bundle and shall
-  be routed parallel with equal distance, independent of the routing
-  direction. A line clearly violates the rule when it is routed
-  parallel from its stub, bends twice, and is routed parallel again
-  **strictly closer** to a bundle partner than the bundle's distance —
-  the port spacing of the two lines on their shared `(rectangle, edge)`.
-  A step that resumes at the bundle distance (the equal-depth staggered
-  steps) or farther away stays legal; the verdict is read off the
-  finished shape (runs, spans, port offsets), never off the walk
-  direction.
-  Exempt: runs that do not overlap, opposite turn directions,
-  after-runs that are not parallel to each other (one line stepped,
-  the other cornered), and pairs closer than the line clearance
-  (including collinear pairs). Hard constraint: a bend's after-run is
-  read when the bend **closes** — a later bend resuming its run
-  direction, or the path's end.
+- **Rule 15** — Lines that exit or arrive at ports on the same edge of
+  the same rectangle — a shared `(rectangle, edge)` — always form a
+  **bundle** (a bundle consists of at least two lines; a lone line is
+  no bundle), independent of which end is `from` (rule 10): the bundle
+  and every distance below are read off the finished shape, never off
+  the walk direction. Lines within a bundle are routed parallel with
+  equal distance as long as rules 4/5/6 (no crossing, line clearance,
+  rectangle clearance) allow — rule 15 has priority over rule 7: the
+  equal parallel spacing is never relaxed to shorten a route; if one
+  line of the bundle bends in a different direction, the **other**
+  lines keep the parallel routing
+  with the same distance (the bending line leaves the bundle per the
+  outcomes below).
+
+  When two lines of a bundle bend into the same direction, exactly two
+  outcomes are allowed — plus the connected-bundle transfer below —
+  everything else is illegal:
+
+  1. **The two lines keep forming a bundle.** The distance between the
+     two lines after the bend is still exactly one bundle spacing.
+  2. **The lines leave the bundle.** The distance between the two lines
+     after the bend is more than one bundle spacing. Leaving is allowed
+     only when the bend is mandatory for the shortest-distance
+     connection (rule 7).
+
+  The after-bend distance is always measured between the two lines'
+  parallel after-run — the x difference for vertical runs, the y
+  difference for horizontal runs. It applies to every bend, independent
+  of what the line does afterwards — a step is just two bends, each
+  checked on its own. When the two lines' after-runs are not parallel
+  (one bent, one did not), no spacing is required between them — rules
+  5/6 govern their distance. A distance smaller than one bundle
+  spacing — including 0 (collinear runs) — is illegal, with one
+  exception: **connected bundles**. Two bundles or sub-bundles are
+  **connected** when they consist of the same lines; when a bundle's
+  lines fan out to several other rectangles, the bundle splits into
+  sub-bundles — one per far-end port group of at least two lines — and
+  each sub-bundle is connected to the bundle (or sub-bundle) the same
+  lines form at their other ends. A line whose far-end port is a lone
+  line creates no connection. When two bundles are connected, the
+  bundle spacing is allowed to change to the other bundle's spacing
+  after a bend — even a smaller one. A line's after-bend distance is
+  otherwise only the bundle spacing (outcome 1), the connected
+  bundle's spacing, or more than one bundle spacing when the bend is
+  mandatory for the shortest connection (outcome 2).
+
+  Example (bundle spacing 2): line 1 `(0,0) → (10,0) → (10,1) →
+  (20,1)`, line 2 `(0,2) → (8,2) → (8,3) → (20,3)`. After the first
+  bend the vertical runs sit 10 − 8 = 2 apart, after the second bend the
+  horizontal runs sit 3 − 1 = 2 apart: both bends keep the bundle.
+
+  The options apply per **neighboring pair** — lines whose ports are
+  neighbors on the shared edge — for any number of lines. Distances of
+  non-neighboring members are not checked on their own; they follow
+  from the equal neighboring gaps. Lines shall be kept in the bundle.
+  Bundles can be split into new sub-bundles that behave the same as
+  the original bundle. A bundle's **bundle spacing** is the distance
+  between two neighboring lines of the bundle, measured between their
+  parallel runs — the x difference for vertical runs, the y difference
+  for horizontal runs — which for lines sharing a `(rectangle, edge)`
+  is their port spacing on that edge (rule 12). Only one bundle
+  spacing exists within a bundle (the neighboring gaps are all equal,
+  rule 12); different bundles can have different bundle spacings.
+
+### Rule precedence
+
+When the rules collide, this ranking decides (first outranks second):
+
+1. **The hard rules** (1, 2, 4, 5, 6, 12, 14, 15) — never violated by a
+   routed line.
+2. **Fewest dashed lines** (rule 11) — fewer unroutable lines wins
+   even against a shorter route.
+3. **Per-line objectives, in order:** shortest total length (rule 7),
+   fewest bends (rule 13), rule 3's bend spacing, then rule 8's
+   centering.
+
+Tie-breaks are geometry-first; line ids are the last-resort tie-break
+among true twins (rule 10); colors are never read. No soft rule ever
+lengthens a path or adds a bend to fulfill another objective.
 
 ## View limits
 

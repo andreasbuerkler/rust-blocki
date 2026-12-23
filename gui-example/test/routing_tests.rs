@@ -1124,8 +1124,8 @@ fn parallel_lines_keep_the_clearance_and_equal_port_spacing() {
 }
 
 #[test]
-fn rule_9_a_parallel_bundle_keeps_equal_spacing() {
-    // Rule 9: if multiple lines are routed parallel in bundles, the
+fn rule_15_a_parallel_bundle_keeps_equal_spacing() {
+    // Rule 15: if multiple lines are routed parallel in bundles, the
     // spacing between all lines shall be equal. The router enforces it
     // through its two spacing mechanisms: the canonical even port
     // spacing on shared edges (rule 12 — the bundle's spacing where it
@@ -1169,7 +1169,7 @@ fn rule_9_a_parallel_bundle_keeps_equal_spacing() {
             p[0].y
         })
         .collect();
-    // Rule 9: the spacing between all lines is equal — the gaps between
+    // Rule 15: the spacing between all lines is equal — the gaps between
     // adjacent runs match (the runs are straight, so the gap between
     // two lines is their constant y-distance, the same at the from
     // edge, the middle and the to edge):
@@ -1178,7 +1178,7 @@ fn rule_9_a_parallel_bundle_keeps_equal_spacing() {
     let gaps = [sorted[1] - sorted[0], sorted[2] - sorted[1]];
     assert!(
         (gaps[0] - gaps[1]).abs() < EPS,
-        "rule 9: the bundle's spacing must be equal: {ys:?}"
+        "rule 15: the bundle's spacing shall be equal: {ys:?}"
     );
     // The spacing is the canonical even spread of the shared edges
     // (rule 12's mechanism — the bundle's spacing where it starts and
@@ -1401,13 +1401,12 @@ fn the_dense_squares_svg_scene_routes_every_line_well_formed() {
     // vanishes). With the soft rule 3 (rule 7 — the shortest path is
     // never lengthened to fulfill the bend distance) no hop is skipped
     // for being short, so the trap is gone by construction; the caps
-    // pin the near-optimal lengths the router produces (with the
-    // rule-12 re-spacing the connected ports sit on the canonical even
-    // fractions of their edges (a lone connected line at the edge
-    // midpoint) — L6 gets its facing-edge route, the rect2 bottom edge
-    // spreads its three lines at 1/4, 2/4, 3/4, the lone ports on
-    // rect2's right and rect3's top sit at their midpoints):
-    let caps = [50.1, 34.6, 51.3, 58.1, 42.6, 69.9];
+    // pin the near-optimal lengths the router produces on the canonical
+    // (rule-12 even) port placement — the connected groups sit on the
+    // even fractions of their shared edges (a lone connected line at the
+    // edge midpoint), and the rule-15 bundle spacing holds parallel
+    // lines' bend columns a bundle-spacing apart:
+    let caps = [50.1, 34.6, 53.6, 58.1, 42.6, 54.4];
     for (i, (r, cap)) in routed.iter().zip(caps).enumerate() {
         let len = path_length(r.path.as_ref().unwrap());
         assert!(len <= cap, "line {} too long: {len:.2} > {cap}", i + 1);
@@ -1546,8 +1545,10 @@ fn the_rule_12_spacing_survives_a_contested_edge() {
 /// sharing a rectangle edge) and whose incoming runs are parallel,
 /// **overlap** along the run and bend in the **same direction**, the
 /// distance between the lines after the bend — the distance between their
-/// after-runs — must equal the distance before it (the distance between
-/// the incoming runs' supporting lines). The exemptions mirror
+/// after-runs — must stay at least the **bundle spacing**: the two lines'
+/// port distance on their shared `(rectangle, edge)` (the runs' spacing
+/// for a same-line or degenerate pair, which have no bundle reading —
+/// the mirror of [`rule15_pair_reading`]). The exemptions mirror
 /// [`rule15_close_ok`]: no shared stretch, after-runs that are not
 /// parallel (one line stepped, the other cornered), supporting lines
 /// closer than [`LINE_CLEARANCE`], and the collinear case. Then the
@@ -1588,11 +1589,22 @@ fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String
             if q.after_horiz != b.after_horiz {
                 continue; // one stepped, the other cornered: exempt
             }
+            // The bundle spacing (the user-confirmed rule 15): the two
+            // lines' port distance on their shared `(rectangle, edge)` —
+            // the runs' spacing for a same-line or degenerate pair (no
+            // bundle reading). The distance after the bend must stay at
+            // least it.
+            let bundle_d = if q.exits == b.exits && q.ports == b.ports {
+                before
+            } else {
+                shared_exit_port_distance(&q.exits, &q.ports, &b.exits, &b.ports)
+                    .unwrap_or(before)
+            };
             let after = (q.after_offset - b.after_offset).abs();
-            if (after - before).abs() >= EPS {
+            if after < bundle_d - EPS {
                 return Some(format!(
-                    "lines {id_a}/{id_b}: bends {:?} / {:?}: spacing {:.3} before, {:.3} after",
-                    q.point, b.point, before, after
+                    "lines {id_a}/{id_b}: bends {:?} / {:?}: spacing {:.3} after, bundle {:.3}",
+                    q.point, b.point, after, bundle_d
                 ));
             }
         }
@@ -1620,7 +1632,10 @@ fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String
 
 /// A rule-15 table entry with explicit after-run fields. The exits are
 /// the "no exit" sentinel — these synthetic bends only ever meet each
-/// other's sentinel, so the bundle scope admits every pair.
+/// other's sentinel, so the bundle scope admits every pair — and the
+/// ports are stand-ins: with no real shared `(rectangle, edge)` the
+/// bundle spacing has no reading and the check falls back to the runs'
+/// spacing (the port values never surface).
 fn bend_at(
     point: egui::Pos2,
     horiz: bool,
@@ -1639,6 +1654,7 @@ fn bend_at(
         after_horiz,
         after_offset,
         exits: [NO_EXIT; 2],
+        ports: [egui::pos2(0.0, 0.0); 2],
     }
 }
 
@@ -1655,61 +1671,75 @@ fn turn_sign_is_the_cross_product_sign() {
 }
 
 #[test]
-fn rule15_allows_staggered_steps_with_the_equal_depth() {
+fn rule15_allows_staggered_steps_that_keep_or_widen_the_spacing() {
     // Two parallel horizontal runs 10 apart (y 0 and y 10), both turning
     // down (+x into +y: positive sign) and resuming horizontal — a step.
-    // The rule reads the distance **after** the step: staggered steps are
-    // fine as long as both lines step by the same depth (the after-runs
-    // stay 10 apart):
+    // The rule reads the distance **after** the step: it must stay at
+    // least the bundle spacing (here: the runs' spacing — the synthetic
+    // bends have no real shared edge to read a bundle spacing off):
     let down = turn_sign((1.0, 0.0), (0.0, 1.0));
     // q steps at (50, 0) by 4 (after-run at y 4); e steps at (53, 10) —
-    // staggered by 3 — by 4 as well (after-run at y 14):
+    // staggered by 3 — by 4 as well (after-run at y 14): the after-runs
+    // stay 10 apart, the bundle kept:
     let q = bend_at(egui::pos2(50.0, 0.0), true, 0.0, 50.0, down, true, 4.0);
     let e = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, true, 14.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[e]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &q.ports, &[e]
     ));
-    // e steps by 7 instead: the after-runs sit 17 apart, not 10:
-    let e_bad = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, true, 17.0);
+    // e steps by 7 instead: the after-runs sit 17 apart — the lines
+    // **leave the bundle** (legal: the second line turned more than one
+    // bundle spacing later along the runs):
+    let e_wide = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, true, 17.0);
+    assert!(rule15_close_ok(
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &q.ports, &[e_wide]
+    ));
+    // e steps by 1 instead: the after-runs sit 7 apart — inside the 10
+    // spacing, the squeeze the rule forbids:
+    let e_bad = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, true, 11.0);
     assert!(!rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[e_bad]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &q.ports, &[e_bad]
     ));
     // The exemptions still hold: non-overlapping runs, an opposite turn,
     // a near-collinear pair and a stepped-vs-cornered pair:
     let disjoint = bend_at(egui::pos2(50.0, 10.0), true, 80.0, 130.0, down, true, 14.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[disjoint]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &q.ports, &[disjoint]
     ));
     let opposite = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, -down, true, 17.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[opposite]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &q.ports, &[opposite]
     ));
     let close = bend_at(egui::pos2(50.0, 0.5), true, 0.0, 50.0, down, true, 4.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[close]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &q.ports, &[close]
     ));
     let cornered = bend_at(egui::pos2(53.0, 10.0), true, 0.0, 53.0, down, false, 53.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[cornered]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &q.ports, &[cornered]
     ));
 }
 
 #[test]
-fn rule15_pins_the_turn_column_of_a_bend_that_never_resumes() {
+fn rule15_keeps_the_turn_column_of_a_bend_that_never_resumes_at_least_one_spacing_away() {
     // Two parallel horizontal runs 10 apart, both turning down and
     // **staying turned** (the after-run is the vertical segment): the
     // distance after the bend is the offset of the two turn columns —
-    // it must equal the spacing, so the columns sit exactly one spacing
-    // apart:
+    // it must stay at least the spacing, so the second line's turn sits
+    // at least one spacing later along the runs:
     let down = turn_sign((1.0, 0.0), (0.0, 1.0));
     let q = bend_at(egui::pos2(50.0, 0.0), true, 0.0, 50.0, down, false, 50.0);
     let aligned = bend_at(egui::pos2(60.0, 10.0), true, 0.0, 60.0, down, false, 60.0);
     assert!(rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[aligned]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &q.ports, &[aligned]
     ));
     let shifted = bend_at(egui::pos2(55.0, 10.0), true, 0.0, 55.0, down, false, 55.0);
     assert!(!rule15_close_ok(
-        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &[shifted]
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &q.ports, &[shifted]
+    ));
+    // The turn column further out: the lines leave the bundle (legal):
+    let wider = bend_at(egui::pos2(75.0, 10.0), true, 0.0, 75.0, down, false, 75.0);
+    assert!(rule15_close_ok(
+        q.point, q.horiz, q.lo, q.hi, q.sign, q.after_horiz, q.after_offset, &[NO_EXIT; 2], &q.ports, &[wider]
     ));
 }
 
@@ -2092,21 +2122,14 @@ fn the_squares_svg_staircase_scene_keeps_the_rule_15_spacing() {
     }
     // Rule 15: the parallel spacing survives the bends:
     assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
-    // The golden routes: line 4→2 leaves rect 2's bottom edge (the
-    // geometry quantization flipped it off the rect-2-right corner — the
-    // squeeze regression the old golden pinned is pinned by the
-    // shape-based test above, not by this routing); every edge's
-    // connected lines sit on the canonical even spacing. Line 4's turn
-    // column moved -10.22 → -8.25 (and its run row 59.11 → 57.14) on the
-    // component split: the old 59.11 row was the +1.0 hug coordinate of
-    // the **red** line 7's point (192.51, 58.11) — ~200 units away in x,
-    // only in the grid because the single-pass router hugged every routed
-    // line. Line 4's L-shape is length-invariant in its corner (any
-    // (x, y) sums to 66.39), so the two corners are equal-cost and the
-    // grid's row order alone picked between them. The frozen carryover
-    // routes now stay out of the grid (locality), so the far-away red hug
-    // row is gone and line 4 takes the equal-cost component-local corner.
-    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-31.99,47.69 -31.99,57.14 -8.25,57.14 -8.25,61.49 20.60,61.49|5:-11.91,16.22 -11.91,39.67 -23.98,39.67|6:134.22,7.90 127.54,7.90 127.54,26.11|7:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|8:-3.87,16.22 -3.87,33.51 28.62,33.51 28.62,50.80";
+    // The golden routes: the concrete routing the router produces for this
+    // placement. Rule 15's parallel spacing is asserted shape-based above
+    // — this golden pins the picture that satisfies it. Lines 1 and 8,
+    // the parallel pair between rect 1 and rect 3, leave rect 1's top edge
+    // on canonical ports and reach rect 3; line 4 leaves rect 2's right
+    // edge and reaches rect 3's left edge; line 5 leaves rect 1's top edge
+    // and reaches rect 2's right edge.
+    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:150.25,7.90 178.51,7.90 178.51,50.11|3:135.57,34.14 174.51,34.14 174.51,50.11|4:-23.98,42.35 -11.26,42.35 -11.26,61.49 20.60,61.49|5:-11.91,16.22 -11.91,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,-0.12 142.24,-6.12 182.51,-6.12 182.51,50.11|8:-3.87,16.22 -3.87,33.51 28.62,33.51 28.62,50.80";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -2295,7 +2318,7 @@ fn the_saved_squares_svg_scene_routes_canonically() {
     // Rule 15: the parallel spacing survives the bends:
     assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
     // The golden: the canonical routing the quantized router produces.
-    const GOLDEN: &str = "1:0.15,8.18 23.38,8.18 23.38,15.66|2:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:23.38,31.69 23.38,38.00 0.68,38.00 0.68,42.35 -23.98,42.35|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|8:-5.21,16.22 -5.21,23.67 15.36,23.67";
+    const GOLDEN: &str = "1:0.15,8.18 7.75,8.18 7.75,19.67 15.36,19.67|2:150.25,7.90 178.51,7.90 178.51,50.11|3:135.57,34.14 174.51,34.14 174.51,50.11|4:15.36,27.68 3.02,27.68 3.02,42.35 -23.98,42.35|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,-0.12 142.24,-6.12 182.51,-6.12 182.51,50.11|8:-5.21,16.22 -5.21,23.67 15.36,23.67";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -2413,7 +2436,7 @@ fn disk_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
     let squares = vec![
         rect_at(1, -7.89, 8.18, 16.08, 16.08),
         rect_at(2, -31.995, 39.675, 16.03, 16.03),
-        rect_at(3, -3.925, 43.405, 16.03, 16.03),
+        rect_at(3, -16.375, 81.915, 16.03, 16.03),
         rect_at(4, 127.54, 34.14, 16.06, 16.06),
         rect_at(5, 178.51, 58.11, 16.0, 16.0),
         rect_at(6, 142.235, 7.895, 16.03, 16.03),
@@ -2433,7 +2456,8 @@ fn disk_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
 
 #[test]
 fn the_disk_squares_svg_scene_routes_every_line() {
-    // The user-reported placement (rect 3 directly below rect 1): every
+    // The `squares.svg` placement on disk (rect 3 below-left of rect 1,
+    // the blue lines 1, 4, 5, 8 and the red lines 2, 3, 6, 7): every
     // line routes — the blue line 8 (1->3) included — and the invariant
     // set holds.
     let (squares, lines) = disk_squares_svg_scene();
@@ -2454,7 +2478,7 @@ fn the_disk_squares_svg_scene_routes_every_line() {
     // The golden: the blue lines (1, 4, 5, 8) on their blue-only picture
     // and the red lines (2, 3, 6, 7) on their red-only picture — the
     // locality property pinned by `the_far_apart_components_route_locally`.
-    const GOLDEN: &str = "1:-7.89,16.22 -7.89,26.45 -6.60,26.45 -6.60,35.39|2:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,39.67 -17.96,39.67 -17.96,43.40 -11.94,43.40|5:-15.93,8.18 -31.99,8.18 -31.99,31.66|6:134.22,7.90 127.54,7.90 127.54,26.11|7:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|8:0.15,8.18 6.15,8.18 6.15,22.49 -1.25,22.49 -1.25,35.39";
+    const GOLDEN: &str = "1:-7.89,16.22 -7.89,53.50 -2.36,53.50 -2.36,79.24 -8.36,79.24|2:150.25,7.90 178.51,7.90 178.51,50.11|3:135.57,34.14 174.51,34.14 174.51,50.11|4:-23.98,42.35 -16.38,42.35 -16.38,73.90|5:-11.91,16.22 -11.91,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,-0.12 142.24,-6.12 182.51,-6.12 182.51,50.11|8:-3.87,16.22 -3.87,36.60 2.98,36.60 2.98,84.59 -8.36,84.59";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
