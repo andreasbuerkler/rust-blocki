@@ -43,13 +43,26 @@
 //!    coordinates of the already-routed lines ± [`LINE_CLEARANCE`], and
 //!    the **rule-15 pinned coordinates** — the columns/rows the
 //!    bundle partners' bends make the new line's parallel runs attractive)
-//!    with the Manhattan distance as the admissible heuristic. The A\*
-//!    cost packs the bend count into the length ([`ASTAR_BEND_SCALE`])
-//!    and the **soft** rule-3 bend-distance violations under it
-//!    ([`BEND_VIOLATION_WEIGHT`]): the result is the shortest feasible
-//!    path (rule 7 — the path is never lengthened to fulfill rule 3),
-//!    with the **fewest bends** among the equal-length shortest paths
-//!    (rule 13), and with the **fewest rule-3 violations** among those —
+//!    with the Manhattan distance as the admissible heuristic. Routing
+//!    runs in **two phases, keeping first** (rule 15 outranks rule 7/13
+//!    — the equal parallel spacing is **never relaxed to shorten a
+//!    route**): **phase 1** searches the combos for the shortest
+//!    **0-split** route — the A\* skips every hop that would leave a
+//!    bundle and rejects a departing goal-tip bend
+//!    ([`rule15_terminus_verdict`]) — so a route leaves the bundle only
+//!    when **no** bundle-keeping route exists (phase 1's failure is
+//!    rule 15's "mandatory" proof); only then does **phase 2** run, the
+//!    weighted-split search below. The A\*
+//!    cost packs the bend count into the length ([`ASTAR_BEND_SCALE`]),
+//!    the **rule-15 bundle splits** under it ([`ASTAR_SPLIT_WEIGHT`])
+//!    and the **soft** rule-3 bend-distance violations under that
+//!    ([`BEND_VIOLATION_WEIGHT`]): within a phase the result is the
+//!    shortest feasible path (rule 7 — the path is never lengthened to
+//!    fulfill rule 3), with the **fewest bends** among the equal-length
+//!    shortest paths (rule 13), with the **fewest bundle splits** among
+//!    those (in phase 2 the within-tie cascade's criterion — a
+//!    departure survives only when no bundle-keeping route exists at
+//!    all), and with the **fewest rule-3 violations** among those —
 //!    rule 3 (every bend pair at least [`MIN_BEND_DIST`] apart) is
 //!    honored only when it neither lengthens the path nor adds bends.
 //!    The fixed expansion order with a total tie-break makes the whole
@@ -72,9 +85,13 @@
 //!    change to another connected bundle's, *even a smaller one*) — or
 //!    more than every bundle spacing (outcome 2 — the lines leave the
 //!    bundle, legal only when the bend is mandatory for the shortest
-//!    connection, which the shortest-path search and [`route_line`]'s
-//!    fewest-split tie-break enforce). A smaller distance that is not one
-//!    of the spacings — including 0 (collinear after-runs) — is illegal.
+//!    connection — enforced by [`route_line`]'s keeping-first phase:
+//!    the 0-split phase-1 search fails only when no bundle-keeping
+//!    route exists, and only then does the weighted-split phase run,
+//!    its splits ranked under length by [`ASTAR_SPLIT_WEIGHT`]). A
+//!    smaller
+//!    distance that is not one of the spacings — including 0 (collinear
+//!    after-runs) — is illegal.
 //!    Every edge pair of the two endpoint rectangles is tried (facing
 //!    pair and lowest lower-bound first, with pruning); the cheapest
 //!    feasible route wins.
@@ -152,8 +169,10 @@
 //! - The centering pass (rule 8: bends centered relative to the line
 //!   length) centers the middle segment of 3-segment (Z) paths; L-shapes
 //!   have no free bend, and longer paths keep their A\* bends. A centering
-//!   slide that would break a rule-15 spacing is no candidate — the
-//!   centering never grows the route *and* never breaks the spacing.
+//!   slide that would break a rule-15 spacing **or slide into** a bundle
+//!   departure the route did not have is no candidate (rule 15 wins over
+//!   rule 8) — the centering never grows the route *and* never breaks the
+//!   spacing.
 //! - The rule-15 **neighbouring** scope and the connected-bundle transfer
 //!   read the ports of the lines routed **so far**: a line routed later
 //!   whose port lands between a pair's ports on their shared edge makes
@@ -271,6 +290,13 @@ const ASTAR_BEND_SCALE: f32 = 1000.0;
 /// difference, so a violation never lengths or complicates a route
 /// (the constraint only re-orders ties).
 const BEND_VIOLATION_WEIGHT: f32 = 0.01;
+
+/// The A\* cost weight of one bundle split (rule 15's outcome-2 departure):
+/// a split outweighs any realistic count of rule-3 violations (0.01 each)
+/// and is outweighed by the bend count (1 each) — the cascade order
+/// length ≫ bends ≫ splits ≫ violations. Ties at pathological counts fall
+/// back to the deterministic heap order, as the existing scales do.
+const ASTAR_SPLIT_WEIGHT: f32 = 0.1;
 
 /// The outward normal of an edge (index order shared with the port
 /// layout: 0 = left, 1 = right, 2 = bottom, 3 = top; y grows downward).
@@ -914,6 +940,30 @@ struct Rule15Bend {
     /// bundles' spacings are the pair's port spacings on the other
     /// shared edges — the transfer targets).
     ports: [egui::Pos2; 2],
+    /// The **stored walk**'s incoming and outgoing unit axis vectors at
+    /// the bend — the two runs the bend turns between, as directions
+    /// (the polyline's walk order). The rule-15 coupling reads every
+    /// bend in a **shape-based frame** (the walk out of the pair's shared
+    /// `(rectangle, edge)` — [`rule15_frame_of`]): reversing the stored
+    /// walk maps `(din, dout) → (−dout, −din)`, so the frame's turn sign
+    /// and run axes are derived from these two — never off the polyline's
+    /// stored direction alone (rule 15: the bundle and every distance are
+    /// read off the finished shape, never off the walk direction).
+    din: (f32, f32),
+    /// The outgoing unit axis vector (see [`Rule15Bend::din`]).
+    dout: (f32, f32),
+    /// The bend's arc-length position along the stored walk from
+    /// `ports[0]` (`ports[1]` minus this is the distance from the other
+    /// end). The frame's walk order reads it: in the frame out of a shared
+    /// `(rectangle, edge)`, the bend whose port sits at `exits[0]` keeps
+    /// the distance, the one at `exits[1]` takes the complement — which
+    /// bend of the pair bends **first** decides the band clause's ordered
+    /// reading (the earlier bend's after-run against the later bend's
+    /// incoming run). Equal positions = the twins bend together (a step's
+    /// two runs side by side) — neither is first, the band clause skips.
+    along: f32,
+    /// The polyline's total length (see [`Rule15Bend::along`]).
+    len: f32,
 }
 
 /// The supporting coordinate of a bend's **after-run** — the run leaving
@@ -966,32 +1016,47 @@ fn exits_share(a: &[(u32, usize); 2], b: &[(u32, usize); 2]) -> bool {
 
 /// The rule-15 bend table of one routed polyline: every interior vertex
 /// (a bend — the merged path's segments are pairwise non-collinear) with
-/// its incoming run's axis, its turn direction, and the line's two
-/// `(rectangle, edge)` exits and ports (the bundle scope and the bundle
-/// spacings' anchor, derived from the polyline's endpoint ports). The
-/// walk direction is the line's **canonical orientation** (rule 10):
-/// routed paths, the table and the checks all read it, so the picture
-/// and the rule-15 verdict agree.
+/// its stored walk's incoming/outgoing runs, its turn direction, the
+/// line's two `(rectangle, edge)` exits and ports (the bundle scope and
+/// the bundle spacings' anchor), and its walk position (the frame's
+/// walk order). The table stores the **stored walk** only — the rule-15
+/// coupling reads every bend in a **shape-based frame** (the walk out of
+/// the compared pair's shared `(rectangle, edge)` — [`rule15_frame_of`]),
+/// derived from `din`/`dout`/`along`, so the verdict never depends on
+/// which way the line happens to be stored (rule 15: "read off the
+/// finished shape, never off the walk direction"). Built once per routed
+/// line (the obstacle set only grows), so the rule-15 checks read a flat
+/// table instead of re-walking every routed polyline.
 fn rule15_bends_of(poly: &[egui::Pos2], squares: &[Rectangle]) -> Vec<Rule15Bend> {
     let exits = [
         exit_of(poly[0], squares).unwrap_or(NO_EXIT),
         exit_of(poly[poly.len() - 1], squares).unwrap_or(NO_EXIT),
     ];
     let ports = [poly[0], poly[poly.len() - 1]];
-    poly.windows(3)
-        .map(|w| {
-            let (a, e, b) = (w[0], w[1], w[2]);
-            let din = (e.x - a.x, e.y - a.y);
-            let dout = (b.x - e.x, b.y - e.y);
-            Rule15Bend {
-                point: e,
-                horiz: din.1.abs() < EPS,
-                sign: turn_sign(din, dout),
-                exits,
-                ports,
-            }
-        })
-        .collect()
+    let mut along = 0.0;
+    let mut out: Vec<Rule15Bend> = Vec::new();
+    for w in poly.windows(3) {
+        let (a, e, b) = (w[0], w[1], w[2]);
+        along += l1(a, e);
+        let din = (e.x - a.x, e.y - a.y);
+        let dout = (b.x - e.x, b.y - e.y);
+        out.push(Rule15Bend {
+            point: e,
+            horiz: din.1.abs() < EPS,
+            sign: turn_sign(din, dout),
+            exits,
+            ports,
+            din,
+            dout,
+            along,
+            len: 0.0, // filled below (the total length)
+        });
+    }
+    let len = poly.windows(2).map(|w| l1(w[0], w[1])).sum::<f32>();
+    for b in out.iter_mut() {
+        b.len = len;
+    }
+    out
 }
 
 /// The along-edge coordinate of a port sitting on a `(rectangle, edge)`:
@@ -1033,32 +1098,119 @@ fn neighbours_on(ca: f32, cb: f32, routed: &[f32]) -> bool {
     !routed.iter().any(|&c| c > lo + EPS && c < hi - EPS)
 }
 
+/// The axis a stored run takes when read in a coupling frame: `true` =
+/// horizontal. `orient` is the frame's walk orientation of the bend's
+/// stored walk (+1 — the stored walk already leaves the shared
+/// `(rectangle, edge)`; −1 — it ends there and the frame reads it
+/// reversed): reversing maps `(din, dout) → (−dout, −din)`, so the
+/// frame's incoming run is the stored **outgoing** run's axis — the
+/// frame's axes swap with the orientation (rule 15: the runs are read
+/// off the finished shape, never off the walk direction).
+fn rule15_frame_axis(horiz: bool, orient: f32) -> bool {
+    if orient > 0.0 {
+        horiz
+    } else {
+        !horiz
+    }
+}
+
+/// One bend of a coupled pair as the pair's **coupling frame** reads it:
+/// the walk out of the pair's shared `(rectangle, edge)` (the exit the
+/// two lines' ports neighbour on). `orient` is the bend's stored-walk
+/// orientation in the frame (+1 — its port on the exit sits at
+/// `exits[0]`, the stored walk leaves the exit; −1 — it ends there), and
+/// `pos` the bend's frame walk position (the arc length from the exit
+/// port). Every run the strengthened verdict reads — the turn sign, the
+/// incoming/after axes and their supporting coordinates — is derived
+/// here, so the picture's verdict never depends on the stored direction
+/// (rule 15: "read off the finished shape, never off the walk
+/// direction").
+struct Rule15FrameBend {
+    /// The bend point.
+    point: egui::Pos2,
+    /// The frame's turn sign: `orient * sign` — reversing the walk maps
+    /// `(din, dout) → (−dout, −din)`, whose cross is the negated one.
+    sign: f32,
+    /// The frame's incoming run's axis: true = horizontal.
+    in_horiz: bool,
+    /// The frame's after-run's axis: true = horizontal (perpendicular to
+    /// the incoming run — a 90° bend).
+    out_horiz: bool,
+    /// The frame's after-run's supporting coordinate — the bend point's
+    /// coordinate on the axis perpendicular to the incoming run (the
+    /// after-run leaves the bend point immediately).
+    after_offset: f32,
+    /// The frame's incoming run's supporting coordinate — the bend
+    /// point's coordinate on the axis perpendicular to the **after**-run
+    /// (the run the bend arrives on: the band clause's twin-side read).
+    in_offset: f32,
+    /// The bend's frame walk position (the arc length from the exit
+    /// port) — the band clause's walk order.
+    pos: f32,
+    /// The bend's stored-walk orientation in the frame (+1 — the stored
+    /// walk leaves the shared exit; −1 — the frame reads it reversed):
+    /// the band clause's overlap test reads the **frame** runs off the
+    /// stored ones — a reversed line's frame after-run is its stored
+    /// **incoming** segment (and its frame incoming-run the stored
+    /// outgoing one).
+    orient: f32,
+    /// The stored walk's raw run vectors at the bend (the segment
+    /// geometry — orientation-invariant: reversing the walk swaps and
+    /// negates them, the segments they span are the same). The band
+    /// clause's overlap test reads the two runs' extents off these.
+    din: (f32, f32),
+    /// The outgoing run vector (see [`Rule15FrameBend::din`]).
+    dout: (f32, f32),
+}
+
+/// Read one bend in the coupling frame out of the shared `(rectangle,
+/// edge)` `exit`: `exit_at` is the index (`0`/`1`) at which the bend's
+/// line carries the shared exit in its `exits` (the port [`port_on_exit`]
+/// found sits there).
+fn rule15_frame_of(b: &Rule15Bend, exit_at: usize) -> Rule15FrameBend {
+    let orient = if exit_at == 0 { 1.0 } else { -1.0 };
+    let in_horiz = rule15_frame_axis(b.horiz, orient);
+    let out_horiz = !in_horiz;
+    Rule15FrameBend {
+        point: b.point,
+        sign: orient * b.sign,
+        in_horiz,
+        out_horiz,
+        // The after-run is perpendicular to the incoming one: horizontal
+        // after ⇒ its supporting coordinate is the point's y, vertical ⇒
+        // its x (and the incoming run's the other one).
+        after_offset: if out_horiz { b.point.y } else { b.point.x },
+        in_offset: if in_horiz { b.point.y } else { b.point.x },
+        pos: if exit_at == 0 { b.along } else { b.len - b.along },
+        orient,
+        din: b.din,
+        dout: b.dout,
+    }
+}
+
 /// The rule-15 reading of one bend pair: `Some(spacings)` when the two
 /// bends' lines are **neighbouring** members of a shared
-/// `(rectangle, edge)` bundle and bend into the same direction —
-/// `spacings` are the pair's port spacings on the shared `(rectangle,
-/// edge)`s where their ports are neighbours: the bundle spacing
-/// (outcome 1's anchor — the distance a same-direction bend keeps,
-/// rule 12's port spacing on the shared edge) and the **connected
+/// `(rectangle, edge)` bundle — `spacings` are the pair's port spacings
+/// on the shared `(rectangle, edge)`s where their ports are neighbours:
+/// the bundle spacing (outcome 1's anchor — the distance the bends
+/// keep, rule 12's port spacing on the shared edge) and the **connected
 /// bundles'** spacings (the transfer targets — the spacings the pair's
 /// lines form at their other ends, which the spacing may change to
 /// after a bend, *even a smaller one*). `None` for every exempt pair:
 /// no shared `(rectangle, edge)` (no bundle), a same-line or degenerate
 /// pair (a bundle consists of at least two lines — a lone line is no
-/// bundle), incoming runs on different axes (not routed parallel
-/// together), opposite turn directions (one line bends in a different
-/// direction — it leaves the bundle, the others keep the parallel
-/// routing), the pair not neighboring on any shared edge, and the
-/// degenerate guard: the two bends' incoming runs sit closer than
-/// [`LINE_CLEARANCE`] apart (only staggered, non-bundled parallel
-/// segments can be that close — and the collinear case, distance zero,
-/// where "keeping" the distance would force the two bends to
-/// coincide, which the line clearances already forbid).
+/// bundle), and the pair not neighboring on any shared edge.
 ///
-/// The after-runs of a coupled pair are always parallel (same incoming
-/// axis and same turn direction ⇒ the same outgoing direction), so the
-/// rule's "after-runs not parallel" exemption ("one bent, one did
-/// not") needs no check of its own — it is the no-partner-bend case.
+/// The strengthened rule judges **every** coupled neighbouring pair by
+/// the outcomes 1/2 ([`rule15_pair_verdict`]) — the blanket
+/// same-direction requirement is gone (rule 15: "if one line of the
+/// bundle bends in a different direction, the other lines keep the
+/// parallel routing" — the bending line leaves the bundle, which the
+/// facing verdict reads). What stays exempt is read per facing
+/// ([`rule15_facing`]): the non-parallel after-runs (REQUIREMENTS —
+/// "when the two lines' after-runs are not parallel ... no spacing is
+/// required between them — rules 5/6 govern their distance") and the
+/// degenerate guard ([`rule15_pair_verdict`]).
 fn rule15_pair_spacings(
     q: &Rule15Bend,
     b: &Rule15Bend,
@@ -1074,22 +1226,6 @@ fn rule15_pair_spacings(
     // same edge of the same rectangle.
     if !exits_share(&q.exits, &b.exits) {
         return None;
-    }
-    if q.horiz != b.horiz {
-        return None; // not routed parallel together
-    }
-    if (q.sign > 0.0) != (b.sign > 0.0) {
-        return None; // opposite turn directions: exempt
-    }
-    // The degenerate guard: the distance between the two bends'
-    // parallel incoming runs (the bends sit on them).
-    let d = if q.horiz {
-        (q.point.y - b.point.y).abs()
-    } else {
-        (q.point.x - b.point.x).abs()
-    };
-    if d < LINE_CLEARANCE - EPS {
-        return None; // too close to matter (incl. the collinear case)
     }
     // The shared (rectangle, edge)s where the pair's ports are
     // neighbors: their port spacings are the bundle spacings the
@@ -1128,43 +1264,305 @@ fn rule15_pair_spacings(
     (!spacings.is_empty()).then_some(spacings)
 }
 
-/// Rule 15's verdict on one bend's after-bend distance: **legal** when
-/// it is exactly one of the pair's bundle spacings (outcome 1 — the two
-/// lines keep forming a bundle; or the **connected bundle's spacing** —
-/// the transfer, the spacing changed to another connected bundle's,
-/// *even a smaller one*), or **more than every** bundle spacing
-/// (outcome 2 — the lines leave the bundle; leaving is allowed only
-/// when the bend is mandatory for the shortest-distance connection,
-/// which the router's shortest-path search and its fewest-split
-/// tie-break enforce: a split survives only when no equal-length
-/// bundle-keeping route exists). A distance smaller than a bundle
-/// spacing without being one of them — including 0 (collinear after-
-/// runs) — is illegal.
-fn rule15_after_ok(after: f32, spacings: &[f32]) -> bool {
-    let widest = spacings
-        .iter()
-        .fold(f32::MIN, |m, &s| m.max(s));
-    spacings.iter().any(|&s| (after - s).abs() <= EPS) || after > widest + EPS
+/// The **facing distance** the strengthened rule-15 reads between two
+/// frame bends of a coupled pair — `Some(facing)` when the two runs the
+/// pair reads are parallel and **face each other**, `None` — exempt, no
+/// spacing required. Two reads, the rule's own measurement first:
+///
+/// 1. **The after-bend distance** (the rule's example): both
+///    after-runs parallel **and** the twins turning into the same frame
+///    direction — the after-runs' perpendicular distance (the x
+///    difference for vertical runs, the y difference for horizontal
+///    ones). The read is symmetric; the walk order does not enter.
+/// 2. **The band read** (the staggered staircase): the **earlier**
+///    bend's after-run against the **later** bend's incoming run — the
+///    twin's run it has not left yet — parallel and **overlapping**
+///    along their axis over a positive length: the earlier line has
+///    already turned where the later one still runs parallel beside it,
+///    so the facing *is* the distance the two lines run at (the
+///    staircase compression). The runs must overlap: parallel runs
+///    whose supporting lines face but whose segments do not run side by
+///    side (a step's two disjoint runs, diverging risers) are not this
+///    read — rules 5/6 govern their distance (REQUIREMENTS — "when the
+///    two lines' after-runs are not parallel ... no spacing is required
+///    between them"). Equal walk positions — the twins bend together, a
+///    step's two runs side by side — are not this read either: neither
+///    bend is first.
+///
+/// Exempt (`None`): non-parallel runs of either read (the twins bending
+/// into different frame directions with non-parallel after-runs — the
+/// rule's "if one line of the bundle bends in a different direction, the
+/// other lines keep the parallel routing" — nothing faces), and the
+/// non-overlapping band pairs.
+fn rule15_facing(q: &Rule15FrameBend, b: &Rule15FrameBend) -> Option<f32> {
+    // 1. The after-bend distance: both after-runs parallel and the
+    //    twins turning the same way — the rule's own measurement, read
+    //    between the two parallel after-runs' supporting coordinates.
+    if q.out_horiz == b.out_horiz && q.sign == b.sign {
+        return Some((q.after_offset - b.after_offset).abs());
+    }
+    // 2. The band read: the earlier bend's after-run against the later
+    //    bend's incoming run — ordered by the frame walk position.
+    let (e, l) = if q.pos <= b.pos { (q, b) } else { (b, q) };
+    if e.pos >= l.pos {
+        return None; // the twins bend together — neither is first
+    }
+    if e.out_horiz != l.in_horiz {
+        return None; // the runs not parallel
+    }
+    // The overlap of the two runs along their axis — the **frame**
+    // segments: the earlier bend's frame after-run leaves it away from
+    // the shared exit (the stored outgoing run when the stored walk
+    // leaves the exit, `orient > 0` — spanning `point → point + dout`;
+    // the stored incoming run when it ends there, `orient < 0` —
+    // spanning `point − din → point`), the later bend's frame incoming
+    // run arrives from the exit side (the mirror read).
+    let (ea, eb) = if e.out_horiz {
+        let far = if e.orient > 0.0 {
+            e.point.x + e.dout.0
+        } else {
+            e.point.x - e.din.0
+        };
+        (e.point.x, far)
+    } else {
+        let far = if e.orient > 0.0 {
+            e.point.y + e.dout.1
+        } else {
+            e.point.y - e.din.1
+        };
+        (e.point.y, far)
+    };
+    let (la, lb) = if e.out_horiz {
+        let far = if l.orient > 0.0 {
+            l.point.x - l.din.0
+        } else {
+            l.point.x + l.dout.0
+        };
+        (far, l.point.x)
+    } else {
+        let far = if l.orient > 0.0 {
+            l.point.y - l.din.1
+        } else {
+            l.point.y + l.dout.1
+        };
+        (far, l.point.y)
+    };
+    let (elo, ehi) = (ea.min(eb), ea.max(eb));
+    let (llo, lhi) = (la.min(lb), la.max(lb));
+    if ehi.min(lhi) - elo.max(llo) <= EPS {
+        return None; // not running side by side — rules 5/6 govern
+    }
+    // The facing: the perpendicular distance of the two parallel
+    // supporting lines — the earlier's after-run's against the later's
+    // incoming run's supporting coordinate.
+    Some((e.after_offset - l.in_offset).abs())
+}
+
+/// The strengthened rule-15 verdict on one facing of a coupled pair in
+/// one coupling frame: `(feasible, splits)` — the band rule's readings
+/// of the facing distance:
+///
+/// - **facing < the narrowest spacing** — **infeasible** (the hard band
+///   rule): the two lines run closer than one bundle spacing where their
+///   runs face — the bundle is compressed. Rule 15 has priority over
+///   rule 7 ("the equal parallel spacing is never relaxed to shorten a
+///   route"), so the placement is ruled out outright.
+/// - **facing == one of the spacings** — outcome 1, the bundle kept (or
+///   the connected-bundle **transfer** — the spacings carry the transfer
+///   targets, *even a smaller one*).
+/// - **facing > the widest spacing** — outcome 2, the pair **departs**
+///   (leaves the bundle — legal only when the bend is mandatory for the
+///   shortest connection, which the router enforces: the A\* placement
+///   check counts the departures and packs them into the cost
+///   ([`ASTAR_SPLIT_WEIGHT`]), and [`route_line`]'s fewest-split cascade
+///   compares them across combos).
+///
+/// Anything strictly between two spacings is illegal: a distance smaller
+/// than one bundle spacing without being one of them (the rule's
+/// "a distance smaller than one bundle spacing — including 0 — is
+/// illegal", the connected-bundle transfer being the only exception,
+/// already carried by the spacings).
+fn rule15_frame_verdict(facing: f32, spacings: &[f32]) -> (bool, usize) {
+    let narrowest = spacings.iter().cloned().fold(f32::MAX, f32::min);
+    let widest = spacings.iter().cloned().fold(f32::MIN, f32::max);
+    if facing < narrowest - EPS {
+        (false, 0) // the band rule: compressed below one spacing
+    } else if spacings.iter().any(|&s| (facing - s).abs() <= EPS) {
+        (true, 0) // outcome 1: kept (or the transfer)
+    } else if facing > widest + EPS {
+        (true, 1) // outcome 2: departed
+    } else {
+        (false, 0) // between two spacings: illegal
+    }
+}
+
+/// The strengthened rule-15 verdict of one bend pair — `Some((feasible,
+/// splits))` for every **coupled neighbouring pair** ([`rule15_pair_spacings`]),
+/// `None` for the exempt ones. The pair is read in **every** coupling
+/// frame — each shared `(rectangle, edge)` where the two lines' ports are
+/// neighbours (the walk out of that exit, [`rule15_frame_of`]) — and the
+/// **worst** reading wins: infeasible if any frame reads the pair
+/// compressed below one spacing (the hard band rule), a split if any
+/// frame reads it departed (outcome 2 — counted once per pair, however
+/// many frames couple).
+///
+/// The degenerate guard is read **in the frame**: the two bends' frame
+/// incoming runs closer than [`LINE_CLEARANCE`] apart stay exempt — the
+/// decision that survives scrutiny: such runs are not parallel bundle
+/// runs at a bundle spacing but staggered, non-bundled segments (only
+/// those can sit that close), and the collinear case (distance zero)
+/// would make "keeping" the spacing force the two bends to coincide —
+/// which the line clearances already forbid. Read in the frame (not the
+/// stored walk), the guard is direction-invariant like everything else —
+/// and it no longer hides a compression: the saved picture's 0.63 pair
+/// (lines 4/1 at rect 3's top) has its frame incoming runs a full
+/// spacing apart, so the guard passes and the 0.63 facing is judged
+/// (illegal — the stored-walk read had the guard firing on the 0.63
+/// incoming-run separation and exempting the pair).
+fn rule15_pair_verdict(
+    q: &Rule15Bend,
+    b: &Rule15Bend,
+    edge_ports: &[((u32, usize), Vec<f32>)],
+) -> Option<(bool, usize)> {
+    let spacings = rule15_pair_spacings(q, b, edge_ports)?;
+    let mut feasible = true;
+    let mut splits = 0usize;
+    for i in 0..2 {
+        let ka = q.exits[i];
+        if ka == NO_EXIT {
+            continue;
+        }
+        let Some(j) = b.exits.iter().position(|&e| e == ka) else {
+            continue;
+        };
+        // The frame out of `ka`: only where the pair's ports are
+        // neighbours (the neighbouring scope — [`rule15_pair_spacings`]
+        // verified at least one such frame exists).
+        let (Some(pa), Some(pb)) = (
+            port_on_exit(ka, &q.exits, &q.ports),
+            port_on_exit(ka, &b.exits, &b.ports),
+        ) else {
+            continue;
+        };
+        let (ca, cb) = (port_coord_on(ka.1, pa), port_coord_on(ka.1, pb));
+        let routed = edge_ports
+            .iter()
+            .find(|(k, _)| *k == ka)
+            .map(|(_, v)| v.as_slice())
+            .unwrap_or_default();
+        if !neighbours_on(ca, cb, routed) {
+            continue;
+        }
+        let (qa, ba) = (rule15_frame_of(q, i), rule15_frame_of(b, j));
+        // The degenerate guard, read in the frame: the two bends' frame
+        // incoming runs closer than the line clearance — exempt.
+        if qa.in_horiz == ba.in_horiz
+            && (qa.in_offset - ba.in_offset).abs() < LINE_CLEARANCE - EPS
+        {
+            continue;
+        }
+        let Some(facing) = rule15_facing(&qa, &ba) else {
+            continue; // exempt read — no spacing required
+        };
+        let (ok, sp) = rule15_frame_verdict(facing, &spacings);
+        feasible &= ok;
+        splits = splits.max(sp); // counted once per pair
+    }
+    Some((feasible, splits))
+}
+
+/// Rule 15's verdict on a bend being placed: `(feasible, splits)`.
+/// `feasible` — no coupled bend pair read illegal in any coupling frame
+/// ([`rule15_pair_verdict`]: the facing compressed below one spacing —
+/// the hard band rule — or strictly between two spacings). `splits` —
+/// the coupled pairs the bend **leaves** (outcome 2 — a facing beyond
+/// every bundle spacing in some frame), counted once per pair. The search
+/// minimises splits among the equal-length equal-bend routes: rule 15's
+/// "mandatory" condition — a split survives only when no bundle-keeping
+/// route ties on length (the cross-combo cascade of [`route_line`] still
+/// enforces the exact ordering; the cost is the within-combo criterion).
+fn rule15_bend_verdict(
+    q: &Rule15Bend,
+    bends: &[Rule15Bend],
+    edge_ports: &[((u32, usize), Vec<f32>)],
+) -> (bool, usize) {
+    let mut feasible = true;
+    let mut splits = 0usize;
+    for b in bends {
+        let Some((ok, sp)) = rule15_pair_verdict(q, b, edge_ports) else {
+            continue; // exempt pair
+        };
+        if !ok {
+            feasible = false; // keep iterating for the split count
+        }
+        splits += sp;
+    }
+    (feasible, splits)
+}
+
+/// The rule-15 **departure count** of a whole routed picture: the number
+/// of coupled bend pairs ([`rule15_pair_verdict`]) the strengthened rule
+/// reads as **outcome 2** — a facing beyond the pair's widest bundle
+/// spacing in some coupling frame, the lines have *departed* from their
+/// bundle — **or** as illegal (the hard band rule: a facing compressed
+/// below one spacing): the conservative signal, so a picture the
+/// strengthened rule rejects never reads as dep-free (the sweep's
+/// departure metric; the per-bend read of [`rule15_bend_verdict`] counted
+/// the same pairs against the bend's own line). The acceptance's splits
+/// key and the repair's dep-aware trigger read it: fewer departures rank
+/// above more among the equal canonical, fully-routed pictures, and a
+/// settled best with any departure left sends the repair looking for the
+/// keeping arrangement.
+fn rule15_departures_of(routed: &[RoutedLine], squares: &[Rectangle]) -> usize {
+    // Every bend of every routed line, with its line's id.
+    let mut all: Vec<(u32, Rule15Bend)> = Vec::new();
+    for r in routed {
+        if let Some(path) = r.path.as_ref() {
+            all.extend(rule15_bends_of(path, squares).into_iter().map(|b| (r.id, b)));
+        }
+    }
+    // The routed lines' ports per (rectangle, edge) — the rule-15
+    // neighbouring scope (the same table [`Obstacles`] builds).
+    let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
+    for r in routed.iter().filter_map(|r| r.path.as_ref().map(|p| (r.id, p))) {
+        let (_, path) = r;
+        for port in [path[0], path[path.len() - 1]] {
+            if let Some(exit) = exit_of(port, squares) {
+                match edge_ports.iter_mut().find(|(k, _)| *k == exit) {
+                    Some((_, v)) => v.push(port_coord_on(exit.1, port)),
+                    None => edge_ports.push((exit, vec![port_coord_on(exit.1, port)])),
+                }
+            }
+        }
+    }
+    let mut count = 0usize;
+    for (i, (_, q)) in all.iter().enumerate() {
+        for (_, b) in all.iter().skip(i + 1) {
+            let Some((ok, sp)) = rule15_pair_verdict(q, b, &edge_ports) else {
+                continue; // exempt pair — never departs
+            };
+            if !ok || sp > 0 {
+                count += 1; // outcome 2 (or the hard band rule): counted
+            }
+        }
+    }
+    count
 }
 
 /// Rule 15: may the bend `q` stand against the routed lines' bend table
-/// — every **coupled** bend pair ([`rule15_pair_spacings`]: neighbouring
-/// bundle members bending into the same direction) keeps a legal
-/// after-bend distance ([`rule15_after_ok`])? Read per bend on its own
-/// — the new rule applies to *every* bend, independent of what the line
-/// does afterwards.
+/// — every **coupled** bend pair ([`rule15_pair_verdict`]) keeps a legal
+/// facing ([`rule15_frame_verdict`]: never compressed below one bundle
+/// spacing, never strictly between two)? Read per bend on its own — the
+/// new rule applies to *every* bend, independent of what the line does
+/// afterwards. The feasibility half of [`rule15_bend_verdict`]; the
+/// verdict's split count is packed into the A\* cost
+/// ([`ASTAR_SPLIT_WEIGHT`]).
 fn rule15_bend_ok(
     q: &Rule15Bend,
     bends: &[Rule15Bend],
     edge_ports: &[((u32, usize), Vec<f32>)],
 ) -> bool {
-    bends.iter().all(|b| {
-        let Some(spacings) = rule15_pair_spacings(q, b, edge_ports) else {
-            return true; // exempt pair
-        };
-        let after = (after_offset_of(q) - after_offset_of(b)).abs();
-        rule15_after_ok(after, &spacings)
-    })
+    rule15_bend_verdict(q, bends, edge_ports).0
 }
 
 /// The port spacings of two lines on the `(rectangle, edge)`s they
@@ -1200,14 +1598,15 @@ fn exit_port_spacings(
 }
 
 /// The number of **bundle splits** of a candidate path: its coupled bend
-/// pairs ([`rule15_pair_spacings`]) whose after-distance exceeds every
-/// bundle spacing — the line **leaves the bundle** there (outcome 2:
-/// "the distance between the two lines after the bend is more than one
-/// bundle spacing"). Leaving is legal only when the bend is mandatory
-/// for the shortest-distance connection — [`route_line`]'s cascade makes
-/// it so: among the equal-length equal-bend candidates the one with the
-/// **fewest splits** wins ("lines shall be kept in the bundle"), so a
-/// split survives only when no bundle-keeping route ties on length.
+/// pairs ([`rule15_pair_verdict`]) whose facing exceeds every bundle
+/// spacing in some coupling frame — the line **leaves the bundle** there
+/// (outcome 2: "the distance between the two lines after the bend is
+/// more than one bundle spacing"). Leaving is legal only when the bend is
+/// mandatory for the shortest-distance connection — [`route_line`]'s
+/// cascade makes it so: among the equal-length equal-bend candidates the
+/// one with the **fewest splits** wins ("lines shall be kept in the
+/// bundle"), so a split survives only when no bundle-keeping route ties
+/// on length.
 fn rule15_splits_of(path: &[egui::Pos2], obs: &Obstacles<'_>) -> usize {
     rule15_bends_of(path, obs.rects)
         .iter()
@@ -1215,13 +1614,8 @@ fn rule15_splits_of(path: &[egui::Pos2], obs: &Obstacles<'_>) -> usize {
             obs.bends
                 .iter()
                 .filter(|b| {
-                    rule15_pair_spacings(q, b, &obs.edge_ports).is_some_and(|spacings| {
-                        let after = (after_offset_of(q) - after_offset_of(b)).abs();
-                        let widest = spacings
-                            .iter()
-                            .fold(f32::MIN, |m, &s| m.max(s));
-                        after > widest + EPS
-                    })
+                    rule15_pair_verdict(q, b, &obs.edge_ports)
+                        .is_some_and(|(_, sp)| sp > 0)
                 })
                 .count()
         })
@@ -1396,9 +1790,22 @@ impl Grid {
                         // — pin the columns.
                         xs.push((offset + s, false));
                         xs.push((offset - s, false));
+                        // The band read: the candidate's after-run
+                        // horizontal against this bend's horizontal
+                        // incoming run (the staggered staircase) — the
+                        // facing is the bends' y difference — pin the
+                        // rows at the bend's coordinate ± the spacing.
+                        ys.push((b.point.y + s, false));
+                        ys.push((b.point.y - s, false));
                     } else {
                         ys.push((offset + s, false));
                         ys.push((offset - s, false));
+                        // The band read, the other axis: the candidate's
+                        // after-run vertical against this bend's vertical
+                        // incoming run — the facing is the bends' x
+                        // difference — pin the columns.
+                        xs.push((b.point.x + s, false));
+                        xs.push((b.point.x - s, false));
                     }
                 }
             }
@@ -1478,24 +1885,29 @@ fn dir_of(v: (f32, f32)) -> usize {
         .expect("an axis-aligned unit vector")
 }
 
-/// Rule 15 at the **terminus**: the goal pop places the path's last
-/// bend — the **goal-tip bend** (unless the arrival merges with the last
-/// stub, then the path ends straight into the port): its after-run is
-/// the last stub, read off the bend point immediately (the new rule
-/// reads every bend on its own), checked against the routed lines'
-/// table ([`rule15_bend_ok`]). Every other bend of the path was already
-/// checked when its hop placed it (the placement check in
-/// [`astar`]), so the terminus reads only this one.
-fn rule15_terminus_ok(
+/// Rule 15's verdict on the **goal-tip bend** — the verdict analogue of
+/// [`rule15_bend_verdict`] for the terminus: `(feasible, splits)`. The
+/// goal pop places the path's last bend (unless the arrival merges with
+/// the last stub, then the path ends straight into the port): the tip
+/// bend's after-run is the last stub, read off the bend point
+/// immediately (the new rule reads every bend on its own); the pair loop
+/// is the one [`rule15_bend_verdict`] runs — exempt pairs skipped, an
+/// illegal after-bend distance rules the arrival out, a departure
+/// (after-distance beyond every coupled spacing — outcome 2) counts as
+/// a split. The keeping-first phase of [`route_line`] rejects the goal
+/// on `splits > 0`; the weighted phase only needs `.0`. Every other
+/// bend of the path was already checked when its hop placed it (the
+/// placement check in [`astar`]), so the terminus reads only this one.
+fn rule15_terminus_verdict(
     goal: egui::Pos2,
     d: usize,
     no_last: usize,
     q_exits: &[(u32, usize); 2],
     q_ports: &[egui::Pos2; 2],
     obs: &Obstacles<'_>,
-) -> bool {
+) -> (bool, usize) {
     if d == no_last ^ 1 {
-        return true; // the arrival merges with the last stub: no tip bend
+        return (true, 0); // the arrival merges with the last stub: no tip bend
     }
     let (din, dout) = (DIRS[d], DIRS[no_last ^ 1]);
     let tip = Rule15Bend {
@@ -1504,8 +1916,36 @@ fn rule15_terminus_ok(
         sign: turn_sign(din, dout),
         exits: *q_exits,
         ports: *q_ports,
+        din,
+        dout,
+        // The tip bend sits at the walk's far end: `along = len` (any
+        // value past every real position) reads it **last** in a frame
+        // out of `ports[0]`'s exit (`pos = along`) and **first** in a
+        // frame out of `ports[1]`'s exit (`pos = len − along = 0`) —
+        // the band clause's walk order, without the (unknown at the goal
+        // pop) path length: every other bend's frame position lies
+        // strictly between the two. The unit run vectors keep the band
+        // read's overlap test inert here (the extents are ~1 long) —
+        // the finished path's backstop re-checks the tip with the real
+        // segments.
+        along: f32::MAX / 4.0,
+        len: f32::MAX / 4.0,
     };
-    rule15_bend_ok(&tip, obs.bends, &obs.edge_ports)
+    rule15_bend_verdict(&tip, obs.bends, &obs.edge_ports)
+}
+
+/// Rule 15 at the **terminus**: may the goal-tip bend stand (the
+/// feasibility half of [`rule15_terminus_verdict`])? A no-tip-bend
+/// arrival (the last stub's direction) is trivially feasible.
+fn rule15_terminus_ok(
+    goal: egui::Pos2,
+    d: usize,
+    no_last: usize,
+    q_exits: &[(u32, usize); 2],
+    q_ports: &[egui::Pos2; 2],
+    obs: &Obstacles<'_>,
+) -> bool {
+    rule15_terminus_verdict(goal, d, no_last, q_exits, q_ports, obs).0
 }
 
 /// A\* from `start` to `goal` over `grid`, obstacles `obs`: the shortest
@@ -1529,23 +1969,30 @@ fn rule15_terminus_ok(
 /// returns the one with the **fewest bends** (rule 13) — the bends it
 /// counts include the two stub-tip corners (the first hop bends at the
 /// first tip unless it continues the stub; the hop into the goal bends
-/// at the goal's tip unless it merges with the last stub). Under it
-/// the **soft rule-3** bend-distance violations are packed (see
-/// [`BEND_VIOLATION_WEIGHT`]): a hop shorter than [`MIN_BEND_DIST`]
-/// that forms its own segment in the merged path — it turns instead
-/// of continuing the run before it, and it does not merge away with
-/// one of the two fixed stubs — adds the weight, so among the routes
-/// that tie on length **and** bend count the one with fewer rule-3
-/// violations wins. Rule 3 is never a hard constraint: no hop is
-/// skipped for being short (rule 7 — the shortest path is the top
-/// priority, the constraint only re-orders ties).
+/// at the goal's tip unless it merges with the last stub). Under the
+/// bends the **bundle splits** are packed (see [`ASTAR_SPLIT_WEIGHT`]):
+/// a placement that leaves the bundle (rule 15 outcome 2 — its
+/// after-distance exceeds every coupled spacing, counted by
+/// [`rule15_bend_verdict`]) adds the weight, so among the routes that
+/// tie on length **and** bend count the one with the **fewest bundle
+/// splits** wins — outcome 2 survives only when no bundle-keeping
+/// route ties (rule 15's "mandatory" condition, the within-combo half).
+/// Under the splits the **soft rule-3** bend-distance violations are
+/// packed (see [`BEND_VIOLATION_WEIGHT`]): a hop shorter than
+/// [`MIN_BEND_DIST`] that forms its own segment in the merged path — it
+/// turns instead of continuing the run before it, and it does not merge
+/// away with one of the two fixed stubs — adds the weight, so among the
+/// routes that tie on length, bend count **and** splits the one with
+/// fewer rule-3 violations wins. Rule 3 is never a hard constraint: no
+/// hop is skipped for being short (rule 7 — the shortest path is the
+/// top priority, the constraint only re-orders ties).
 ///
 /// **Rule 15** is a hard constraint read **per bend on its own** — the
 /// new rule applies to every bend, "independent of what the line does
 /// afterwards": the hop that places a bend (it turns at `p`) checks the
 /// bend against the routed lines' bend table right there
-/// ([`rule15_bend_ok`]) — the bend's after-run is the run leaving it
-/// immediately, its offset the bend point's coordinate on the
+/// ([`rule15_bend_verdict`]) — the bend's after-run is the run leaving
+/// it immediately, its offset the bend point's coordinate on the
 /// perpendicular axis, known at the placement — and a violated spacing
 /// rules the hop direction out entirely (the edge-pair combo then finds
 /// no route and the line moves on to the next combo). The goal pop
@@ -1554,6 +2001,30 @@ fn rule15_terminus_ok(
 /// finished merged path with [`path_rule15_ok`] as a backstop (it
 /// catches the degenerate routes the placement checks never ran on,
 /// the start == goal early return).
+///
+/// Residual: the goal-tip bend is placed at the goal pop, so its split
+/// count is **not** in the cost — its feasibility is checked there
+/// ([`rule15_terminus_ok`]) and its splits are compared by the
+/// cross-combo fewest-split cascade of [`route_line`] (the within-combo
+/// criterion cannot see a bend the search has not walked to yet). This
+/// residual applies to the **weighted** phase (`no_splits == false`)
+/// only: the keeping phase rejects every split placement — hop and
+/// goal-tip alike — outright.
+///
+/// `no_splits` selects the **keeping-first phase** of [`route_line`]
+/// (rule 15 outranks rule 7/13 — "the equal parallel spacing is never
+/// relaxed to shorten a route"): every hop whose placement leaves a
+/// bundle ([`rule15_bend_verdict`]'s splits) and every goal arrival
+/// whose tip bend would ([`rule15_terminus_verdict`]) is **skipped** —
+/// the search returns the shortest **0-split** route or `None` (the
+/// departure is then mandatory: no bundle-keeping route exists for
+/// this combo). With `no_splits == false` the search is the weighted
+/// one above: the splits ride the cost ([`ASTAR_SPLIT_WEIGHT`]) as the
+/// within-combo tie-break. The phase split is a **hard constraint**,
+/// not a cost re-weighting: the f32 cost already blurs at ~1e6 scale
+/// (`ASTAR_BEND_SCALE` 1000 over path lengths), so a split tier big
+/// enough to dominate length and bends would have to sit ≥ 1e8 — where
+/// the float noise eats the bend/violation tiers below it.
 fn astar(
     grid: &Grid,
     start: usize,
@@ -1563,6 +2034,7 @@ fn astar(
     no_last: usize,
     q_exits: &[(u32, usize); 2],
     q_ports: &[egui::Pos2; 2],
+    no_splits: bool,
 ) -> Option<Vec<egui::Pos2>> {
     #[cfg(test)]
     stats::note_astar();
@@ -1575,6 +2047,13 @@ fn astar(
     let mut closed = vec![false; n * 4];
     let mut heap = std::collections::BinaryHeap::new();
     let h = |id: usize| l1(grid.point_of(id), grid.point_of(goal)) * ASTAR_BEND_SCALE;
+    // The stub lengths at the two ports: the rule-15 table's walk
+    // position (`along`) reads from the **port** (the arc length from
+    // `ports[0]`), while `g` measures from the start **tip** — the
+    // placed bend's position adds the first stub, and the goal-side
+    // frame's complement (`len − along`) the last one.
+    let stub_a = l1(grid.point_of(start), q_ports[0]);
+    let stub_b = l1(grid.point_of(goal), q_ports[1]);
     // The start states: the first hop in any direction but the one that
     // would spike back along the first stub.
     for d in 0..4 {
@@ -1595,13 +2074,22 @@ fn astar(
             // Rule 15 (the terminus): the goal pop places the path's
             // last bend — the goal-tip bend (its after-run is the last
             // stub, unless the arrival merges with it) — checked against
-            // the routed lines' table here ([`rule15_terminus_ok`]);
-            // every other bend was checked when its hop placed it. The
-            // goal tip is a fixed node: an arrival direction that
-            // violates the spacing is not accepted; the search goes on
-            // with the other goal states (the combo fails when none of
-            // them is valid).
-            if rule15_terminus_ok(grid.point_of(id), d, no_last, q_exits, q_ports, obs) {
+            // the routed lines' table here; every other bend was checked
+            // when its hop placed it. The goal tip is a fixed node: an
+            // arrival direction that violates the spacing is not
+            // accepted; the search goes on with the other goal states
+            // (the combo fails when none of them is valid). In the
+            // keeping phase a tip bend that would **leave** a bundle
+            // (splits > 0 — outcome 2) rules the arrival out too: the
+            // route must not depart here.
+            let terminus_ok = if no_splits {
+                let (ok, splits) =
+                    rule15_terminus_verdict(grid.point_of(id), d, no_last, q_exits, q_ports, obs);
+                ok && splits == 0
+            } else {
+                rule15_terminus_ok(grid.point_of(id), d, no_last, q_exits, q_ports, obs)
+            };
+            if terminus_ok {
                 // Reconstruct: walk the parent states back to the start.
                 let mut path = vec![grid.point_of(id)];
                 let mut cur = st;
@@ -1636,13 +2124,20 @@ fn astar(
             // point's coordinate on the perpendicular axis — known the
             // moment the bend is placed. The bend must keep a legal
             // after-bend distance against every coupled bend of the
-            // routed lines ([`rule15_bend_ok`]); a violated spacing rules
-            // this hop direction out entirely.
+            // routed lines; a violated spacing rules this hop direction
+            // out entirely. The verdict ([`rule15_bend_verdict`]) also
+            // counts the bundle splits the placement makes (outcome 2 —
+            // the bend leaves the bundle): in the keeping phase
+            // (`no_splits`) the split placement is ruled out like the
+            // violated one, in the weighted phase it rides the cost
+            // ([`ASTAR_SPLIT_WEIGHT`]) so the equal-length equal-bend
+            // search prefers the bundle-keeping bend positions.
             let bends_here = if first {
                 d2 != no_first ^ 1
             } else {
                 d2 != d
             };
+            let mut splits_here = 0usize;
             if bends_here {
                 let din = if first { DIRS[no_first ^ 1] } else { DIRS[d] };
                 let placed = Rule15Bend {
@@ -1651,10 +2146,29 @@ fn astar(
                     sign: turn_sign(din, DIRS[d2]),
                     exits: *q_exits,
                     ports: *q_ports,
+                    din,
+                    dout: DIRS[d2],
+                    // The walk position (the table's convention — the
+                    // arc length from `ports[0]`'s port): the first
+                    // stub plus the walked distance. `len` — only the
+                    // goal-side frame's complement reads it — is the
+                    // walk's tightest lower bound (the stubs plus the
+                    // straight-line remainder): exact when the rest of
+                    // the walk is straight, and the band clause's walk
+                    // order then reads the placed bend marginally early
+                    // at worst. The unit run vectors keep the band
+                    // read's overlap test to the bend's immediate
+                    // neighbourhood. Both approximations are safe: the
+                    // finished path's backstop ([`path_rule15_ok`])
+                    // re-checks every bend with the real table.
+                    along: stub_a + g[st],
+                    len: stub_a + g[st] + stub_b + l1(p, grid.point_of(goal)),
                 };
-                if !rule15_bend_ok(&placed, obs.bends, &obs.edge_ports) {
+                let (ok, splits) = rule15_bend_verdict(&placed, obs.bends, &obs.edge_ports);
+                if !ok || (no_splits && splits > 0) {
                     continue;
                 }
+                splits_here = splits;
             }
             // Scan the nodes along the ray in direction d2: the first
             // blocked node blocks the whole ray beyond it (the hops are
@@ -1762,8 +2276,13 @@ fn astar(
                     d2 == d || (nid == goal && d2 == no_last ^ 1)
                 };
                 let violation = len < MIN_BEND_DIST - EPS && !merges;
+                // The cascade order length ≫ bends ≫ splits ≫ violations:
+                // the bend placement's bundle splits ([`ASTAR_SPLIT_WEIGHT`])
+                // sit between the bend count and the rule-3 violations,
+                // the within-combo half of rule 15's "mandatory" condition.
                 let g_new = g[st] + len * ASTAR_BEND_SCALE
                     + (bends + tip) as f32
+                    + splits_here as f32 * ASTAR_SPLIT_WEIGHT
                     + f32::from(violation) * BEND_VIOLATION_WEIGHT;
                 if g_new < g[ns] - EPS {
                     g[ns] = g_new;
@@ -1792,24 +2311,23 @@ fn facing_pair(from: &Rectangle, to: &Rectangle) -> (usize, usize) {
 /// Route one line: the cheapest feasible route over all 4×4 edge pairs,
 /// or `None` when no pair is routable (the line is unroutable).
 ///
+/// **Two phases, keeping first** — rule 15 outranks rule 7/13: the equal
+/// parallel spacing is **never relaxed to shorten a route**, so a bundle
+/// departure (outcome 2) survives only when **no** bundle-keeping route
+/// exists (rule 15's "leaving is allowed only when the bend is mandatory
+/// for the shortest-distance connection"). **Phase 1**
+/// ([`route_combos`] with `no_splits`) searches every combo for the
+/// shortest **0-split** route: the A\* skips every hop that would leave a
+/// bundle and rejects a departing goal-tip bend, so all its candidates
+/// keep — the length-based combo pruning stays sound within the phase
+/// (among the keeping routes the shortest wins, then the ordering below).
+/// Only when phase 1 fails — its failure **is** the "mandatory" proof —
+/// does **phase 2** run (the weighted-split search: the splits ride the
+/// cost and the cascade compares them within the length tie-band).
+///
 /// Returns the merged path **and** the chosen edge pair `(from_edge,
 /// to_edge)` — the ports the line actually landed on — which the
 /// rule-12 re-spacing pass ([`respread_uneven_edges`]) groups by.
-///
-/// The combos are tried in a deterministic order — the facing pair
-/// first, then by the path lower bound (the stub-to-stub L1 distance
-/// plus the two stubs), ties by the enumeration order — with pruning
-/// once a combo's lower bound reaches the best route found so far: the
-/// first feasible route at the lowest lower bound **is** the shortest
-/// one (A\* is optimal per combo), so the result is the shortest
-/// feasible path without ever falling back to a greedy choice.
-///
-/// `pin` restricts the trial to the one edge pair `(pin.0, pin.1)`
-/// (the cycle-breaking convergence pass of [`route_all`], which pins
-/// every line to the canonical ports its group re-spaced to); `None`
-/// tries all sixteen pairs. `banned` lists the (line, rectangle, edge)
-/// triples a knocked-out line's failed placement forbids **for that
-/// line only** — the contested edge stays open to the other lines.
 fn route_line(
     line: &Line,
     ports: &LinePorts,
@@ -1819,6 +2337,51 @@ fn route_line(
 ) -> Option<(Vec<egui::Pos2>, usize, usize)> {
     #[cfg(test)]
     stats::note_line();
+    // Rule 15 outranks rule 7/13: the bundle-keeping route wins even
+    // when it is longer or bend-heavier — "the equal parallel spacing
+    // is never relaxed to shorten a route"; a departure survives only
+    // when no keeping route exists (phase 1's failure is the
+    // "mandatory" proof). A hard phase, not a cost re-weighting: the
+    // f32 cost's length/bend tiers already blur at ~1e6 scale, so a
+    // split tier dominant enough to outrank length would have to sit
+    // ≥ 1e8 — where the float noise eats the tiers below it.
+    if let Some(r) = route_combos(line, ports, obs, pin, banned, true) {
+        return Some(r);
+    }
+    route_combos(line, ports, obs, pin, banned, false)
+}
+
+/// One phase of [`route_line`]: the combo search + the selection cascade
+/// over the combos' best routes. `no_splits` is the phase selector —
+/// `true`: the keeping phase (only 0-split routes are candidates);
+/// `false`: the weighted-split fallback (splits ride the A\* cost and
+/// the cascade's fewest-split comparison).
+///
+/// The combos are tried in a deterministic order — the facing pair
+/// first, then by the path lower bound (the stub-to-stub L1 distance
+/// plus the two stubs), ties by the enumeration order — with pruning
+/// once a combo's lower bound reaches the best route found so far: the
+/// first feasible route at the lowest lower bound **is** the shortest
+/// one (A\* is optimal per combo), so the result is the shortest
+/// feasible path without ever falling back to a greedy choice. (In the
+/// keeping phase every candidate keeps, so the length pruning is sound
+/// there too — it drops only combos that cannot beat the best keeping
+/// route on length.)
+///
+/// `pin` restricts the trial to the one edge pair `(pin.0, pin.1)`
+/// (the cycle-breaking convergence pass of [`route_all`], which pins
+/// every line to the canonical ports its group re-spaced to); `None`
+/// tries all sixteen pairs. `banned` lists the (line, rectangle, edge)
+/// triples a knocked-out line's failed placement forbids **for that
+/// line only** — the contested edge stays open to the other lines.
+fn route_combos(
+    line: &Line,
+    ports: &LinePorts,
+    obs: &Obstacles<'_>,
+    pin: Option<(usize, usize)>,
+    banned: &[(u32, u32, usize)],
+    no_splits: bool,
+) -> Option<(Vec<egui::Pos2>, usize, usize)> {
     let from_rect = obs.rect(line.from)?;
     let to_rect = obs.rect(line.to)?;
     let facing = facing_pair(from_rect, to_rect);
@@ -1880,7 +2443,7 @@ fn route_line(
         if lb >= best_cost + EPS {
             break;
         }
-        if let Some(raw) = route_combo(line, ports, ae, be, obs) {
+        if let Some(raw) = route_combo(line, ports, ae, be, obs, no_splits) {
             let merged = merge_collinear(raw);
             let cost = path_length(&merged);
             if cost < best_cost - EPS {
@@ -1956,17 +2519,22 @@ fn route_line(
 ///
 /// Rule 15 is a hard constraint of the search itself, read per bend on
 /// its own at the bend's placement ([`astar`]) and for the goal-tip bend
-/// at the terminus ([`rule15_terminus_ok`]): the combo's route is its
-/// shortest rule-15-feasible one, or the combo is infeasible. The
-/// finished merged path is re-checked with [`path_rule15_ok`] — the
-/// backstop for the degenerate routes the placement checks never ran on
-/// (the start == goal early return).
+/// at the terminus ([`rule15_terminus_verdict`]): the combo's route is
+/// its shortest rule-15-feasible one, or the combo is infeasible. In the
+/// keeping phase (`no_splits`) "feasible" tightens to **0-split** — a
+/// hop or a goal-tip bend that would leave a bundle rules the combo's
+/// route out (the departure is then mandatory for this combo only when
+/// the keeping phase fails as a whole). The finished merged path is
+/// re-checked with [`path_rule15_ok`] — the backstop for the degenerate
+/// routes the placement checks never ran on (the start == goal early
+/// return).
 fn route_combo(
     line: &Line,
     ports: &LinePorts,
     ae: usize,
     be: usize,
     obs: &Obstacles<'_>,
+    no_splits: bool,
 ) -> Option<Vec<egui::Pos2>> {
     let (pa, pb) = (ports.from[ae], ports.to[be]);
     // The stubs must be clear (they are exempt from their own exit
@@ -1992,10 +2560,12 @@ fn route_combo(
     let no_last = dir_of(unit_axis(pb.point, pb.tip)?);
     // The constrained search: rule 15 is read per bend on its own — at
     // every bend's placement and for the goal-tip bend at the terminus
-    // ([`rule15_terminus_ok`]); a violated spacing rules the hop (or the
-    // goal arrival) out, and the combo is infeasible when the search
+    // ([`rule15_terminus_verdict`]); a violated spacing rules the hop (or
+    // the goal arrival) out, the keeping phase additionally rules every
+    // split placement out, and the combo is infeasible when the search
     // exhausts without a valid arrival.
-    let grid_path = astar(&grid, start, goal, obs, no_first, no_last, &exits, &q_ports)?;
+    let grid_path =
+        astar(&grid, start, goal, obs, no_first, no_last, &exits, &q_ports, no_splits)?;
     let path = assemble_route(&pa, &pb, &grid_path);
     // The backstop re-check: rule 15 read off the merged path (it also
     // catches the degenerate routes — the start == goal early return —
@@ -2158,8 +2728,11 @@ fn unit_axis(a: egui::Pos2, b: egui::Pos2) -> Option<(f32, f32)> {
 /// segments at least [`MIN_BEND_DIST`] long (which also rules out the
 /// sign-flip branch, and keeps the shaping from introducing a rule-3
 /// violation), and validates the result (clearances, rule 14 and the
-/// rule-15 spacing included) — and keeps the best candidate (bend beats
-/// midpoint, smallest slide, then path order).
+/// rule-15 spacing included — and a slide may not **create** a bundle
+/// departure the route did not have: rule 15 wins over rule 8, so a
+/// departing slide is no candidate and the route stands uncentered) —
+/// and keeps the best candidate (bend beats midpoint, smallest slide,
+/// then path order).
 ///
 /// The second half of the result says whether the returned path is
 /// **centered** — the halfway point lands on a bend or a segment
@@ -2200,6 +2773,10 @@ fn center_bends(
         pre[i] = pre[i - 1] + segs[i - 1];
     }
     let mut best: Option<(CenterKey, Vec<egui::Pos2>)> = None;
+    // Rule 15 wins over rule 8: the route stands as it is rather than a
+    // slide creating a bundle departure it did not have (outcome 2's
+    // "mandatory" condition — [`rule15_splits_of`]).
+    let base_splits = rule15_splits_of(path, obs);
     // The slideable segments: the middle ones (a neighbour on each side).
     for k in 1..segs.len() - 1 {
         let Some(w) = unit_axis(path[k - 1], path[k]) else {
@@ -2274,6 +2851,13 @@ fn center_bends(
             // still keep the parallel same-direction spacing of the
             // routed lines (the shaping never breaks a rule).
             if !path_rule15_ok(&cand, obs) {
+                continue;
+            }
+            // Rule 15 wins over rule 8: a slide that creates a bundle
+            // departure the route did not have is not centerable — the
+            // route stands uncentered rather than breaking the bundle's
+            // spacing (outcome 2's "mandatory" condition).
+            if rule15_splits_of(&cand, obs) > base_splits {
                 continue;
             }
             let key = CenterKey(u8::from(!is_bend), t.abs(), fi as u32, k as u32);
@@ -2727,7 +3311,7 @@ fn route_component(
             (best_routed, best_choices)
         };
         let canonical = rule12_holds(&layout, squares, lines, &choices);
-        consider(&mut best, &mut routed_best, &routed, &choices, canonical);
+        consider(&mut best, &mut routed_best, &routed, &choices, canonical, squares);
         last_choices = choices.clone();
         if pass + 1 == MAX_ROUTING_PASSES {
             // The cap stopped the iteration: the last pass may carry
@@ -2804,24 +3388,35 @@ fn route_component(
     //    because line 1 grabbed the contested corner first — no pass or
     //    round re-pins the pair, the repair does, and line 8 escapes to a
     //    short right-side route). The repair keeps trying re-pinnings
-    //    until a candidate **improves** the best (the acceptance ranks
-    //    canonical results by length).
+    //    until the accepted best is dep-free (the acceptance ranks
+    //    canonical results by departures, then length).
+    // 3. The best carries a **rule-15 departure** (`splits > 0` — the
+    //    dep-aware trigger): the keeping-first dynamics settled on a
+    //    picture where some coupled bend pair left its bundle, even
+    //    though a fully-routed canonical **dep-free** arrangement may sit
+    //    behind a non-greedy re-pinning the greedy passes never reach (the
+    //    dep families: the clean-settle rule below used to block exactly
+    //    this search). The repair explores while any departure remains and
+    //    stops at the first dep-free best (or the budget's end).
     //
     // A canonical best the dynamics settled on **cleanly** — no round ever
     // knocked a line out (`banned_any == false`, whether the free
     // respread reached a fixed point or cycled without excluding anyone) —
-    // gets no repair: the greedy search succeeded, and the deeper search
-    // is reserved for the scenes that signal they struggled. That keeps
-    // the clean-settle work cost down — the work budget
-    // (`the_user_scene_routes_within_the_work_budget`) pins it, so the
-    // deeper search must not run on a clean settle.
+    // **and** carrying no departure gets no repair: the greedy search
+    // succeeded, and the deeper search is reserved for the scenes that
+    // signal they struggled (an imperfect best, a knocked-out line, or a
+    // departure left standing). That keeps the clean-settle work cost down
+    // — the work budget (`the_user_scene_routes_within_the_work_budget`)
+    // pins it, so the deeper search must not run on a dep-free clean
+    // settle (the user's saved-file scene settles that way: no repair, no
+    // extra work).
     //
     // The base: the best fully-routed candidate's choices — cloned so the
     // borrow of `routed_best` ends before the repair takes it mutably (the
     // repair's candidates feed the same acceptance).
     let needs_repair = best
         .as_ref()
-        .is_some_and(|b| b.unroutable > 0 || !b.canonical)
+        .is_some_and(|b| b.unroutable > 0 || !b.canonical || b.splits > 0)
         || banned_any;
     if needs_repair {
         let base = routed_best.as_ref().map(|rb| rb.choices.clone());
@@ -2875,7 +3470,7 @@ fn convergence_rounds(
         let pins = (round % 2 == 0).then_some(pinned_choices.as_slice());
         let (routed, rchoices) = route_pass(layout, squares, lines, pins, &banned, &[], frozen);
         let canonical = rule12_holds(layout, squares, lines, &rchoices);
-        consider(best, routed_best, &routed, &rchoices, canonical);
+        consider(best, routed_best, &routed, &rchoices, canonical, squares);
         if canonical {
             // Rule 12 achieved: this round's output holds the canonical
             // spacing — stop the rounds (a later round would only re-run
@@ -2910,13 +3505,18 @@ fn convergence_rounds(
 /// The best routing result seen across the passes, the convergence
 /// rounds and the repair of [`route_all`], with its rank key: rule-12
 /// canonical spacing first, then — among canonical results — the
-/// dashed-line count ascending; among the rest the total path length
-/// ascending decides (see [`consider`]).
+/// dashed-line count and the rule-15 departure count ascending; among
+/// the rest the total path length ascending decides (see [`consider`]).
 struct RouteBest {
     /// The number of dashed (unroutable) lines.
     unroutable: u32,
     /// Whether the result's port spacing holds rule 12.
     canonical: bool,
+    /// The result's rule-15 departure count ([`rule15_departures_of`]) —
+    /// the coupled bend pairs whose after-distance left their bundle's
+    /// widest spacing (outcome 2). The rank's third key (among canonical
+    /// results) and the repair's dep-aware trigger read it.
+    splits: usize,
     /// The total path length of the routed lines.
     length: f32,
     /// The routed results (in the input order of the lines).
@@ -2940,19 +3540,33 @@ struct RouteBest {
 ///    unroutable lines wins even against a shorter route (the
 ///    squares.svg fixture: the fully-routed canonical arrangement beats
 ///    a shorter canonical one that dashes a line).
-/// 3. **Among the rest, the total length** — the deterministic last
+/// 3. **Among canonical results of equal dashed count, the rule-15
+///    departure count** — fewer departures wins even against a shorter
+///    route (the keeping-first router's picture: a bundle-keeping route
+///    that is longer or bend-heavier than a departing one beats it —
+///    rule 15 outranks rule 7/13 at the acceptance, mirroring the
+///    within-line keeping-first phases of [`route_line`]). The key sits
+///    behind the canonical ones (a non-canonical result's departures
+///    never rank — it is already the last resort) and is read on the
+///    true count ([`rule15_departures_of`]), which the dep-aware repair
+///    trigger of [`route_component`] uses even for a non-canonical best.
+/// 4. **Among the rest, the total length** — the deterministic last
 ///    resort (within the [`EPS`] tie band).
 ///
 /// `routed_best` takes the fully-routed candidates ranked by length
 /// alone — the repair's base: its edge choices cover **every** line (a
 /// complete assignment to re-pin from), even when `best` is a canonical
-/// result that dashed some of them.
+/// result that dashed some of them. The length-only ranking is
+/// deliberate: the base is a working configuration to re-pin from, not
+/// an output picture — its departures are none of its business (the
+/// candidates it seeds are re-ranked by the acceptance above).
 fn consider(
     best: &mut Option<RouteBest>,
     routed_best: &mut Option<RouteBest>,
     routed: &[RoutedLine],
     choices: &[PortChoice],
     canonical: bool,
+    squares: &[Rectangle],
 ) -> bool {
     let unroutable = routed.iter().filter(|r| r.path.is_none()).count() as u32;
     let length: f32 = routed
@@ -2960,13 +3574,19 @@ fn consider(
         .filter_map(|r| r.path.as_ref())
         .map(|p| path_length(p))
         .sum();
-    let rank = (u8::from(!canonical), if canonical { unroutable } else { 0 });
+    let splits = rule15_departures_of(routed, squares);
+    let rank = (
+        u8::from(!canonical),
+        if canonical { unroutable } else { 0 },
+        if canonical { splits } else { 0 },
+    );
     let better = match best.as_ref() {
         None => true,
         Some(b) => {
             let brank = (
                 u8::from(!b.canonical),
                 if b.canonical { b.unroutable } else { 0 },
+                if b.canonical { b.splits } else { 0 },
             );
             rank < brank || (rank == brank && length < b.length - EPS)
         }
@@ -2975,6 +3595,7 @@ fn consider(
         *best = Some(RouteBest {
             unroutable,
             canonical,
+            splits,
             length,
             routes: routed.to_vec(),
             choices: choices.to_vec(),
@@ -2989,15 +3610,18 @@ fn consider(
             *routed_best = Some(RouteBest {
                 unroutable,
                 canonical,
+                splits,
                 length,
                 routes: routed.to_vec(),
                 choices: choices.to_vec(),
             });
         }
     }
-    // Whether the candidate replaced `best` — the repair's stop signal (a
-    // candidate that improves the best ends its search; one that does not
-    // leaves it to keep trying within the budget).
+    // Whether the candidate replaced `best` — the repair's stop signal
+    // (with the dep-aware extension: a candidate that improves the best
+    // to a **dep-free** picture ends the search; one that leaves
+    // departures standing — or does not improve at all — leaves the
+    // repair to keep trying within the budget).
     better
 }
 
@@ -3183,29 +3807,28 @@ fn repair_pass(
                 && rule12_holds(&layout, squares, lines, &rchoices)
             {
                 // The candidate goes to the acceptance, and the repair
-                // stops as soon as a candidate **improves** the best. For
+                // stops as soon as the accepted best is **dep-free**. For
                 // an imperfect best the first fully-routed canonical
-                // candidate always does — the acceptance ranks one above
-                // any imperfect one, so the repair settles on the
-                // closest-to-greedy canonical arrangement exactly as
-                // before. For a canonical best only a **shorter** one
-                // improves it, so the repair keeps searching (the budget
-                // bounds it) instead of settling for the first canonical
-                // arrangement — the squares.svg scene's line 8 right
-                // corner is reachable only this way.
-                // The candidate goes to the acceptance, and the repair
-                // stops as soon as a candidate **improves** the best. For
-                // an imperfect best the first fully-routed canonical
-                // candidate always does — the acceptance ranks one above
-                // any imperfect one, so the repair settles on the
-                // closest-to-greedy canonical arrangement exactly as
-                // before. For a canonical best only a **shorter** one
-                // improves it, so the repair keeps trying re-pinnings
-                // (the budget bounds it) until one beats the greedy best
+                // candidate always improves — the acceptance ranks one
+                // above any imperfect one — so a dep-free canonical
+                // candidate ends the search exactly as before (the repair
+                // settles on the closest-to-greedy dep-free arrangement).
+                // The dep-aware extension: a candidate that improves the
+                // best but leaves departures standing (the accepted best
+                // still has rule-15 departures) does **not** end the
+                // search — the repair keeps trying re-pinnings within the
+                // budget until the accepted best is dep-free or the budget
+                // ends. The dep families need this: the first improving
+                // re-pinning in bound order reduces the departures but may
+                // still leave one behind, with the dep-free arrangement
+                // further along the candidate order. A best that is
+                // already dep-free only improves on length, so it stops at
+                // the first shorter canonical candidate exactly as before
                 // — the squares.svg scene's line 8 escapes its left-side
-                // wall-loop this way (the first improving re-pinning is
-                // also the best one the candidate set holds).
-                if consider(best, routed_best, &routed, &rchoices, true) {
+                // wall-loop this way.
+                if consider(best, routed_best, &routed, &rchoices, true, squares)
+                    && best.as_ref().is_some_and(|b| b.splits == 0)
+                {
                     return;
                 }
             }

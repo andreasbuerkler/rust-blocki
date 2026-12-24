@@ -503,32 +503,64 @@ a button.
   connected to one edge evenly spaced on it (rule 12 — a hard rule, the
   dashed fallback of rule 11 on an edge whose canonical placement rule
   15 blocks), the returned arrangement the best the router finds —
-  canonical spacing first, then
-  fewer dashed lines, then shorter length — a pass that dashed a line
-  is retried with the dashed lines routed first (cascading over the
-  retry's own dashed lines — the recovery for a line the greedy order
-  walled in, rule 11), and when the greedy dynamics struggled —
-  a pass dashed a line, or a re-spacing round banned a line's
-  canonical placement (a round knocked a line out) — a bounded
-  deterministic repair re-pins the contested port groups, stopping
-  early as soon as a candidate improves on the best, until the
-  fully-routed (shorter) arrangement surfaces; a canonical best
-  the dynamics settled on cleanly gets no repair, the deeper
-  search being reserved for the scenes that signal they struggled,
+  canonical spacing first, then fewer dashed lines, then fewer rule-15
+  departures (`rule15_departures_of`: among the equal canonical
+  fully-routed pictures, the bundle-keeping one wins — the acceptance
+  mirrors the keeping-first routing), then shorter length — a pass
+  that dashed a line is retried with the dashed lines routed first
+  (cascading over the retry's own dashed lines — the recovery for a
+  line the greedy order walled in, rule 11), and when the greedy
+  dynamics struggled — a pass dashed a line, the best still carries a
+  rule-15 departure (the dep-aware trigger: a dep-free arrangement may
+  sit behind a non-greedy re-pinning the greedy passes never reach),
+  or a re-spacing round banned a line's canonical placement (a round
+  knocked a line out) — a bounded deterministic repair re-pins the
+  contested port groups, and its stop rule keeps scanning while the
+  best still carries a departure (the first improving re-pinning in
+  bound order may reduce the departures without clearing them), until
+  the dep-free fully-routed arrangement surfaces or the bound ends; a
+  canonical best the dynamics settled on cleanly and departure-free
+  gets no repair, the deeper search being reserved for the scenes
+  that signal they struggled,
   and within a parallel bundle (rule 15 — two or more lines sharing a
-  `(rectangle, edge)`; a lone line is no bundle) every bend is read
-  **on its own**, independent of what the line does afterwards: two
-  same-direction bends on parallel incoming runs keep their
-  after-bend distance — the distance between the parallel after-runs
-  leaving the bends immediately — at one of the pair's bundle
-  spacings (the two lines' port distances on the shared
-  `(rectangle, edge)` where their ports are neighbours; after a bend
-  the spacing may change to another connected bundle's, even a
-  smaller one — the transfer) or beyond every one of them (the lines
-  leave the bundle); a smaller-than-spacing after-distance (including
-  the collinear case) is illegal, and the rule wins over rule 8's
-  centering (bends turning in opposite directions or on different
-  axes, and runs closer than the line clearance, are exempt), the
+  `(rectangle, edge)`; a lone line is no bundle) **every coupled
+  neighbouring pair** of bends is judged by the strengthened verdict:
+  the pair is read in **every coupling frame** (each shared
+  `(rectangle, edge)` where the two lines' ports are neighbours; the
+  frame walks out of that exit — the reading is invariant under the
+  stored walk direction) and the worst reading wins. Each frame reads
+  a **facing distance**: the rule's own measurement — both after-runs
+  parallel and the twins turning into the same frame direction, the
+  perpendicular distance between them — or, for the staggered
+  staircase, the **band read**: the earlier bend's frame after-run
+  against the later bend's frame incoming run, parallel and
+  overlapping over a positive length. The facing must stay at one of
+  the pair's bundle spacings (the two lines' port distances on the
+  shared `(rectangle, edge)`s where their ports are neighbours; after
+  a bend the spacing may change to another connected bundle's, even a
+  smaller one — the transfer) — outcome 1, the bundle kept — or grow
+  beyond every one of them (the lines leave the bundle — outcome 2,
+  which survives only when no bundle-keeping route exists at all: the
+  keeping-first search tries the 0-split routes first and their result
+  wins even when longer — rule 15 outranks rule 7/13 — and only when
+  no keeping route exists does it minimise the bundle splits); a
+  facing **compressed below the narrowest spacing — including the
+  collinear case — is illegal** (the hard band rule), as is one
+  strictly between two spacings, and the rule wins over rule 8's
+  centering — it never slides into a compression or a departure the
+  route did not have. The exemptions are read per facing, not
+  blanket: non-parallel after-runs (rules 5/6 govern their distance)
+  and the frame degeneracy guard (the two bends' frame incoming runs
+  closer than the line clearance — staggered, non-bundled segments;
+  read in the frame, the guard no longer hides a compression) leave
+  the pair alone. The departure count (`rule15_departures_of`) counts
+  the outcome-2 **and** the illegal pairs — a conservative signal, so
+  a picture the strengthened rule rejects never reads as dep-free —
+  and the acceptance sweep's bar follows it: rect 3's 2296-step
+  placement grid must be rule-15-clean and fully routable everywhere,
+  with the departures confined to the characterized **forced** set
+  (the scenes where rule 12's port placement forces a legal outcome-2
+  departure — the test file's `FORCED_DEP_SCENES`), the
   shortest feasible
   path — the 5-unit minimum bend distance is soft and never lengthens
   a route — fewest bends among the equal-length ties (the candidate

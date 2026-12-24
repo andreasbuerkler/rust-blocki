@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "gui-example"
-version = "0.3.15"
+version = "0.3.18"
 dependencies = [
  "eframe",
  "egui_extras",

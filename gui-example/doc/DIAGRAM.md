@@ -174,6 +174,7 @@ classDiagram
     class RouteBest {
         -unroutable: u32
         -canonical: bool
+        -splits: usize
         -length: f32
         -routes: Vec~RoutedLine~
         -choices: Vec~PortChoice~

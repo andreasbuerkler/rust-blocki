@@ -1,6 +1,6 @@
 [package]
 name = "gui-example"
-version = "0.3.15"
+version = "0.3.18"
 edition = "2024"
 
 [dependencies]

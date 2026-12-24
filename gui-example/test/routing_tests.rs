@@ -1326,6 +1326,53 @@ fn the_centering_pass_slides_the_middle_segment_and_never_grows() {
 }
 
 #[test]
+fn the_centering_pass_never_slides_into_a_bundle_departure() {
+    // Rule 15 wins over rule 8: the centering pass may not slide a bend
+    // into a bundle departure the route did not have. The real scenario
+    // (the user's on-disk scene, the blue lines 1 and 5 on the rect-1
+    // bottom bundle, ports 4.02 apart): line 1's step keeps the spacing
+    // at the pinned row y 41.02 (line 5's bend 37.00 + the 4.02
+    // spacing) — 0 splits; the centering slide to the path midpoint
+    // (y 41.535) would land 4.535 from the partner's after-run — beyond
+    // the 4.02 spacing, a departure (the pre-fix bug: the slide was
+    // taken, the 4.53 departure accepted). The pass must not take it:
+    // the route stands uncentered, or the candidate it returns keeps the
+    // bundle — the splits never grow.
+    let (squares, _) = disk_squares_svg_scene();
+    // The partner: line 5 as routed (the disk scene's route) — its
+    // bend's after-run the horizontal at y 37.00:
+    let line5 = pts(&[
+        (-11.91, 16.22),
+        (-11.91, 37.00),
+        (-23.98, 37.00),
+    ]);
+    let bends5 = rule15_bends_of(&line5, &squares);
+    let routed5 = [(99, line5.clone())];
+    let obs = Obstacles::new(&squares, &routed5, &bends5, 0);
+    // The candidate: line 1's step at the bundle-keeping row 41.02 —
+    // its first bend's after-distance to the partner exactly the 4.02
+    // spacing:
+    let step = pts(&[
+        (-7.89, 16.22),
+        (-7.89, 41.02),
+        (-9.21, 41.02),
+        (-9.21, 65.53),
+    ]);
+    let base = rule15_splits_of(&step, &obs);
+    assert_eq!(base, 0, "the pinned row keeps the bundle");
+    let (out, centered) = center_bends(&step, &obs, 1, 3);
+    if centered {
+        assert!(
+            rule15_splits_of(&out, &obs) <= base,
+            "the centering slide created a bundle departure: {out:?} (splits {} > {base})",
+            rule15_splits_of(&out, &obs)
+        );
+    } else {
+        assert_eq!(out, step, "an uncenterable route stands as it is");
+    }
+}
+
+#[test]
 fn a_crossing_line_detours_around_the_first_routed_line() {
     // C-D (the shorter connection, 120) is routed first — straight
     // down through the middle; A-B (160) would cross it, so it must
@@ -1405,8 +1452,16 @@ fn the_dense_squares_svg_scene_routes_every_line_well_formed() {
     // (rule-12 even) port placement — the connected groups sit on the
     // even fractions of their shared edges (a lone connected line at the
     // edge midpoint), and the rule-15 bundle spacing holds parallel
-    // lines' bend columns a bundle-spacing apart:
-    let caps = [50.1, 34.6, 53.6, 58.1, 42.6, 54.4];
+    // lines' bend columns a bundle-spacing apart. The recorded change
+    // (v0.3.18 — the strengthened rule 15: the facing band read judges
+    // every coupled pair, the hard band rule outlaws compressed facings):
+    // the dynamics settle off the old rect-a-right corridor picture —
+    // line 6 (c→a) joins rect a's **bottom** edge (its 83.20 is the
+    // length-optimal route for that placement: the port-to-port
+    // Manhattan plus the stubs), and lines 2/3 shift their bend columns
+    // a hair; the picture stays canonical, dep-free (`rule15_problem`
+    // clean, `rule15_departures_of` 0) and every line stays routable:
+    let caps = [50.1, 36.0, 54.0, 58.1, 42.6, 83.4];
     for (i, (r, cap)) in routed.iter().zip(caps).enumerate() {
         let len = path_length(r.path.as_ref().unwrap());
         assert!(len <= cap, "line {} too long: {len:.2} > {cap}", i + 1);
@@ -1535,28 +1590,36 @@ fn the_rule_12_spacing_survives_a_contested_edge() {
 // ---------------------------------------------------------------------------
 
 /// All rule-15 violations of the routed paths — the independent mirror
-/// of the new per-bend rule. For every pair of bends of two **different**
-/// lines (a bundle consists of at least two lines — a lone line is no
-/// bundle) whose lines **share a `(rectangle, edge)`** and whose bends run
-/// parallel (same incoming axis) and turn in the **same direction**, every
-/// bend is read **on its own** (the new rule: "it applies to every bend,
-/// independent of what the line does afterwards"): the distance between
-/// the two parallel **after-runs** — the runs leaving the bend points
-/// immediately (the x difference for vertical after-runs, the y difference
-/// for horizontal ones) — must be exactly one of the pair's **bundle
-/// spacings** or **more than every** bundle spacing (outcome 2 — the
-/// lines leave the bundle). The pair's spacings are the two lines' port
-/// distances on the shared `(rectangle, edge)`s where their ports are
-/// **neighbours** (no other routed port of the edge sits strictly between
-/// them — rule 15's options apply per neighbouring pair); the smaller-
-/// than-spacing case (including 0, collinear after-runs) is illegal
-/// except as a connected-bundle transfer — the spacings set already
-/// covers the transfer targets. The exemptions mirror
-/// [`rule15_pair_spacings`]: no shared `(rectangle, edge)`, a same-line
-/// or degenerate pair, different incoming axes, opposite turn directions,
-/// the pair not neighbouring on any shared edge, and the degenerate
-/// guard (the bends' parallel runs closer than [`LINE_CLEARANCE`], incl.
-/// the collinear case). Returns a description of the first violation
+/// of the strengthened per-bend rule. For every pair of bends of two
+/// **different** lines (a bundle consists of at least two lines — a lone
+/// line is no bundle) whose lines **share a `(rectangle, edge)`** and
+/// whose ports are **neighbours** there, every shared edge provides one
+/// **coupling frame** — the walk out of the shared exit — and the pair is
+/// read in **every** frame, the **worst** verdict winning. In one frame
+/// the read is the **facing distance** (the mirror of
+/// [`rule15_facing`]'s two reads): the two after-runs parallel **and**
+/// turning into the same frame direction — their perpendicular distance;
+/// or the **earlier** bend's after-run against the **later** bend's
+/// incoming run — parallel and overlapping along their axis over a
+/// positive length (the staggered staircase), the facing the distance
+/// the two lines run at. The facing is judged against the pair's
+/// **bundle spacings** (the two lines' port distances on the shared
+/// `(rectangle, edge)`s where their ports are neighbours — the union,
+/// the transfer targets riding along):
+///
+/// - below the **narrowest** spacing — **illegal** (the hard band rule:
+///   the bundle is compressed — including 0, collinear runs);
+/// - equal to **one** spacing — kept (outcome 1, or the transfer);
+/// - beyond the **widest** spacing — the pair departs (outcome 2 —
+///   legal, but counted);
+/// - strictly between two spacings — illegal.
+///
+/// Exemptions (the pair never reads): no shared `(rectangle, edge)`, a
+/// same-line or degenerate pair, the pair not neighbouring on any shared
+/// edge, no facing read in a frame (non-parallel runs, the twins bending
+/// together, non-overlapping band pairs), and the degenerate guard read
+/// **in the frame** (the two bends' frame incoming runs closer than
+/// [`LINE_CLEARANCE`]). Returns a description of the first violation
 /// found, if any.
 fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String> {
     // The bends of every routed line, tagged with the line id:
@@ -1593,54 +1656,33 @@ fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String
             if !exits_share(&q.exits, &b.exits) {
                 continue; // different bundles: rule 15 does not apply
             }
-            if q.horiz != b.horiz {
-                continue; // not routed parallel together
-            }
-            if (q.sign > 0.0) != (b.sign > 0.0) {
-                continue; // opposite turn directions: exempt
-            }
-            // The degenerate guard: the distance between the two bends'
-            // parallel incoming runs (the bends sit on them):
-            let before = if q.horiz {
-                (q.point.y - b.point.y).abs()
-            } else {
-                (q.point.x - b.point.x).abs()
-            };
-            if before < LINE_CLEARANCE - EPS {
-                continue; // too close to matter (incl. the collinear case)
-            }
-            // The pair's spacings: the port distances on the shared
-            // (rectangle, edge)s where the pair's ports are neighbours:
+            // The coupling frames: the shared (rectangle, edge)s where
+            // the pair's ports are neighbours — and the pair's spacings
+            // (the union of the port distances on those edges; the
+            // connected-bundle transfer targets ride along).
+            let mut frames: Vec<(usize, usize)> = Vec::new();
             let mut spacings: Vec<f32> = Vec::new();
-            for &ka in q.exits.iter() {
-                if ka == NO_EXIT || !b.exits.contains(&ka) {
+            for (ii, &ka) in q.exits.iter().enumerate() {
+                if ka == NO_EXIT {
                     continue;
                 }
-                let (Some(pa), Some(pb)) = (
-                    q.exits
-                        .iter()
-                        .position(|&e| e == ka)
-                        .map(|ix| q.ports[ix]),
-                    b.exits
-                        .iter()
-                        .position(|&e| e == ka)
-                        .map(|ix| b.ports[ix]),
-                ) else {
+                let Some(jj) = b.exits.iter().position(|&e| e == ka) else {
                     continue;
                 };
-                let (ca, cb) = (port_coord_on(ka.1, pa), port_coord_on(ka.1, pb));
+                let (ca, cb) = (
+                    port_coord_on(ka.1, q.ports[ii]),
+                    port_coord_on(ka.1, b.ports[jj]),
+                );
                 let (lo, hi) = (ca.min(cb), ca.max(cb));
                 let routed_coords = edge_ports
                     .iter()
                     .find(|(k, _)| *k == ka)
                     .map(|(_, v)| v.as_slice())
                     .unwrap_or_default();
-                if routed_coords
-                    .iter()
-                    .any(|&c| c > lo + EPS && c < hi - EPS)
-                {
+                if routed_coords.iter().any(|&c| c > lo + EPS && c < hi - EPS) {
                     continue; // not a neighbouring pair on this edge
                 }
+                frames.push((ii, jj));
                 let s = (ca - cb).abs();
                 if !spacings.iter().any(|&x| (x - s).abs() < EPS) {
                     spacings.push(s);
@@ -1649,25 +1691,145 @@ fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String
             if spacings.is_empty() {
                 continue; // not a neighbouring pair anywhere: exempt
             }
-            // The after-bend distance: between the two parallel
-            // after-runs, read off the bend points immediately (the x
-            // of a vertical after-run's supporting line, the y of a
-            // horizontal one):
-            let after = (if q.horiz { q.point.x } else { q.point.y }
-                - if b.horiz { b.point.x } else { b.point.y })
-                .abs();
+            let narrowest = spacings.iter().cloned().fold(f32::MAX, f32::min);
             let widest = spacings.iter().cloned().fold(f32::MIN, f32::max);
-            let legal = spacings.iter().any(|&s| (after - s).abs() <= EPS)
-                || after > widest + EPS;
-            if !legal {
-                return Some(format!(
-                    "lines {id_a}/{id_b}: bends {:?} / {:?}: after {:.3}, spacings {spacings:?}",
-                    q.point, b.point, after
-                ));
+            // Every frame reads the pair; the first illegal read ends
+            // the scan (the verdict is the worst across frames).
+            for &(ii, jj) in &frames {
+                let qa = mirror_frame_of(q, ii);
+                let ba = mirror_frame_of(b, jj);
+                // The degenerate guard, read in the frame: the two
+                // bends' frame incoming runs closer than the line
+                // clearance — exempt (staggered, non-bundled segments).
+                if qa.in_horiz == ba.in_horiz
+                    && (qa.in_offset - ba.in_offset).abs() < LINE_CLEARANCE - EPS
+                {
+                    continue;
+                }
+                // The facing — exempt when neither read applies:
+                let Some(facing) = mirror_facing(&qa, &ba) else {
+                    continue;
+                };
+                // The band rule: below the narrowest spacing or
+                // strictly between two spacings — illegal.
+                let legal = facing >= narrowest - EPS
+                    && (spacings.iter().any(|&s| (facing - s).abs() <= EPS)
+                        || facing > widest + EPS);
+                if !legal {
+                    return Some(format!(
+                        "lines {id_a}/{id_b}: bends {:?} / {:?}: facing {:.3}, spacings {spacings:?}",
+                        q.point, b.point, facing
+                    ));
+                }
             }
         }
     }
     None
+}
+
+/// One bend of a coupled pair as the mirror's coupling frame reads it
+/// (the independent mirror of [`Rule15FrameBend`], derived from the
+/// stored bend the same way — the frame walks out of the shared exit,
+/// `exit_at`'s; the stored walk may run reversed in it, `orient`).
+struct MirrorFrame {
+    point: egui::Pos2,
+    /// The frame's turn sign (`orient *` the stored sign).
+    sign: f32,
+    /// The frame's incoming run's axis (true = horizontal).
+    in_horiz: bool,
+    /// The frame's after-run's axis (true = horizontal).
+    out_horiz: bool,
+    /// The frame's after-run's supporting coordinate.
+    after_offset: f32,
+    /// The frame's incoming run's supporting coordinate.
+    in_offset: f32,
+    /// The bend's frame walk position (the arc length from the exit).
+    pos: f32,
+    /// The stored walk's orientation in the frame (+1 / −1).
+    orient: f32,
+    /// The stored walk's raw run vectors.
+    din: (f32, f32),
+    dout: (f32, f32),
+}
+
+fn mirror_frame_of(b: &Rule15Bend, exit_at: usize) -> MirrorFrame {
+    let orient = if exit_at == 0 { 1.0 } else { -1.0 };
+    let in_horiz = if orient > 0.0 { b.horiz } else { !b.horiz };
+    let out_horiz = !in_horiz;
+    MirrorFrame {
+        point: b.point,
+        sign: orient * b.sign,
+        in_horiz,
+        out_horiz,
+        after_offset: if out_horiz { b.point.y } else { b.point.x },
+        in_offset: if in_horiz { b.point.y } else { b.point.x },
+        pos: if exit_at == 0 { b.along } else { b.len - b.along },
+        orient,
+        din: b.din,
+        dout: b.dout,
+    }
+}
+
+/// The mirror's facing read (the independent mirror of
+/// [`rule15_facing`]): clause 1 — both after-runs parallel and turning
+/// into the same frame direction, the perpendicular distance between
+/// them; clause 2 — the earlier bend's frame after-run against the
+/// later bend's frame incoming run (ordered by the frame walk
+/// position), parallel and overlapping along their axis over a positive
+/// length, the facing the two supporting lines' distance. `None` —
+/// exempt: neither read applies.
+fn mirror_facing(q: &MirrorFrame, b: &MirrorFrame) -> Option<f32> {
+    if q.out_horiz == b.out_horiz && q.sign == b.sign {
+        return Some((q.after_offset - b.after_offset).abs());
+    }
+    let (e, l) = if q.pos <= b.pos { (q, b) } else { (b, q) };
+    if e.pos >= l.pos {
+        return None; // the twins bend together — neither is first
+    }
+    if e.out_horiz != l.in_horiz {
+        return None; // the runs not parallel
+    }
+    // The overlap of the two **frame** runs along their axis: the
+    // earlier's frame after-run (the stored outgoing run when the
+    // stored walk leaves the exit, the stored incoming run reversed
+    // when it ends there), the later's frame incoming run (the mirror
+    // read).
+    let (ea, eb) = if e.out_horiz {
+        let far = if e.orient > 0.0 {
+            e.point.x + e.dout.0
+        } else {
+            e.point.x - e.din.0
+        };
+        (e.point.x, far)
+    } else {
+        let far = if e.orient > 0.0 {
+            e.point.y + e.dout.1
+        } else {
+            e.point.y - e.din.1
+        };
+        (e.point.y, far)
+    };
+    let (la, lb) = if e.out_horiz {
+        let far = if l.orient > 0.0 {
+            l.point.x - l.din.0
+        } else {
+            l.point.x + l.dout.0
+        };
+        (far, l.point.x)
+    } else {
+        let far = if l.orient > 0.0 {
+            l.point.y - l.din.1
+        } else {
+            l.point.y + l.dout.1
+        };
+        (far, l.point.y)
+    };
+    let (elo, ehi) = (ea.min(eb), ea.max(eb));
+    let (llo, lhi) = (la.min(lb), la.max(lb));
+    if ehi.min(lhi) - elo.max(llo) <= EPS {
+        return None; // not running side by side — rules 5/6 govern
+    }
+    Some((e.after_offset - l.in_offset).abs())
 }
 
 /// A rule-15 table entry on a synthetic bundle: the bend point, the
@@ -1676,6 +1838,12 @@ fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String
 /// a `NO_EXIT` exit takes a stand-in port). The pair's bundle spacings
 /// are read off the two entries' ports on their shared exits — the
 /// neighbouring scope reads the `edge_ports` table the check is handed.
+/// The walk fields are the synthetic defaults: unit run vectors
+/// consistent with the axis and the sign, and `along == len == 0` — the
+/// band clause's walk order reads every synthetic bend at the same
+/// position (the twins bend together — the clause stays silent, the
+/// after-bend read decides). The band tests build their entries with
+/// real walk geometry (see `band_bend_on`).
 fn bend_on(
     point: egui::Pos2,
     horiz: bool,
@@ -1692,12 +1860,71 @@ fn bend_on(
             egui::pos2(coord, 0.0) // horizontal edge: the x is along it
         }
     };
+    // Unit runs consistent with the incoming axis and the turn sign:
+    // the incoming run along its axis, the outgoing run perpendicular,
+    // turned the way the sign says (`turn_sign((1,0),(0,1)) > 0` and
+    // `turn_sign((0,1),(-1,0)) > 0`).
+    let din = if horiz { (1.0, 0.0) } else { (0.0, 1.0) };
+    let dout = if horiz {
+        if sign > 0.0 { (0.0, 1.0) } else { (0.0, -1.0) }
+    } else if sign > 0.0 {
+        (-1.0, 0.0)
+    } else {
+        (1.0, 0.0)
+    };
     Rule15Bend {
         point,
         horiz,
         sign,
         exits,
         ports: [port_at(exits[0], coords[0]), port_at(exits[1], coords[1])],
+        din,
+        dout,
+        along: 0.0,
+        len: 0.0,
+    }
+}
+
+/// A rule-15 table entry with **real walk geometry** for the band
+/// clause: the stored walk's raw run vectors at the bend (the segments
+/// it arrives on and leaves by), the arc-length position along the
+/// stored walk from `ports[0]`, and the walk's total length (the
+/// goal-side frame's complement reads it). Same bundle wiring as
+/// [`bend_on`].
+fn band_bend_on(
+    point: egui::Pos2,
+    din: (f32, f32),
+    dout: (f32, f32),
+    along: f32,
+    len: f32,
+    exits: [(u32, usize); 2],
+    coords: [f32; 2],
+) -> Rule15Bend {
+    Rule15Bend {
+        point,
+        horiz: din.1.abs() < EPS,
+        sign: turn_sign(din, dout),
+        exits,
+        ports: [
+            if exits[0] == NO_EXIT {
+                egui::pos2(0.0, 0.0)
+            } else if exits[0].1 <= 1 {
+                egui::pos2(0.0, coords[0])
+            } else {
+                egui::pos2(coords[0], 0.0)
+            },
+            if exits[1] == NO_EXIT {
+                egui::pos2(0.0, 0.0)
+            } else if exits[1].1 <= 1 {
+                egui::pos2(0.0, coords[1])
+            } else {
+                egui::pos2(coords[1], 0.0)
+            },
+        ],
+        din,
+        dout,
+        along,
+        len,
     }
 }
 
@@ -1762,6 +1989,356 @@ fn rule15_reads_every_bend_on_its_own_immediate_after_run() {
     assert!(rule15_bend_ok(&q, &[close], &table));
     let own = bend_on(egui::pos2(14.0, 6.0), true, down, shared, [0.0, 0.0]);
     assert!(rule15_bend_ok(&q, &[own], &table));
+}
+
+#[test]
+fn rule15_bend_verdict_counts_the_bundle_splits_beside_the_feasibility() {
+    // The verdict the A* packs into its cost ([`ASTAR_SPLIT_WEIGHT`]):
+    // the feasibility (no illegal after-bend distance) and the split
+    // count (the coupled pairs the bend **leaves** — outcome 2) come
+    // from the same read of the bend table. The bundle: two lines on
+    // the vertical edge 1 of rect 7, ports 0 and 2 — spacing 2; the
+    // bends turn from horizontal incoming runs (the after-runs
+    // vertical, the offsets the bends' x):
+    let down = turn_sign((1.0, 0.0), (0.0, 1.0));
+    let shared = [(7, 1), NO_EXIT];
+    let q = bend_on(egui::pos2(10.0, 4.0), true, down, shared, [0.0, 0.0]);
+    let table = bundle_ports(7, 1, [0.0, 2.0]);
+    // A kept spacing (the partner's after-run exactly one spacing
+    // away): feasible, no split:
+    assert_eq!(
+        rule15_bend_verdict(
+            &q,
+            &[bend_on(egui::pos2(12.0, 6.0), true, down, shared, [2.0, 0.0])],
+            &table
+        ),
+        (true, 0)
+    );
+    // A departure (beyond every spacing — outcome 2): feasible, one
+    // split — the count the cost minimises:
+    assert_eq!(
+        rule15_bend_verdict(
+            &q,
+            &[bend_on(egui::pos2(14.0, 6.0), true, down, shared, [2.0, 0.0])],
+            &table
+        ),
+        (true, 1)
+    );
+    // An illegal distance (smaller than the spacing, not one of its
+    // values): not feasible — the split count stays beside it:
+    let (ok, _) = rule15_bend_verdict(
+        &q,
+        &[bend_on(egui::pos2(11.0, 6.0), true, down, shared, [2.0, 0.0])],
+        &table,
+    );
+    assert!(!ok);
+    // The count reads **every** coupled pair (the iteration does not
+    // stop at the first verdict): one kept + one departure → (true, 1);
+    // an illegal one beside a kept one → infeasible:
+    assert_eq!(
+        rule15_bend_verdict(
+            &q,
+            &[
+                bend_on(egui::pos2(12.0, 6.0), true, down, shared, [2.0, 0.0]),
+                bend_on(egui::pos2(14.0, 6.0), true, down, shared, [2.0, 0.0]),
+            ],
+            &table
+        ),
+        (true, 1)
+    );
+    let (ok, _) = rule15_bend_verdict(
+        &q,
+        &[
+            bend_on(egui::pos2(11.0, 6.0), true, down, shared, [2.0, 0.0]),
+            bend_on(egui::pos2(12.0, 6.0), true, down, shared, [2.0, 0.0]),
+        ],
+        &table,
+    );
+    assert!(!ok);
+    // The exempt pairs never split and never break the feasibility —
+    // an opposite turn, a different incoming axis, the bend's own line
+    // (the same exits and ports), and runs closer than the line
+    // clearance:
+    assert_eq!(
+        rule15_bend_verdict(
+            &q,
+            &[bend_on(egui::pos2(12.0, 6.0), true, -down, shared, [2.0, 0.0])],
+            &table
+        ),
+        (true, 0)
+    );
+    assert_eq!(
+        rule15_bend_verdict(
+            &q,
+            &[bend_on(egui::pos2(12.0, 6.0), false, down, shared, [2.0, 0.0])],
+            &table
+        ),
+        (true, 0)
+    );
+    assert_eq!(
+        rule15_bend_verdict(
+            &q,
+            &[bend_on(egui::pos2(14.0, 6.0), true, down, shared, [0.0, 0.0])],
+            &table
+        ),
+        (true, 0)
+    );
+    assert_eq!(
+        rule15_bend_verdict(
+            &q,
+            &[bend_on(egui::pos2(12.0, 4.5), true, down, shared, [2.0, 0.0])],
+            &table
+        ),
+        (true, 0)
+    );
+}
+
+#[test]
+fn rule15_band_verdict_reads_the_earlier_after_run_against_the_later_incoming_run() {
+    // The band clause (the staggered staircase) on real walk geometry:
+    // two lines on the vertical edge 1 of rect 7 (ports y 0 and 2 —
+    // spacing 2), their walks leaving the edge eastward. Line A bends at
+    // (4, 0) and turns north (its after-run the vertical x 4, y −8..0).
+    // Line B stays parallel beside A until it bends — the read is the
+    // **earlier** bend's after-run against the **later** bend's incoming
+    // run (the run B has not left yet): parallel, overlapping over a
+    // positive length, the facing the two supporting lines' distance.
+    let shared = [(7, 1), NO_EXIT];
+    let table = bundle_ports(7, 1, [0.0, 2.0]);
+    // A: (0,0) → (4,0) → (4,−8). The bend's incoming run is the 4-long
+    // east segment, the outgoing the 8-long north one; the walk's arc
+    // position 4 of 12.
+    let a = band_bend_on(
+        egui::pos2(4.0, 0.0),
+        (4.0, 0.0),
+        (0.0, -8.0),
+        4.0,
+        12.0,
+        shared,
+        [0.0, 0.0],
+    );
+    // **Left-first — illegal (the compression).** B runs parallel beside
+    // A until x 5.5, bends there (its incoming run the vertical x 5.5,
+    // y −4..2 — still running beside A's after-run) and turns west. The
+    // clause-1 read is exempt (the after-runs are not parallel); the band
+    // read fires: A's after-run (x 4, y −8..0) against B's incoming run
+    // (x 5.5, y −4..2) overlap over y −4..0, facing |4 − 5.5| = 1.5 —
+    // inside the spacing 2: the hard band rule rules the placement out.
+    let b_left = band_bend_on(
+        egui::pos2(5.5, -4.0),
+        (0.0, -6.0),
+        (-3.5, 0.0),
+        11.5,
+        15.0,
+        shared,
+        [2.0, 0.0],
+    );
+    assert_eq!(
+        rule15_pair_verdict(&a, &b_left, &table),
+        Some((false, 0)),
+        "the left-first staircase compression must be illegal"
+    );
+    // **Right-first — accepted (outcome 2, the departure).** B now stays
+    // parallel beside A until x 8 before bending: the same band read
+    // faces |4 − 8| = 4 — beyond every spacing: legal, the pair having
+    // left the bundle (the split the cost counts).
+    let b_right = band_bend_on(
+        egui::pos2(8.0, -4.0),
+        (0.0, -6.0),
+        (-3.0, 0.0),
+        14.0,
+        17.0,
+        shared,
+        [2.0, 0.0],
+    );
+    assert_eq!(
+        rule15_pair_verdict(&a, &b_right, &table),
+        Some((true, 1)),
+        "the right-first departure must be legal with one split"
+    );
+}
+
+/// The strengthened rule-15 verdicts of a routed picture, as a sorted
+/// list: one entry per **coupled** bend pair (`Some` from
+/// [`rule15_pair_verdict`]) — `(line id, bend point, line id, bend
+/// point, feasible, splits)`. The walk-direction invariance test reads
+/// two pictures' verdict lists and compares them.
+fn rule15_verdict_list(routed: &[RoutedLine], squares: &[Rectangle]) -> Vec<(u32, f32, f32, u32, f32, f32, bool, usize)> {
+    let mut all: Vec<(u32, Rule15Bend)> = Vec::new();
+    for r in routed {
+        if let Some(path) = r.path.as_ref() {
+            all.extend(rule15_bends_of(path, squares).into_iter().map(|b| (r.id, b)));
+        }
+    }
+    let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
+    for r in routed.iter().filter_map(|r| r.path.as_ref().map(|p| (r.id, p))) {
+        let (_, path) = r;
+        for port in [path[0], path[path.len() - 1]] {
+            if let Some(exit) = exit_of(port, squares) {
+                match edge_ports.iter_mut().find(|(k, _)| *k == exit) {
+                    Some((_, v)) => v.push(port_coord_on(exit.1, port)),
+                    None => edge_ports.push((exit, vec![port_coord_on(exit.1, port)])),
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, (id_a, q)) in all.iter().enumerate() {
+        for (j, (id_b, b)) in all.iter().enumerate() {
+            if i >= j {
+                continue;
+            }
+            if let Some((ok, sp)) = rule15_pair_verdict(q, b, &edge_ports) {
+                out.push((
+                    *id_a,
+                    q.point.x,
+                    q.point.y,
+                    *id_b,
+                    b.point.x,
+                    b.point.y,
+                    ok,
+                    sp,
+                ));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    out
+}
+
+#[test]
+fn the_rule_15_verdicts_are_invariant_under_the_stored_walk_direction() {
+    // The direction-invariant bend frames: reversing every line's stored
+    // walk (the path's points reversed — the exits swap, the run vectors
+    // negate, the arc positions complement) must leave the strengthened
+    // verdicts untouched: every coupled pair reads the same `(feasible,
+    // splits)`, the departure count and the hard-violation scan agree.
+    // The scenes: the dep-free disk base and a characterized forced-
+    // departure scene (family A, (−13,−19) — the verdicts carry a split
+    // there, so the comparison is not vacuous).
+    let (base_sq, lines) = the_updated_disk_squares_scene();
+    let base = base_sq[2].center;
+    for &(dx, dy) in &[(0.0_f32, 0.0_f32), (-13.0, -19.0)] {
+        let mut squares = base_sq.clone();
+        squares[2].center = egui::pos2(base.x + dx, base.y + dy);
+        let routed = route_all(&squares, &lines);
+        // The reversed picture: every stored walk reversed.
+        let reversed: Vec<RoutedLine> = routed
+            .iter()
+            .map(|r| RoutedLine {
+                id: r.id,
+                path: r.path.as_ref().map(|p| p.iter().rev().cloned().collect()),
+            })
+            .collect();
+        let scene = format!("({dx},{dy})");
+        assert_eq!(
+            rule15_verdict_list(&reversed, &squares),
+            rule15_verdict_list(&routed, &squares),
+            "scene {scene}: the verdicts moved with the walk direction"
+        );
+        assert_eq!(
+            rule15_departures_of(&reversed, &squares),
+            rule15_departures_of(&routed, &squares),
+            "scene {scene}: the departure count moved with the walk direction"
+        );
+        assert_eq!(
+            rule15_problem(&reversed, &squares),
+            rule15_problem(&routed, &squares),
+            "scene {scene}: the violation scan moved with the walk direction"
+        );
+    }
+}
+
+#[test]
+fn rule15_terminus_verdict_reads_the_goal_tip_bend_like_any_other_bend() {
+    // The goal pop places the path's last bend — unless the arrival merges
+    // with the last stub (then the path ends straight into the port, no tip
+    // bend). The tip bend is read like any other bend
+    // ([`rule15_bend_verdict`]): the feasibility (no illegal after-bend
+    // distance) and the split count (the coupled pairs the tip *leaves* —
+    // outcome 2) come from the same read. The bundle: two lines on the
+    // vertical edge 1 of rect 7, ports 0 and 2 — spacing 2; the partner
+    // bends at (12, 6) from a horizontal incoming run (the after-run
+    // vertical, its offset the bend's x = 12), turning "down". The new
+    // line's tip: the arrival runs +x (`d = 1`) and the last stub runs +y
+    // (`no_last = 2`, so the after-run direction is `DIRS[3] = +y`) — the
+    // tip turns +x → +y, the same "down" turn, its after-run the vertical
+    // stub at the goal's x. The obstacle set carries only the bend table
+    // (the empty edge-ports leave the neighbouring scope trivially
+    // satisfied — the spacings read off the two ports' coordinates, the
+    // same values a populated table would give).
+    let down = turn_sign((1.0, 0.0), (0.0, 1.0));
+    let shared = [(7, 1), NO_EXIT];
+    let q_exits = shared;
+    let q_ports = [egui::pos2(0.0, 0.0), egui::pos2(0.0, 0.0)];
+    let partner = bend_on(egui::pos2(12.0, 6.0), true, down, shared, [2.0, 0.0]);
+    let bends = [partner];
+    let obs = Obstacles::new(&[], &[], &bends, 0);
+    // A kept tip (the partner's after-run exactly one spacing from the
+    // goal's x — after 2 == the spacing): feasible, no split:
+    assert_eq!(
+        rule15_terminus_verdict(egui::pos2(10.0, 4.0), 1, 2, &q_exits, &q_ports, &obs),
+        (true, 0)
+    );
+    // A departing tip (beyond every spacing — outcome 2, after 4): feasible,
+    // one split — the count the keeping phase rejects and the cost minimises:
+    assert_eq!(
+        rule15_terminus_verdict(egui::pos2(16.0, 4.0), 1, 2, &q_exits, &q_ports, &obs),
+        (true, 1)
+    );
+    // An illegal distance (smaller than the spacing, not one of its values —
+    // after 1): not feasible, the keeping phase rules the arrival out:
+    let (ok, _) = rule15_terminus_verdict(egui::pos2(11.0, 4.0), 1, 2, &q_exits, &q_ports, &obs);
+    assert!(!ok);
+    // The merge: the arrival runs straight out of the last stub
+    // (`d == no_last ^ 1`) — no tip bend, trivially feasible even at a goal
+    // that would otherwise depart (after 4):
+    assert_eq!(
+        rule15_terminus_verdict(egui::pos2(16.0, 4.0), 1, 0, &q_exits, &q_ports, &obs),
+        (true, 0)
+    );
+    // The exempt pairs never split and never break the feasibility — the
+    // tip's own line (the same exits and ports), an opposite turn, and a
+    // different incoming axis (each a departure if it were coupled):
+    let own = bend_on(egui::pos2(20.0, 6.0), true, down, shared, [0.0, 0.0]);
+    let bends_own = [own];
+    assert_eq!(
+        rule15_terminus_verdict(
+            egui::pos2(16.0, 4.0),
+            1,
+            2,
+            &q_exits,
+            &q_ports,
+            &Obstacles::new(&[], &[], &bends_own, 0)
+        ),
+        (true, 0)
+    );
+    let opposite = bend_on(egui::pos2(20.0, 6.0), true, -down, shared, [2.0, 0.0]);
+    let bends_opposite = [opposite];
+    assert_eq!(
+        rule15_terminus_verdict(
+            egui::pos2(16.0, 4.0),
+            1,
+            2,
+            &q_exits,
+            &q_ports,
+            &Obstacles::new(&[], &[], &bends_opposite, 0)
+        ),
+        (true, 0)
+    );
+    let cornered = bend_on(egui::pos2(20.0, 6.0), false, down, shared, [2.0, 0.0]);
+    let bends_cornered = [cornered];
+    assert_eq!(
+        rule15_terminus_verdict(
+            egui::pos2(16.0, 4.0),
+            1,
+            2,
+            &q_exits,
+            &q_ports,
+            &Obstacles::new(&[], &[], &bends_cornered, 0)
+        ),
+        (true, 0)
+    );
 }
 
 #[test]
@@ -2047,13 +2624,27 @@ fn the_user_scene_golden_routes() {
     assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
     // The golden is recorded from the router's current output — an
     // optimization must reproduce it exactly (or the change is a
-    // deliberate, reported routing-result change). The recorded change:
-    // the new per-bend rule 15 — line 4's turn column moved -4.79 →
-    // -4.40 back onto the pre-quantization column (the old column was a
-    // tie-break flip of the quantization era; under the new pinning and
-    // legality the tie-break lands on -4.40 again, and line 4's bend
-    // keeps the 5.35 of the rect-3-left bundle at its after-run).
-    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:142.24,15.91 142.24,55.44 170.51,55.44|3:119.95,60.47 145.38,60.47 145.38,60.78 170.51,60.78|4:-29.79,61.10 -4.40,61.10 -4.40,61.49 20.60,61.49|5:-11.91,16.22 -11.91,55.75 -29.79,55.75|6:138.23,15.91 138.23,55.11 119.95,55.11|7:146.24,15.91 146.24,33.01 178.51,33.01 178.51,50.11|8:-3.87,16.22 -3.87,33.51 28.62,33.51 28.62,50.80";
+    // deliberate, reported routing-result change).
+    //
+    // History (the keeping-first routing, rule 15 outranks rule 7): it
+    // removed the picture's two bundle departures — line 8 now escapes to
+    // rect 1's **right edge**, lines 1/5 share the bottom-edge bundle with
+    // opposite-turn bends, and line 7 wraps rect 6's right edge over the
+    // top.
+    //
+    // The v0.3.18 recorded change (the strengthened rule-15 verdict —
+    // direction-invariant coupling frames, **every** coupled neighbouring
+    // pair judged, the hard band rule): two step columns moved. Line 4's
+    // rect-3-left step column −4.40 → **−10.55**: line 4 couples with line 1
+    // on the rect-3-left edge (ports 56.14/61.49, spacing 5.35), and the
+    // strengthened band read put the old column's after-run inside the
+    // spacing (a compression) — the new column stands the facing back on a
+    // legal spacing. Line 3's red step column 145.38 → **139.57** likewise
+    // re-aligns with line 6's bend column (139.56) under the same read. The
+    // 1↔3 twins stay on **different** rect-3 edges (line 1 left, line 8 top)
+    // — no bundle, so no left-first staircase is forced; the picture is
+    // dep-free (`rule15_departures_of` = 0) and rule-15-clean.
+    const GOLDEN: &str = "1:-5.21,16.22 -5.21,56.14 20.60,56.14|2:144.91,15.91 144.91,55.44 170.51,55.44|3:119.95,60.47 139.57,60.47 139.57,60.78 170.51,60.78|4:-29.79,61.10 -10.55,61.10 -10.55,61.49 20.60,61.49|5:-10.57,16.22 -10.57,55.75 -29.79,55.75|6:139.56,15.91 139.56,55.11 119.95,55.11|7:150.25,7.90 178.51,7.90 178.51,50.11|8:0.15,8.18 28.62,8.18 28.62,50.80";
     assert_eq!(golden, GOLDEN, "the user scene's routes changed");
 }
 
@@ -2170,12 +2761,24 @@ fn the_squares_svg_staircase_scene_keeps_the_rule_15_spacing() {
     assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
     // The golden routes: the concrete routing the router produces for this
     // placement. Rule 15's parallel spacing is asserted shape-based above
-    // — this golden pins the picture that satisfies it. Lines 1 and 8,
-    // the parallel pair between rect 1 and rect 3, leave rect 1's top edge
-    // on canonical ports and reach rect 3; line 4 leaves rect 2's right
-    // edge and reaches rect 3's left edge; line 5 leaves rect 1's top edge
-    // and reaches rect 2's right edge.
-    const GOLDEN: &str = "1:-7.89,16.22 -7.89,56.14 20.60,56.14|2:150.25,7.90 178.51,7.90 178.51,50.11|3:135.57,34.14 174.51,34.14 174.51,50.11|4:-23.98,42.35 -11.26,42.35 -11.26,61.49 20.60,61.49|5:-11.91,16.22 -11.91,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,-0.12 142.24,-6.12 182.51,-6.12 182.51,50.11|8:-3.87,16.22 -3.87,33.51 28.62,33.51 28.62,50.80";
+    // — this golden pins the picture that satisfies it.
+    //
+    // The v0.3.18 recorded change (the strengthened rule-15 verdict —
+    // direction-invariant coupling frames, **every** coupled neighbouring
+    // pair judged, the hard band rule): the twins can no longer keep the old
+    // bundled picture. Line 1 / line 8 (the rect-1↔rect-3 pair) now stand on
+    // **different** edges at both ends (line 1 rect-1-bottom → rect-3-left,
+    // line 8 rect-1-right → rect-3-top) — no shared `(rect, edge)`, so no
+    // bundle and no forced departure; the red twins 2/7 likewise leave their
+    // old rect-5-top bundle (line 2 now reaches rect 5's left edge, line 7
+    // rect 5's top), and line 4's rect-3-left step column moves −11.26 →
+    // **−10.55** to stand the facing back on the 5.35 port spacing (the old
+    // column's after-run read inside it under the band rule). Lines 3/5/6 keep
+    // the routes the geometry makes. The strengthened verdicts no longer
+    // permit the old picture's after-run facings; this picture is
+    // rule-12-clean, `rule15_problem` None and dep-free
+    // (`rule15_departures_of` = 0).
+    const GOLDEN: &str = "1:-5.21,16.22 -5.21,56.14 20.60,56.14|2:150.25,7.90 191.51,7.90 191.51,71.11 164.51,71.11 164.51,58.11 170.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -10.55,42.35 -10.55,61.49 20.60,61.49|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:0.15,8.18 28.62,8.18 28.62,50.80";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -2232,12 +2835,18 @@ fn the_saved_staircase_step_is_a_rule_15_violation() {
         "the verdict must not depend on the walk direction"
     );
     // The two-bend corner the router actually routes replaces the
-    // staircase and keeps the spacing — its bend's after-run sits
-    // exactly one bundle spacing from the partner's: no violation.
+    // staircase and keeps the spacing — its bends' facing reads exactly
+    // one bundle spacing in the coupling frame (the strengthened band
+    // read: the corner's vertical run stands 5.35 from line 1's, the
+    // port spacing — outcome 1, kept). The hand-picked −13.23 corner of
+    // the old rule is **gone**: its band facing (5.34) sat 0.01 inside
+    // the spacing — a compression the old after-run reading never saw
+    // (the pair's incoming axes differed, so the old rule exempted it)
+    // and the hard band rule now forbids.
     let corner = pts(&[
         (-23.98, 42.35),
-        (-13.23, 42.35),
-        (-13.23, 61.49),
+        (-13.24, 42.35),
+        (-13.24, 61.49),
         (20.60, 61.49),
     ]);
     let bends1 = rule15_bends_of(&line1, &squares);
@@ -2303,8 +2912,27 @@ fn the_saved_squares_svg_scene_routes_canonically() {
     );
     // Rule 15: the parallel spacing survives the bends:
     assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
+    // No departure either — the strengthened metric's outcome-2 count:
+    assert_eq!(
+        rule15_departures_of(&routed, &squares),
+        0,
+        "the scene carries a bundle departure"
+    );
     // The golden: the canonical routing the quantized router produces.
-    const GOLDEN: &str = "1:0.15,8.18 7.75,8.18 7.75,19.67 15.36,19.67|2:150.25,7.90 178.51,7.90 178.51,50.11|3:135.57,34.14 174.51,34.14 174.51,50.11|4:15.36,27.68 3.02,27.68 3.02,42.35 -23.98,42.35|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,-0.12 142.24,-6.12 182.51,-6.12 182.51,50.11|8:-5.21,16.22 -5.21,23.67 15.36,23.67";
+    //
+    // The recorded change (the v0.3.18 strengthened rule-15 verdict —
+    // direction-invariant coupling frames, every coupled neighbouring pair
+    // judged, the hard band rule): the picture re-forms around the twins.
+    // Line 1 (rect-1-right → rect-3) now drops straight onto rect 3's top
+    // edge instead of stepping onto its left edge, and line 4 (rect-3 →
+    // rect-2) leaves rect 3's bottom edge and enters rect 2's bottom edge
+    // — the strengthened verdicts no longer permit the old picture's bend
+    // facings on the shared edges, so the search re-shapes the routes
+    // around them. The twin 1/8 stands on separate rect-3 edges (line 1
+    // top, line 8 left) — no bundle, no departure. The port placement is
+    // the current rule-12 canonical one (asserted above); `rule15_problem`
+    // is None and the scene is dep-free.
+    const GOLDEN: &str = "1:0.15,8.18 23.38,8.18 23.38,15.66|2:150.25,7.90 191.51,7.90 191.51,71.11 164.51,71.11 164.51,58.11 170.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:23.38,31.69 23.38,53.69 -31.99,53.69 -31.99,47.69|5:-10.57,16.22 -10.57,39.67 -23.98,39.67|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-5.21,16.22 -5.21,23.67 15.36,23.67";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -2413,19 +3041,22 @@ fn quantize_squares_rebuilds_the_file_round_trip_geometry() {
 // unrouted (a dashed line) on this placement.
 // ---------------------------------------------------------------------------
 
-/// The scene of the user's on-disk `squares.svg` (v0.3.11): rect 3 moved
-/// directly below rect 1. Centers from the saved file's rect corners. The
-/// two line-disconnected components — the blue rects 1-3 with lines 1, 4,
-/// 5, 8 and the red rects 4-6 with lines 2, 3, 6, 7 — sit ~100 units
-/// apart, so neither may influence the other's routing.
+/// The scene of the user's on-disk `squares.svg` (v0.3.15): rect 3 moved
+/// directly below rect 1. Centers from the saved file's rect corners,
+/// built the reader's way (`x̂ + ŵ/2` as in
+/// `quantize_squares_rebuilds_the_file_round_trip_geometry`) so the
+/// quantization is a bit-identical fixed point. The two line-disconnected
+/// components — the blue rects 1-3 with lines 1, 4, 5, 8 and the red
+/// rects 4-6 with lines 2, 3, 6, 7 — sit ~100 units apart, so neither may
+/// influence the other's routing.
 fn disk_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
     let squares = vec![
-        rect_at(1, -7.89, 8.18, 16.08, 16.08),
-        rect_at(2, -31.995, 39.675, 16.03, 16.03),
-        rect_at(3, -16.375, 81.915, 16.03, 16.03),
-        rect_at(4, 127.54, 34.14, 16.06, 16.06),
-        rect_at(5, 178.51, 58.11, 16.0, 16.0),
-        rect_at(6, 142.235, 7.895, 16.03, 16.03),
+        rect_at(1, -15.93 + 16.08 / 2.0, 0.14 + 16.08 / 2.0, 16.08, 16.08),
+        rect_at(2, -40.01 + 16.03 / 2.0, 31.66 + 16.03 / 2.0, 16.03, 16.03),
+        rect_at(3, -17.23 + 16.03 / 2.0, 65.53 + 16.03 / 2.0, 16.03, 16.03),
+        rect_at(4, 119.51 + 16.06 / 2.0, 26.11 + 16.06 / 2.0, 16.06, 16.06),
+        rect_at(5, 170.51 + 16.0 / 2.0, 50.11 + 16.0 / 2.0, 16.0, 16.0),
+        rect_at(6, 134.22 + 16.03 / 2.0, -0.12 + 16.03 / 2.0, 16.03, 16.03),
     ];
     let lines = vec![
         line(1, 3, 1),
@@ -2442,10 +3073,10 @@ fn disk_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
 
 #[test]
 fn the_disk_squares_svg_scene_routes_every_line() {
-    // The `squares.svg` placement on disk (rect 3 below-left of rect 1,
-    // the blue lines 1, 4, 5, 8 and the red lines 2, 3, 6, 7): every
-    // line routes — the blue line 8 (1->3) included — and the invariant
-    // set holds.
+    // The `squares.svg` placement on disk (v0.3.15 — rect 3 directly
+    // below rect 1, the blue lines 1, 4, 5, 8 and the red lines 2, 3, 6,
+    // 7): every line routes — the blue line 8 (1->3) included — and the
+    // invariant set holds.
     let (squares, lines) = disk_squares_svg_scene();
     let routed = route_all(&squares, &lines);
     for r in &routed {
@@ -2461,22 +3092,182 @@ fn the_disk_squares_svg_scene_routes_every_line() {
         "rule 12 violated"
     );
     assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
+    // The direct regression pin (the rule-15 violation this placement
+    // carried): this picture has **no bundle departure** — every coupled
+    // bend pair reads **outcome 1** in every coupling frame (the facing
+    // equals one of the pair's bundle spacings — the bundle kept — or
+    // the pair is exempt: [`rule15_pair_verdict`]'s `(true, 0)`; an
+    // outcome-2 read (the pair left its bundle) or an illegal one (the
+    // facing compressed below a spacing — the hard band rule) fails the
+    // pin). The saved file's stale polylines had the twins 1/8 leaving
+    // the rect-1-bottom bundle at an after-distance of 17.99 (and line
+    // 1's bend 4.53 from line 5's) — both accepted as departures
+    // although bundle-keeping rows tied on length; the fixed router
+    // keeps every pair on its spacings.
+    let mut all: Vec<(u32, Rule15Bend)> = Vec::new();
+    for r in &routed {
+        if let Some(path) = r.path.as_ref() {
+            all.extend(rule15_bends_of(path, &squares).into_iter().map(|b| (r.id, b)));
+        }
+    }
+    let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
+    for r in routed.iter().filter_map(|r| r.path.as_ref().map(|p| (r.id, p))) {
+        let (_, path) = r;
+        for port in [path[0], path[path.len() - 1]] {
+            if let Some(exit) = exit_of(port, &squares) {
+                match edge_ports.iter_mut().find(|(k, _)| *k == exit) {
+                    Some((_, v)) => v.push(port_coord_on(exit.1, port)),
+                    None => edge_ports.push((exit, vec![port_coord_on(exit.1, port)])),
+                }
+            }
+        }
+    }
+    for (i, (id_a, q)) in all.iter().enumerate() {
+        for (j, (id_b, b)) in all.iter().enumerate() {
+            if i >= j {
+                continue;
+            }
+            if let Some((ok, sp)) = rule15_pair_verdict(q, b, &edge_ports) {
+                assert!(
+                    ok && sp == 0,
+                    "lines {id_a}/{id_b}: coupled pair not kept — feasible {ok}, splits {sp}"
+                );
+            }
+        }
+    }
     // The golden: the blue lines (1, 4, 5, 8) on their blue-only picture
     // and the red lines (2, 3, 6, 7) on their red-only picture — the
     // locality property pinned by `the_far_apart_components_route_locally`.
-    // The recorded change (the new per-bend rule 15): the blue picture
-    // re-spreads over rect 3 — lines 1 and 8 now take two-bend rect-3-top
-    // routes (previously four-bend rect-3-right staircases, shorter and
-    // bend-free under the new legality), rect 3's top edge carries all
-    // three lines at the canonical spacing, and line 4 re-routes with
-    // three bends: its old one-bend target column is line 1's port now,
-    // and its own top-edge port (-20.38) sits 3.60 from its rect-2 port —
-    // inside MIN_BEND_DIST — so the route steps around the stub.
-    const GOLDEN: &str = "1:-7.89,16.22 -7.89,49.30 -16.38,49.30 -16.38,73.90|2:150.25,7.90 178.51,7.90 178.51,50.11|3:135.57,34.14 174.51,34.14 174.51,50.11|4:-23.98,42.35 -17.98,42.35 -17.98,56.32 -20.38,56.32 -20.38,73.90|5:-11.91,16.22 -11.91,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,-0.12 142.24,-6.12 182.51,-6.12 182.51,50.11|8:-3.87,16.22 -3.87,67.90 -12.37,67.90 -12.37,73.90";
+    //
+    // The recorded change (the v0.3.18 strengthened rule-15 verdict — the
+    // direction-invariant coupling frames, the judgment of **every** coupled
+    // neighbouring pair, and the hard band rule): the old picture bundled the
+    // twins 1/8 on the rect-1-**bottom** edge (ports 4.02 apart) with their
+    // west-turn after-runs at y 41.02 (line 1) and y 45.03 (line 8) — a
+    // clause-1 facing of |41.02 − 45.03| = **4.01 < the 4.02 spacing**, a
+    // compression the hard band rule now forbids (verified: the strengthened
+    // `rule15_pair_verdict` reads that pair `ok=false`; the old after-run
+    // closure reading never saw it because the pair's bend axes differ). The
+    // router therefore separates the twins: line 1 leaves rect 1's **right**
+    // edge and line 8 rect 1's **left** edge (its westward detour around
+    // rect 2), each arriving on a different rect-3 edge — no shared
+    // `(rect, edge)`, no bundle, dep-free. The same strengthened verdict
+    // re-routes the red twins 2/7 off their old rect-5-top bundle (line 2 now
+    // reaches rect 5's left edge) and lines 3/4/5/6/7 to the pictures the
+    // geometry makes rule-15-clean. `rule15_problem` is None and the
+    // no-departure pin above holds (every coupled pair `(true, 0)`).
+    const GOLDEN: &str = "1:0.15,8.18 6.15,8.18 6.15,73.54 -1.20,73.54|2:150.25,7.90 191.51,7.90 191.51,71.11 164.51,71.11 164.51,58.11 170.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -9.21,42.35 -9.21,65.53|5:-7.89,16.22 -7.89,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-15.93,8.18 -45.01,8.18 -45.01,73.54 -17.23,73.54";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
         "the on-disk scene's routes changed"
+    );
+}
+
+#[test]
+fn the_old_disk_picture_fails_the_strengthened_rule_15_read() {
+    // The strengthened checker on the **old** router picture — the v0.3.16
+    // base placement (rect 3 at the corner (−14.38, 65.69)): the two
+    // compressions that motivated v0.3.18, both hard-band violations the
+    // old stored-walk closure reading never saw.
+    //
+    // * **The 0.63 pair (lines 4/1 at rect-3-top):** line 1's step bend
+    //   (−6.36, 41.72) and line 4's bend (−10.37, 42.35) couple on
+    //   rect-3-top (ports 4.01 apart). In the rect-3-top coupling frame
+    //   (orient −1) the bends' frame incoming runs stand a full spacing
+    //   apart (|−6.36 − (−10.37)| = 4.01) — the degeneracy guard passes —
+    //   while the stored-walk read had the incoming runs 0.63 apart
+    //   (|41.72 − 42.35|), inside the line clearance, where the old guard
+    //   fired and exempted the pair. The frame's clause-1 read judges the
+    //   after-run facing **0.63** — inside the 4.01 spacing: illegal.
+    // * **The band 2.49 pair (lines 1/8):** line 1's step bend's after-run
+    //   (the vertical x −6.36, y 41.72..65.69) against line 8's bend
+    //   (−3.87, 45.74) incoming run (the vertical x −3.87, y 16.22..45.74):
+    //   parallel, overlapping over y 41.72..45.74, facing
+    //   |−6.36 − (−3.87)| = **2.49** — inside both spacings (4.02 on
+    //   rect-1-bottom, 4.00 on rect-3-top): illegal, and it fires in both
+    //   coupling frames consistently.
+    let (squares, lines) = the_updated_disk_squares_scene();
+    let old = vec![
+        RoutedLine {
+            id: 1,
+            path: Some(pts(&[
+                (-7.89, 16.22),
+                (-7.89, 41.72),
+                (-6.36, 41.72),
+                (-6.36, 65.69),
+            ])),
+        },
+        RoutedLine {
+            id: 4,
+            path: Some(pts(&[(-23.98, 42.35), (-10.37, 42.35), (-10.37, 65.69)])),
+        },
+        RoutedLine {
+            id: 5,
+            path: Some(pts(&[(-11.91, 16.22), (-11.91, 37.00), (-23.98, 37.00)])),
+        },
+        RoutedLine {
+            id: 8,
+            path: Some(pts(&[
+                (-3.87, 16.22),
+                (-3.87, 45.74),
+                (-2.36, 45.74),
+                (-2.36, 65.69),
+            ])),
+        },
+    ];
+    assert!(
+        rule15_problem(&old, &squares).is_some(),
+        "the old picture must read illegal under the strengthened rule"
+    );
+    // The two reads pinned at the pair level — the bends in path order:
+    // line 1's bends [(−7.89,41.72), (−6.36,41.72)], line 4's single bend,
+    // line 8's bends [(−3.87,45.74), (−2.36,45.74)].
+    let bends1 = rule15_bends_of(old[0].path.as_ref().unwrap(), &squares);
+    let bends4 = rule15_bends_of(old[1].path.as_ref().unwrap(), &squares);
+    let bends8 = rule15_bends_of(old[3].path.as_ref().unwrap(), &squares);
+    assert_eq!(bends1.len(), 2);
+    assert_eq!(bends4.len(), 1);
+    assert_eq!(bends8.len(), 2);
+    // The old picture's edge-ports table (the neighbouring scope):
+    let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
+    for r in &old {
+        let path = r.path.as_ref().unwrap();
+        for port in [path[0], path[path.len() - 1]] {
+            if let Some(exit) = exit_of(port, &squares) {
+                match edge_ports.iter_mut().find(|(k, _)| *k == exit) {
+                    Some((_, v)) => v.push(port_coord_on(exit.1, port)),
+                    None => edge_ports.push((exit, vec![port_coord_on(exit.1, port)])),
+                }
+            }
+        }
+    }
+    assert_eq!(
+        rule15_pair_verdict(&bends1[1], &bends4[0], &edge_ports),
+        Some((false, 0)),
+        "the 0.63 pair (4/1) at rect-3-top must read illegal"
+    );
+    assert_eq!(
+        rule15_pair_verdict(&bends1[1], &bends8[0], &edge_ports),
+        Some((false, 0)),
+        "the band 2.49 pair (1/8) must read illegal"
+    );
+    // The new router's picture on the same scene: **hard-clean** — no
+    // facing distance below a spacing anywhere (every coupled pair kept:
+    // `(true, 0)`), no departure. The geometric form is the sweep's (0,0)
+    // scene, carried by the acceptance sweep's dep-set equality.
+    let routed = route_all(&squares, &lines);
+    assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
+    assert_eq!(
+        rule15_departures_of(&routed, &squares),
+        0,
+        "the new picture must be dep-free"
+    );
+    assert!(
+        rule15_verdict_list(&routed, &squares)
+            .iter()
+            .all(|&(_, _, _, _, _, _, ok, sp)| ok && sp == 0),
+        "the new picture must keep every coupled pair"
     );
 }
 
@@ -2518,3 +3309,434 @@ fn the_far_apart_components_route_locally() {
         assert_eq!(fr.path, rl.path, "red line {} moved with the blue component", rl.id);
     }
 }
+
+// ---------------------------------------------------------------------------
+// The placement sweep: rect 3 moved around the user's placement
+// ---------------------------------------------------------------------------
+
+/// The updated on-disk `squares.svg` placement (v0.3.16): rect 3 at the
+/// left/bottom corner (-14.38, 65.69), 16.03² — the base the placement
+/// sweeps below move rect 3 around. The reader's way of centering (the
+/// file format stores the top-left corner; [`rect_at`] takes the center,
+/// so the edges land on the file's 2-decimal grid fixed points).
+fn the_updated_disk_squares_scene() -> (Vec<Rectangle>, Vec<Line>) {
+    let squares = vec![
+        rect_at(1, -15.93 + 16.08 / 2.0, 0.14 + 16.08 / 2.0, 16.08, 16.08),
+        rect_at(2, -40.01 + 16.03 / 2.0, 31.66 + 16.03 / 2.0, 16.03, 16.03),
+        rect_at(3, -14.38 + 16.03 / 2.0, 65.69 + 16.03 / 2.0, 16.03, 16.03),
+        rect_at(4, 119.51 + 16.06 / 2.0, 26.11 + 16.06 / 2.0, 16.06, 16.06),
+        rect_at(5, 170.51 + 16.0 / 2.0, 50.11 + 16.0 / 2.0, 16.0, 16.0),
+        rect_at(6, 134.22 + 16.03 / 2.0, -0.12 + 16.03 / 2.0, 16.03, 16.03),
+    ];
+    let lines = vec![
+        line(1, 3, 1),
+        line(2, 6, 5),
+        line(3, 4, 5),
+        line(4, 3, 2),
+        line(5, 1, 2),
+        line(6, 4, 6),
+        line(7, 5, 6),
+        line(8, 1, 3),
+    ];
+    (squares, lines)
+}
+
+#[test]
+fn the_error_class_staircase_scene_keeps_its_bundles() {
+    // The error-class placement that motivated the departure sweep: rect 3
+    // moved to (-26.365, 53.705) — the sweep position (-20, -20) from the
+    // v0.3.16 base. The baseline router's equal-length tie-break sheared
+    // this placement into a staircase: the twins 1/5 — the rect-1-bottom
+    // bundle, ports 4.02 apart — left their bundle at an after-distance of
+    // 11.358 (outcome 2, accepted as "mandatory" although no 0-split route
+    // was searched), and line 8 wall-looped under rect 1. The keeping-first
+    // router keeps the pair on its spacing and frees line 8.
+    let (base_sq, lines) = the_updated_disk_squares_scene();
+    let mut squares = base_sq.clone();
+    squares[2].center = egui::pos2(-26.365, 53.705);
+    let routed = route_all(&squares, &lines);
+    for r in &routed {
+        let path = r
+            .path
+            .as_ref()
+            .expect("every line routable");
+        assert_well_formed(path, &squares);
+    }
+    assert_eq!(
+        port_spacing_problem(&routed, &lines, &squares),
+        None,
+        "rule 12 violated"
+    );
+    assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
+    // The no-departure pin (the sweep's departure metric): every coupled
+    // bend pair's after-distance stays within its widest bundle spacing.
+    assert_eq!(
+        rule15_departures_of(&routed, &squares),
+        0,
+        "the scene still carries a bundle departure"
+    );
+    // The golden: the recorded change — the strengthened rule-15 verdict
+    // (direction-invariant frames, every coupled pair judged, the hard band
+    // rule) re-forms the picture and the sheared baseline staircase is
+    // gone: line 1 now runs the clean rect-1-bottom → rect-3-right L (its
+    // after-run no longer couples with the neighbours the strengthened read
+    // judges). The red bundle re-spaces too — line 2 reaches rect 5's left
+    // edge and line 7 leaves rect 6's bottom edge for rect 5's top (the old
+    // picture's rect-5-top bundle facings no longer read legal under the
+    // band rule) — and line 5 stands on rect 1's left edge / rect 2's top.
+    // Line 8 keeps its escape over the top to rect 3's right edge; lines
+    // 4 and 6 are the routes the geometry always made. The port placement
+    // is the current rule-12 canonical one (asserted above); the scene is
+    // dep-free (the pin above) and rule-15-clean.
+    const GOLDEN: &str = "1:-7.89,16.22 -7.89,53.70 -18.35,53.70|2:150.25,7.90 191.51,7.90 191.51,71.11 164.51,71.11 164.51,58.11 170.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-40.01,39.67 -46.01,39.67 -46.01,53.70 -34.38,53.70|5:-15.93,8.18 -31.99,8.18 -31.99,31.66|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:0.15,8.18 6.15,8.18 6.15,67.72 -26.37,67.72 -26.37,61.72";
+    assert_eq!(
+        routes_golden(&routed),
+        GOLDEN,
+        "the error-class scene's routes changed"
+    );
+}
+
+/// The characterized **forced-departure** set of the placement sweep (the
+/// v0.3.18 acceptance bar's dep reference): the (dx, dy) offsets of rect 3
+/// from its base placement whose scenes the strengthened rule-15 metric
+/// reads as carrying a bundle departure (outcome 2) — and which the geometry
+/// **forces**. In every one of these scenes rule 12's canonical port
+/// placement pins two neighbouring lines whose final runs are necessarily
+/// perpendicular-to-their-ports horizontal (or vertical) runs at fixed
+/// heights; the strengthened clause-1 / band clause-2 read then puts the
+/// facing at a distance that is neither one bundle spacing (outcome 1 —
+/// geometrically impossible: the after-run heights are forced) nor exempt,
+/// so the pair leaves the bundle (outcome 2 — legal, the bends being
+/// mandatory for the shortest connection). The scenes are **not** router
+/// defects: `rule15_problem` is None everywhere (no illegal spacing) and
+/// every line is routable. Four families (dx, dy = rect-3 offset):
+///
+/// * **A** (11): the twins 1/5 couple on rect-1-bottom (spacing 5.36); both
+///   final runs forced horizontal (line 1 → rect-3-right at y 53.70/54.70/
+///   55.70, line 5 → rect-2-right at y 39.67) — clause-1 facing 15.03 ≠ 5.36.
+///   dx ∈ {−16,−15,−14,−13} × dy ∈ {−20,−19,−18} **minus** (−13,−20).
+/// * **B** (2): the twins 1/5 on rect-1-bottom with line 5's far port on
+///   rect-2-**top** — clause-1 facing 27.09 ≠ 4.02. (−2,−20), (−2,−19).
+/// * **C** (20): the twins 1/8 couple on rect-3-**right** — the band clause-2
+///   read (earlier after-run vs later incoming run, overlapping, facing 13.04
+///   ≠ 5.35). dy = −7, dx ∈ {−8,−7,−6,−5,−2,−1,0,5,6,10,11,12,13,14,15,16,17,
+///   18,19,20}.
+/// * **D** (3): the twins 1/8 couple on rect-3-**bottom** — band clause-2.
+///   (16,−20), (16,−19), (17,−20).
+///
+/// The sweep's dep-scene set must equal this set **in both directions**: no
+/// uncharacterized scene may carry a departure, and no characterized scene may
+/// silently become dep-free without a note (that would mean the force argument
+/// above no longer holds and the geometry/router changed under it).
+const FORCED_DEP_SCENES: &[(f32, f32)] = &[
+    // Family A — 11 scenes (rect-1-bottom twins 1/5, clause-1 forced facing).
+    (-16.0, -20.0),
+    (-15.0, -20.0),
+    (-14.0, -20.0),
+    (-16.0, -19.0),
+    (-15.0, -19.0),
+    (-14.0, -19.0),
+    (-13.0, -19.0),
+    (-16.0, -18.0),
+    (-15.0, -18.0),
+    (-14.0, -18.0),
+    (-13.0, -18.0),
+    // Family B — 2 scenes (rect-1-bottom twins 1/5, line 5 → rect-2-top).
+    (-2.0, -20.0),
+    (-2.0, -19.0),
+    // Family C — 20 scenes (rect-3-right twins 1/8, band clause-2).
+    (-8.0, -7.0),
+    (-7.0, -7.0),
+    (-6.0, -7.0),
+    (-5.0, -7.0),
+    (-2.0, -7.0),
+    (-1.0, -7.0),
+    (0.0, -7.0),
+    (5.0, -7.0),
+    (6.0, -7.0),
+    (10.0, -7.0),
+    (11.0, -7.0),
+    (12.0, -7.0),
+    (13.0, -7.0),
+    (14.0, -7.0),
+    (15.0, -7.0),
+    (16.0, -7.0),
+    (17.0, -7.0),
+    (18.0, -7.0),
+    (19.0, -7.0),
+    (20.0, -7.0),
+    // Family D — 3 scenes (rect-3-bottom twins 1/8, band clause-2).
+    (16.0, -20.0),
+    (16.0, -19.0),
+    (17.0, -20.0),
+];
+
+/// Sort a dep-scene list deterministically (dx then dy) for set comparison.
+fn sort_dep_scenes(v: &mut [(f32, f32)]) {
+    v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+}
+
+/// The placement sweep (the acceptance sweep, ~110s): rect 3's placement over
+/// a 41×56 grid around the user's placement — every scene routed and checked.
+/// Rect 3 moves in **1.0 steps from its base placement** so every edge stays a
+/// 2-decimal value — a fixed point of the reader's quantization (the router
+/// quantizes internally and places its ports on the quantized edges; feeding
+/// it 3-decimal edges made the far-end ports fall off the checker's edges and
+/// corrupted the first sweep run).
+///
+/// The v0.3.18 acceptance bar (the strengthened rule-15 metric):
+/// * **hard gates** — `rule15_problem` None (no illegal after-bend distance)
+///   and every line routable in **every** scene;
+/// * **dep** — the dep-scene set equals exactly the characterized
+///   forced-departure set [`FORCED_DEP_SCENES`] (the strengthened metric now
+///   counts the legal outcome-2 departures that rule-12 port placement forces;
+///   counting those as failures would conflate a router defect with a
+///   requirement-forced outcome). Set equality runs in both directions.
+///
+/// Run with `cargo test --ignored`.
+#[test]
+#[ignore]
+fn the_rect3_placement_sweep_is_rule15_clean_with_only_forced_departures() {
+    let (base_sq, lines) = the_updated_disk_squares_scene();
+    let base = base_sq[2].center; // (-6.365, 73.705): edges at 2-decimal values
+    let mut hard_scenes = 0usize;
+    let mut unroutable_scenes = 0usize;
+    let mut dep_scenes: Vec<(f32, f32)> = Vec::new();
+    for i in 0..41 {
+        let dx = -20.0 + i as f32;
+        for j in 0..56 {
+            let dy = -20.0 + j as f32;
+            let mut squares = base_sq.clone();
+            squares[2].center = egui::pos2(base.x + dx, base.y + dy);
+            let routed = route_all(&squares, &lines);
+            if routed.iter().any(|r| r.path.is_none()) {
+                unroutable_scenes += 1;
+            }
+            if rule15_problem(&routed, &squares).is_some() {
+                hard_scenes += 1;
+            }
+            if rule15_departures_of(&routed, &squares) > 0 {
+                dep_scenes.push((dx, dy));
+            }
+        }
+    }
+    // Hard gates: rule-15-clean and fully routable everywhere.
+    assert_eq!(
+        (hard_scenes, unroutable_scenes),
+        (0, 0),
+        "the sweep found scenes with hard rule-15 violations / unroutable lines"
+    );
+    // Dep-set equality: exactly the characterized forced-departure set.
+    let mut expected = FORCED_DEP_SCENES.to_vec();
+    sort_dep_scenes(&mut expected);
+    sort_dep_scenes(&mut dep_scenes);
+    assert_eq!(
+        dep_scenes, expected,
+        "the sweep's dep-scene set differs from the characterized forced set"
+    );
+}
+
+/// The reduced sweep (the fast CI guard, a few seconds): the placement grid
+/// sampled at the historically hard positions — the forced-departure families'
+/// points on this grid and their neighbours, and the user's own placement
+/// ((0,0)). Every scene is fully routable, rule-12/15-clean, and its dep status
+/// matches the characterized forced set restricted to this grid: the family-A
+/// points (−13,−19), (−13,−18) and the family-D points (16,−20), (16,−19) are
+/// dep scenes by characterization; **everything else on the sample grid must be
+/// dep-free**. The full 2296-scene acceptance is
+/// [`the_rect3_placement_sweep_is_rule15_clean_with_only_forced_departures`]
+/// (run with `--ignored`).
+#[test]
+fn the_rect3_placement_sweep_sample_is_rule15_clean_with_only_forced_departures() {
+    let (base_sq, lines) = the_updated_disk_squares_scene();
+    let base = base_sq[2].center;
+    let dxs = [-20.0, -13.0, -9.0, 0.0, 9.0, 15.0, 16.0];
+    let dys = [-20.0, -19.0, -18.0, -17.0, -16.0, -2.0, -1.0, 0.0];
+    let mut dep_scenes: Vec<(f32, f32)> = Vec::new();
+    for &dx in &dxs {
+        for &dy in &dys {
+            let mut squares = base_sq.clone();
+            squares[2].center = egui::pos2(base.x + dx, base.y + dy);
+            let routed = route_all(&squares, &lines);
+            let scene = format!("({dx},{dy})");
+            assert!(
+                routed.iter().all(|r| r.path.is_some()),
+                "scene {scene}: an unroutable line"
+            );
+            assert_eq!(
+                port_spacing_problem(&routed, &lines, &squares),
+                None,
+                "scene {scene}: rule 12 violated"
+            );
+            assert_eq!(
+                rule15_problem(&routed, &squares),
+                None,
+                "scene {scene}: rule 15 violated"
+            );
+            if rule15_departures_of(&routed, &squares) > 0 {
+                dep_scenes.push((dx, dy));
+            }
+        }
+    }
+    // The sample grid's dep set == the characterized forced set on this grid:
+    // family A (−13,−19)/(−13,−18) and family D (16,−20)/(16,−19). (−13,−20)
+    // is **not** forced (the family-A rectangle is missing its (−13,−20)
+    // corner), and no other sample point couples a forced pair.
+    let mut expected = vec![
+        (-13.0, -19.0),
+        (-13.0, -18.0),
+        (16.0, -20.0),
+        (16.0, -19.0),
+    ];
+    sort_dep_scenes(&mut expected);
+    sort_dep_scenes(&mut dep_scenes);
+    assert_eq!(
+        dep_scenes, expected,
+        "the sample sweep's dep-scene set differs from the characterized forced set"
+    );
+}
+
+#[test]
+fn the_two_phase_route_line_keeps_first_and_falls_back_only_when_keeping_fails() {
+    // The keeping-first routing of [`route_line`]: the bundle-keeping phase
+    // (0-split routes only) is tried first and **its result wins even when
+    // the weighted phase finds a shorter departing route** — rule 15
+    // outranks rule 7/13 ("the equal parallel spacing is never relaxed to
+    // shorten a route"). The weighted phase runs only when no keeping route
+    // exists (phase 1's failure is the "mandatory" proof) — and then it
+    // routes: the line is not dashed, even though its route departs.
+    //
+    // The pin reproduces the routing-time state of the dep-family scene
+    // (-20, -2) — one pass in the router's order, the lines routed into a
+    // growing obstacle/bend table — and checks the dispatch on every line:
+    //  1. the dispatch: `route_line` returns the keeping phase's route
+    //     whenever one exists, else the weighted phase's (never a dashed
+    //     line the weighted phase could route);
+    //  2. **keeping beats length**: a line whose 0-split route is longer
+    //     than its departing alternative takes the keeping route;
+    //  3. **the fallback**: a pinned edge pair whose keeping phase fails (no
+    //     0-split route for it) falls back to the weighted phase — a route,
+    //     not a dashed line, although it departs (the convergence rounds
+    //     pin lines this way; the pin exercises the same dispatch).
+    let (base_sq, lines) = the_updated_disk_squares_scene();
+    let base = base_sq[2].center;
+    let sq0: Vec<Rectangle> = {
+        let mut s = base_sq.clone();
+        s[2].center = egui::pos2(base.x - 20.0, base.y - 2.0);
+        s
+    };
+    let squares = quantize_squares(&sq0);
+    let lines = canonical_orientations(&squares, &lines);
+    let blue: Vec<Line> = lines
+        .iter()
+        .filter(|l| matches!(l.id, 1 | 4 | 5 | 8))
+        .copied()
+        .collect();
+    let layout = PortLayout::new(&squares, &blue);
+    // The router's order: shortest center-to-center distance first, then the
+    // endpoint-rect geometry, then the line id (route_pass's order).
+    let mut by_id: Vec<&Rectangle> = squares.iter().collect();
+    by_id.sort_by_key(|r| r.id);
+    let dist_sq = |l: &Line| match (find_center(&by_id, l.from), find_center(&by_id, l.to)) {
+        (Some(p), Some(q)) => (p.x - q.x).powi(2) + (p.y - q.y).powi(2),
+        _ => f32::MAX,
+    };
+    let rect_key = |id: u32| -> RectKey {
+        by_id
+            .binary_search_by(|r| r.id.cmp(&id))
+            .map(|i| rect_geom_key(by_id[i]))
+            .unwrap_or((f32::MAX, f32::MAX, f32::MAX, f32::MAX))
+    };
+    let mut order: Vec<&Line> = blue.iter().collect();
+    order.sort_by(|a, b| {
+        dist_sq(a)
+            .total_cmp(&dist_sq(b))
+            .then(key_cmp(&rect_key(a.from), &rect_key(b.from)))
+            .then(key_cmp(&rect_key(a.to), &rect_key(b.to)))
+            .then(a.id.cmp(&b.id))
+    });
+    let mut routed_obs: Vec<(u32, Vec<egui::Pos2>)> = Vec::new();
+    let mut table: Vec<Rule15Bend> = Vec::new();
+    let mut keeping_beats_length = false;
+    let mut fallback_found = false;
+    for line in &order {
+        let ports = layout.ports_of(line.id).expect("has ports");
+        let obs = Obstacles::new(&squares, &routed_obs, &table, 0);
+        let phase1 = route_combos(line, ports, &obs, None, &[], true);
+        let phase2 = route_combos(line, ports, &obs, None, &[], false);
+        let routed = route_line(line, ports, &obs, None, &[]);
+        // 1. The dispatch.
+        match (&phase1, &phase2, &routed) {
+            (Some(p1), _, Some(r)) => assert_eq!(
+                r.0,
+                p1.0,
+                "line {} took a non-keeping route although a keeping one exists",
+                line.id
+            ),
+            (None, Some(p2), Some(r)) => assert_eq!(
+                r.0,
+                p2.0,
+                "line {} fell back to a route other than the weighted phase's",
+                line.id
+            ),
+            (None, None, None) => {}
+            _ => panic!("line {}: the two-phase dispatch broke", line.id),
+        }
+        // 2. Keeping beats length.
+        if let (Some(p1), Some(p2)) = (&phase1, &phase2) {
+            let (l1, l2) = (path_length(&p1.0), path_length(&p2.0));
+            let (s1, s2) = (rule15_splits_of(&p1.0, &obs), rule15_splits_of(&p2.0, &obs));
+            if l1 > l2 + EPS && s1 == 0 && s2 > 0 {
+                keeping_beats_length = true;
+                assert_eq!(
+                    routed.as_ref().unwrap().0,
+                    p1.0,
+                    "line {} did not keep although the keeping route beats a shorter departing one",
+                    line.id
+                );
+            }
+        }
+        // 3. The fallback: a pinned pair whose keeping phase fails.
+        for ae in 0..4usize {
+            for be in 0..4usize {
+                let f1 = route_combos(line, ports, &obs, Some((ae, be)), &[], true);
+                let f2 = route_combos(line, ports, &obs, Some((ae, be)), &[], false);
+                if f1.is_none() {
+                    if let Some(f2) = &f2 {
+                        let rl = route_line(line, ports, &obs, Some((ae, be)), &[]);
+                        assert!(
+                            rl.is_some(),
+                            "line {} pinned ({ae},{be}): the fallback dashed the line",
+                            line.id
+                        );
+                        assert_eq!(
+                            rl.unwrap().0,
+                            f2.0,
+                            "line {} pinned ({ae},{be}): the fallback is not the weighted phase's route",
+                            line.id
+                        );
+                        assert!(
+                            rule15_splits_of(&f2.0, &obs) > 0,
+                            "line {} pinned ({ae},{be}): the fallback route does not depart",
+                            line.id
+                        );
+                        fallback_found = true;
+                    }
+                }
+            }
+        }
+        if let Some((path, _, _)) = routed {
+            table.extend(rule15_bends_of(&path, &squares));
+            routed_obs.push((line.id, path));
+        }
+    }
+    assert!(
+        keeping_beats_length,
+        "no line showed the keeping route beating a shorter departing one"
+    );
+    assert!(
+        fallback_found,
+        "no pinned pair showed the keeping phase failing into the weighted fallback"
+    );
+}
+
