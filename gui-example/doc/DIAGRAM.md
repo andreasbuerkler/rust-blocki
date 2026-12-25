@@ -34,7 +34,7 @@ classDiagram
     class image_view_RouteCache {
         -squares: Vec~Rectangle~
         -lines: Vec~Line~
-        -routed: Vec~RoutedLine~
+        -routed: Vec~routing_RoutedLine~
     }
     class image_view_InteractionState {
         -panning: bool
@@ -51,7 +51,7 @@ classDiagram
         -interaction: image_view_InteractionState
         -routes: image_view_RouteCache
         +from_seed(seed: u64) Self
-        +routed_lines() Vec~RoutedLine~
+        +routed_lines() Vec~routing_RoutedLine~
         +show_svg(ui: Ui, img: Rect, tool_frame: image_view_ToolFrame~'_~) void
         +fit_view(img: Rect) f32
         +reraster_if_needed(ui: Ui, raster: Vec2) void
@@ -61,6 +61,116 @@ classDiagram
         +update_pan(ui: Ui, img_rect: Rect) void
         +save_inputs() Vec2)
         +apply_load(squares: Vec~Rectangle~, lines: Vec~Line~, view: Rect) void
+    }
+    class routing_Port {
+        -edge: usize
+        -point: Pos2
+        -tip: Pos2
+        +new(r: &Rectangle, edge: usize, fraction: f32) Self
+    }
+    class routing_LinePorts {
+        -line_id: u32
+        -from: [Port; 4]
+        -to: [Port; 4]
+    }
+    class routing_SlotPort {
+        -key: (f32, f32)
+        -line_id: u32
+        -port: routing_Port
+    }
+    class routing_PortLayout {
+        -by_line: Vec~routing_LinePorts~
+        +new(squares: &[Rectangle], lines: &[Line]) Self
+        +ports_of(line_id: u32) Option~&LinePorts~
+    }
+    class routing_PortChoice {
+        -line_id: u32
+        -from_edge: usize
+        -to_edge: usize
+    }
+    class routing_Rule15Bend {
+        -point: Pos2
+        -horiz: bool
+        -sign: f32
+        -exits: [(u32, usize); 2]
+        -ports: Pos2; 2]
+        -din: (f32, f32)
+        -dout: (f32, f32)
+        -along: f32
+        -len: f32
+    }
+    class routing_Rule15FrameBend {
+        -point: Pos2
+        -sign: f32
+        -in_horiz: bool
+        -out_horiz: bool
+        -after_offset: f32
+        -in_offset: f32
+        -pos: f32
+        -orient: f32
+        -din: (f32, f32)
+        -dout: (f32, f32)
+    }
+    class routing_RouteBest {
+        -unroutable: u32
+        -canonical: bool
+        -splits: usize
+        -length: f32
+        -routes: Vec~routing_RoutedLine~
+        -choices: Vec~routing_PortChoice~
+    }
+    class routing_Key {
+    }
+    class routing_Eq {
+    }
+    class routing_PartialOrd {
+        +partial_cmp(other: &Self) Option~std::cmp::Ordering~
+    }
+    class routing_Ord {
+        +cmp(other: &Self) Ordering
+    }
+    class routing_Grid {
+        -xs: Vec~f32~
+        -ys: Vec~f32~
+        -passable: Vec~bool~
+        +new(tips: Pos2); 2], obs: &Obstacles~'_~) Self
+        +node_at(p: Pos2) Option~usize~
+        +point_of(id: usize) Pos2
+    }
+    class routing_RoutedLine {
+        -id: u32
+        -path: Option~Vec<egui::Pos2>~
+        +unroutable(id: u32) Self
+    }
+    class routing_CenterKey {
+    }
+    class routing_Eq {
+    }
+    class routing_PartialOrd {
+        +partial_cmp(other: &Self) Option~std::cmp::Ordering~
+    }
+    class routing_Ord {
+        +cmp(other: &Self) Ordering
+    }
+    class routing_Obstacles~'a~ {
+        -rects: &'a [Rectangle]
+        -routed: &'a [(u32, Vec~egui::Pos2~
+        -bends: &'a [Rule15Bend]
+        -edge_ports: Vec~((u32, usize), Vec<f32>)~
+        -segs: Vec~routing_RoutedSeg~
+        -frozen: usize
+        +new(rects: &'a [Rectangle], routed: &'a [(u32, Vec~egui::Pos2~, bends: &'a [Rule15Bend], frozen: usize) Self
+        +seg_clear(p: Pos2, q: Pos2) bool
+        +stub_clear(port: &Port, exit_rect: u32) bool
+        +rect(id: u32) Option~&Rectangle~
+    }
+    class routing_RoutedSeg {
+        -a: Pos2
+        -b: Pos2
+        -x0: f32
+        -y0: f32
+        -x1: f32
+        -y1: f32
     }
     class ScreenAids {
         -hint: Option~RectangleHint~
@@ -89,110 +199,6 @@ classDiagram
         +success(time: f64) Self
         +failure(time: f64, detail: impl Into~String~) Self
         +label(feedback: &Option~Feedback~, now: f64, success_label: &str, default_hover: &str) (Option~String~
-    }
-    class RoutedLine {
-        -id: u32
-        -path: Option~Vec<egui::Pos2>~
-        +unroutable(id: u32) Self
-    }
-    class Port {
-        -edge: usize
-        -point: Pos2
-        -tip: Pos2
-        +new(r: &Rectangle, edge: usize, fraction: f32) Self
-    }
-    class LinePorts {
-        -line_id: u32
-        -from: [Port; 4]
-        -to: [Port; 4]
-    }
-    class SlotPort {
-        -key: (f32, f32)
-        -line_id: u32
-        -port: Port
-    }
-    class PortLayout {
-        -by_line: Vec~LinePorts~
-        +new(squares: &[Rectangle], lines: &[Line]) Self
-        +ports_of(line_id: u32) Option~&LinePorts~
-    }
-    class Obstacles~'a~ {
-        -rects: &'a [Rectangle]
-        -routed: &'a [(u32, Vec~egui::Pos2~
-        -bends: &'a [Rule15Bend]
-        -edge_ports: Vec~((u32, usize), Vec<f32>)~
-        -segs: Vec~RoutedSeg~
-        -frozen: usize
-        +new(rects: &'a [Rectangle], routed: &'a [(u32, Vec~egui::Pos2~, bends: &'a [Rule15Bend], frozen: usize) Self
-        +seg_clear(p: Pos2, q: Pos2) bool
-        +stub_clear(port: &Port, exit_rect: u32) bool
-        +rect(id: u32) Option~&Rectangle~
-    }
-    class RoutedSeg {
-        -a: Pos2
-        -b: Pos2
-        -x0: f32
-        -y0: f32
-        -x1: f32
-        -y1: f32
-    }
-    class Rule15Bend {
-        -point: Pos2
-        -horiz: bool
-        -sign: f32
-        -exits: [(u32, usize); 2]
-        -ports: Pos2; 2]
-        -din: (f32, f32)
-        -dout: (f32, f32)
-        -along: f32
-        -len: f32
-    }
-    class Rule15FrameBend {
-        -point: Pos2
-        -sign: f32
-        -in_horiz: bool
-        -out_horiz: bool
-        -after_offset: f32
-        -in_offset: f32
-        -pos: f32
-        -orient: f32
-        -din: (f32, f32)
-        -dout: (f32, f32)
-    }
-    class Key {
-    }
-    class Eq {
-    }
-    class PartialOrd {
-        +partial_cmp(other: &Self) Option~std::cmp::Ordering~
-        +partial_cmp(other: &Self) Option~std::cmp::Ordering~
-    }
-    class Ord {
-        +cmp(other: &Self) Ordering
-        +cmp(other: &Self) Ordering
-    }
-    class Grid {
-        -xs: Vec~f32~
-        -ys: Vec~f32~
-        -passable: Vec~bool~
-        +new(tips: Pos2); 2], obs: &Obstacles~'_~) Self
-        +node_at(p: Pos2) Option~usize~
-        +point_of(id: usize) Pos2
-    }
-    class CenterKey {
-    }
-    class PortChoice {
-        -line_id: u32
-        -from_edge: usize
-        -to_edge: usize
-    }
-    class RouteBest {
-        -unroutable: u32
-        -canonical: bool
-        -splits: usize
-        -length: f32
-        -routes: Vec~RoutedLine~
-        -choices: Vec~PortChoice~
     }
     class Rectangle {
         -id: u32
@@ -359,7 +365,7 @@ classDiagram
     image_view_ToolFrame --> image_view_ColorTool
     image_view_RouteCache --> Rectangle
     image_view_RouteCache --> Line
-    image_view_RouteCache --> RoutedLine
+    image_view_RouteCache --> routing_RoutedLine
     image_view_InteractionState --> DragState
     image_view_InteractionState --> RectangleHint
     image_view_InteractionState --> Rectangle
@@ -367,16 +373,16 @@ classDiagram
     image_view_ImageView --> image_view_RenderState
     image_view_ImageView --> image_view_InteractionState
     image_view_ImageView --> image_view_RouteCache
-    image_view_ImageView ..> RoutedLine
+    image_view_ImageView ..> routing_RoutedLine
+    routing_SlotPort --> routing_Port
+    routing_PortLayout --> routing_LinePorts
+    routing_RouteBest --> routing_RoutedLine
+    routing_RouteBest --> routing_PortChoice
+    routing_Obstacles --> routing_RoutedSeg
     ScreenAids --> RectangleHint
     ScreenAids --> Rectangle
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
-    SlotPort --> Port
-    PortLayout --> LinePorts
-    Obstacles --> RoutedSeg
-    RouteBest --> RoutedLine
-    RouteBest --> PortChoice
     RectangleHint --> Edges
     DragState ..> RectangleHint
     App --> Window

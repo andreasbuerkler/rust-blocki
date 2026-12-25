@@ -1410,6 +1410,79 @@ fn the_centering_pass_slides_the_middle_segment_and_never_grows() {
 }
 
 #[test]
+fn the_centering_feature_model_centers_what_it_reports_centered() {
+    // Regression of the centering feature model: under a slide of t the
+    // segment before it grows by t, the slid segment keeps its length
+    // and the segment after it changes by −σ·t — so a feature's arc
+    // position shifts by the sum of those over the segments before it:
+    // a bend after the slid segment (j ≥ k+2) by (1−σ)·t and the
+    // segment-(k+1) midpoint by (1 − σ/2)·t. Modelling them as shifting
+    // by t solved a t that landed the halfway point nowhere and returned
+    // the candidate **labelled centered** (the rule-8 lie: scenes'
+    // routes shaped into uncentered paths). The invariant pinned here:
+    // whatever `center_bends` reports centered, the returned path holds
+    // the centered read — on the two shapes that discriminate the model:
+    let obs = Obstacles::new(&[], &[], &[], 0);
+    // The Z (segments 6,6,6,6,10 — total 34, halfway 17): the bend at
+    // j = k+2 is **stationary** under a Z slide (σ = +1), but the old
+    // model moved it with t and "centered" the k = 1 slide at t = −1
+    // (the bend landed at 18, the halfway stayed 17 — not centered).
+    // The fixed model skips it (b = 1−σ = 0) and centers via the bend
+    // at j = k+1 of the k = 2 slide instead — the same t = −1, which
+    // genuinely lands the halfway on it:
+    let z = pts(&[
+        (0.0, 0.0),
+        (6.0, 0.0),
+        (6.0, 6.0),
+        (12.0, 6.0),
+        (12.0, 12.0),
+        (22.0, 12.0),
+    ]);
+    let (out, centered) = center_bends(&z, &obs, 0, 1);
+    assert!(centered, "the Z must be centerable via the j = k+1 bend");
+    assert_eq!(
+        out,
+        pts(&[
+            (0.0, 0.0),
+            (6.0, 0.0),
+            (6.0, 5.0),
+            (12.0, 5.0),
+            (12.0, 12.0),
+            (22.0, 12.0),
+        ]),
+        "the Z centers by sliding the k = 2 middle segment up by 1"
+    );
+    assert!(is_centered(&out, path_length(&out) / 2.0));
+    // The C (segments 10,10,15,15 — total 50, halfway 25): the
+    // segment-(k+1) midpoint shifts by (1 − σ/2)·t = 1.5·t (σ = −1),
+    // centered at t = −5 — the slide shrinks the total by (1−σ)·|t| =
+    // 10 to 40 (halfway 20), and the midpoint lands at 15 + 5 = 20 on
+    // it. The old model's b = 1 made the denominator vanish and the
+    // path stood uncentered:
+    let c = pts(&[
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 10.0),
+        (-5.0, 10.0),
+        (-5.0, -5.0),
+    ]);
+    let (out, centered) = center_bends(&c, &obs, 0, 1);
+    assert!(centered, "the C must be centerable via the segment-(k+1) midpoint");
+    assert_eq!(
+        out,
+        pts(&[
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (5.0, 10.0),
+            (-5.0, 10.0),
+            (-5.0, -5.0),
+        ]),
+        "the C centers by sliding the k = 1 middle segment along it by 5"
+    );
+    assert!(is_centered(&out, path_length(&out) / 2.0));
+}
+
+#[test]
 fn the_centering_pass_never_slides_into_a_bundle_departure() {
     // Rule 15 wins over rule 8: the centering pass may not slide a bend
     // into a bundle departure the route did not have. The real scenario
