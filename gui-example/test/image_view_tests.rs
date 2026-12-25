@@ -99,6 +99,54 @@ fn image_rect_fits_the_window_with_margins() {
     assert!(r.width() >= 10.0_f32 && r.height() >= 10.0_f32);
 }
 
+/// Rule 16's simplicity check, local to this file (the router keeps its
+/// own copy, [`crate::routing`'s `path_self_clear`], private): the
+/// router's segments are all axis-aligned, so two of them share a point
+/// exactly when their closed bounding boxes meet — and **adjacent**
+/// segments may share only their common endpoint (a collinear overlap of
+/// positive length, the doubling back, is illegal there too).
+fn route_is_simple(path: &[egui::Pos2]) -> bool {
+    let n = path.len();
+    if n < 2 {
+        return true;
+    }
+    for i in 0..n - 1 {
+        for j in i + 1..n - 1 {
+            let (p, q) = (path[i], path[i + 1]);
+            let (r, s) = (path[j], path[j + 1]);
+            let meet = p.x.min(q.x) <= r.x.max(s.x)
+                && r.x.min(s.x) <= p.x.max(q.x)
+                && p.y.min(q.y) <= r.y.max(s.y)
+                && r.y.min(s.y) <= p.y.max(q.y);
+            if !meet {
+                continue; // the segments do not share a point
+            }
+            if j != i + 1 {
+                return false; // non-adjacent segments touching/crossing
+            }
+            // Adjacent: illegal only on a collinear overlap of positive
+            // length (the shared endpoint is the bend itself).
+            let collinear_h = (p.y - q.y).abs() < f32::EPSILON
+                && (r.y - s.y).abs() < f32::EPSILON
+                && (p.y - r.y).abs() < f32::EPSILON;
+            let collinear_v = (p.x - q.x).abs() < f32::EPSILON
+                && (r.x - s.x).abs() < f32::EPSILON
+                && (p.x - r.x).abs() < f32::EPSILON;
+            let overlap = if collinear_h {
+                p.x.min(q.x).max(r.x.min(s.x)) < p.x.max(q.x).min(r.x.max(s.x))
+            } else if collinear_v {
+                p.y.min(q.y).max(r.y.min(s.y)) < p.y.max(q.y).min(r.y.max(s.y))
+            } else {
+                false
+            };
+            if overlap {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[test]
 fn the_route_cache_reuses_one_routing_per_geometry() {
     // The route cache (the routing performance work): the hover hit
@@ -128,6 +176,18 @@ fn the_route_cache_reuses_one_routing_per_geometry() {
     let first = image.routed_lines();
     let (passes, _, _) = crate::routing::stats::get();
     assert!(passes > 0, "the first routed_lines must route");
+    // Rule 16: the cached routes are simple — the cache hands out the
+    // router's output untouched, and the router never emits a
+    // self-crossing route:
+    for r in &first {
+        if let Some(path) = &r.path {
+            assert!(
+                route_is_simple(path),
+                "line {}'s cached route is not simple (rule 16): {path:?}",
+                r.id
+            );
+        }
+    }
     // The hit: unchanged geometry reuses the cache — zero routing work:
     for _ in 0..5 {
         crate::routing::stats::reset();

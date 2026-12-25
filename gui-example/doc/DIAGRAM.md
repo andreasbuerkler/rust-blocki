@@ -121,7 +121,6 @@ classDiagram
         -routed: &'a [(u32, Vec~egui::Pos2~
         -bends: &'a [Rule15Bend]
         -edge_ports: Vec~((u32, usize), Vec<f32>)~
-        -rect_bands: Vec~(egui::Vec2, egui::Vec2)~
         -segs: Vec~RoutedSeg~
         -frozen: usize
         +new(rects: &'a [Rectangle], routed: &'a [(u32, Vec~egui::Pos2~, bends: &'a [Rule15Bend], frozen: usize) Self
@@ -143,6 +142,22 @@ classDiagram
         -sign: f32
         -exits: [(u32, usize); 2]
         -ports: Pos2; 2]
+        -din: (f32, f32)
+        -dout: (f32, f32)
+        -along: f32
+        -len: f32
+    }
+    class Rule15FrameBend {
+        -point: Pos2
+        -sign: f32
+        -in_horiz: bool
+        -out_horiz: bool
+        -after_offset: f32
+        -in_offset: f32
+        -pos: f32
+        -orient: f32
+        -din: (f32, f32)
+        -dout: (f32, f32)
     }
     class Key {
     }

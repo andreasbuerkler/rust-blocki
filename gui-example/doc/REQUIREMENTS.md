@@ -11,7 +11,7 @@ Every requirement carries a stable id so it can be referenced: the
 sections use short prefixes (`W` window, `B` top button rows, `I` image
 area, `R` rendering, `T` tool model, `V` view limits, `A` aspect, `S`
 save/load, `C` claims, `Bu` build), and the routing rules in their own
-section are the user-confirmed **rule 1–15**, referenced as "rule N"
+section are the user-confirmed **rule 1–16**, referenced as "rule N"
 throughout the code and docs.
 
 ## Window
@@ -78,7 +78,7 @@ throughout the code and docs.
   same 5 px on each side) — screen aids, never saved.
 - **T4** — **Line:** two clicks → a line between the two rectangles,
   routed by the deterministic orthogonal router (`routing`) so that every
-  route satisfies the [routing rules](#routing-rules) (rule 1–15). The
+  route satisfies the [routing rules](#routing-rules) (rule 1–16). The
   new line gets the **Color** tool's selected color (the preview shows the
   candidate's actual route); cancel by re-click or empty space; add-only —
   removing a line is the Delete tool's job; deleting a rectangle removes
@@ -111,7 +111,7 @@ throughout the code and docs.
 
 The routing invariants every line shall satisfy — the user-confirmed
 rules, referenced as **rule N**. “Units” are SVG units (the canvas
-grid unit). Rules 1, 2, 4, 5, 6, 12, 14 and 15 are **hard**; rule 3 is
+grid unit). Rules 1, 2, 4, 5, 6, 12, 14, 15 and 16 are **hard**; rule 3 is
 **soft** (see the rule); rules 8 and 13 are **objectives** — they
 choose *among* routes that satisfy every hard rule, so a route may
 fail them without becoming illegal; rule 11 defines the fallback
@@ -195,7 +195,8 @@ its own rule 5. The numbering of the rules is unchanged, so every
   influence another component's routes**.
 - **Rule 11** — If a line can't be routed without violating a hard
   rule (crossing another line or a rectangle edge, breaking a
-  clearance or the canonical port spacing — rules 4/5/6/12/14/15), the
+  clearance or the canonical port spacing, crossing itself — rules
+  4/5/6/12/14/15/16), the
   line is considered as unroutable.
   This line shall be drawn as dashed line connected to the center of
   the rectangles; the dashed line follows **no rule** other than
@@ -292,11 +293,29 @@ its own rule 5. The numbering of the rules is unchanged, so every
   spacing exists within a bundle (the neighboring gaps are all equal,
   rule 12); different bundles can have different bundle spacings.
 
+- **Rule 16** — A route shall be a **simple path**: it never crosses or
+  touches itself, its own stubs included. A loop that closes back onto
+  the line's own run, and a T-touch — the endpoint of one run landing
+  inside another run of the same line — are both illegal (the distance
+  between a line and itself is 0, and no other rule reads a line against
+  itself — rules 4/5/6 compare a line with **other** lines and
+  rectangles, never with its own runs, so rule 16 is the only guard).
+  Simplicity is a hard constraint of the routing itself: the search
+  never places a hop that would cross or touch the walk so far (the
+  line's own stubs included), and every validator rejects a non-simple
+  route — a line whose every route would violate it falls back to rule
+  11. Clarified (user-confirmed): the self-crossing loops the router
+  emitted for the user's `squares.svg` (a final run crossing the line's
+  own exit stub and enclosing a loop above its own rectangle, reported
+  as a rule-7 length violation) are illegal under this rule; rule 15's
+  keeping-first precedence was never meant to sanction one — among
+  **simple** routes the keeping-first ranking stands unchanged.
+
 ### Rule precedence
 
 When the rules collide, this ranking decides (first outranks second):
 
-1. **The hard rules** (1, 2, 4, 5, 6, 12, 14, 15) — never violated by a
+1. **The hard rules** (1, 2, 4, 5, 6, 12, 14, 15, 16) — never violated by a
    routed line.
 2. **Fewest dashed lines** (rule 11) — fewer unroutable lines wins
    even against a shorter route.

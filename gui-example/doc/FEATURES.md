@@ -499,7 +499,10 @@ a button.
   orthogonal route the `routing` module computes (ports on all four
   edges of both endpoint rectangles, perpendicular exits, 90° bends,
   5-unit clearances to rectangle edges — and no bend within 5 units of
-  any rectangle edge — 1-unit clearances between lines, the lines
+  any rectangle edge — the path **simple** (rule 16: a route never
+  crosses or touches itself, its own stubs included — the hard
+  constraint the A* search and every validator enforce), 1-unit
+  clearances between lines, the lines
   connected to one edge evenly spaced on it (rule 12 — a hard rule, the
   dashed fallback of rule 11 on an edge whose canonical placement rule
   15 blocks), the returned arrangement the best the router finds —
@@ -515,10 +518,25 @@ a button.
   sit behind a non-greedy re-pinning the greedy passes never reach),
   or a re-spacing round banned a line's canonical placement (a round
   knocked a line out) — a bounded deterministic repair re-pins the
-  contested port groups, and its stop rule keeps scanning while the
+  contested port groups **and the departing lines themselves** (a
+  departure couples lines that may share no port group in the base),
+  its budget sliced per pair so a pair whose dep-free re-pinning sits
+  deep in its candidate order cannot starve the pairs carrying one at
+  the front, and its stop rule keeps scanning while the
   best still carries a departure (the first improving re-pinning in
   bound order may reduce the departures without clearing them), until
-  the dep-free fully-routed arrangement surfaces or the bound ends; a
+  the dep-free fully-routed arrangement surfaces or the bound ends.
+  When a departure still stands after that pass and the best is fully
+  routed, a **second pass** re-runs the repair from the dep picture's
+  **own** choices — the configuration the dep lives in (the first pass
+  re-pins from the length-ranked fully-routed candidate, which can be
+  a *different* configuration whose re-pinnings of the departing pair
+  reach no dep-free candidate at all) — **dep-pairs only**, the
+  departing pairs as the second pass's sole pairs, on their **own
+  budget** covering the full 255-candidate re-pinning space of one pair
+  instead of a slice starved by the endpoint-sharing pairs (a
+  departing pair's dep-free re-pinning can sit past rank 64), with only
+  the dep-standing scenes paying it; a
   canonical best the dynamics settled on cleanly and departure-free
   gets no repair, the deeper search being reserved for the scenes
   that signal they struggled,
@@ -557,10 +575,14 @@ a button.
   the outcome-2 **and** the illegal pairs — a conservative signal, so
   a picture the strengthened rule rejects never reads as dep-free —
   and the acceptance sweep's bar follows it: rect 3's 2296-step
-  placement grid must be rule-15-clean and fully routable everywhere,
-  with the departures confined to the characterized **forced** set
-  (the scenes where rule 12's port placement forces a legal outcome-2
-  departure — the test file's `FORCED_DEP_SCENES`), the
+  placement grid must be rule-15-clean, fully routable, every route
+  **simple** (rule 16) and
+  **departure-free** everywhere — the "forced-departure" set the
+  v0.3.18 sweep characterized turned out to be entirely a search
+  artifact (the dep-standing second pass of the repair recovers every
+  one of them; none is geometry-forced), so the sweep is the
+  dep-free acceptance,
+  the
   shortest feasible
   path — the 5-unit minimum bend distance is soft and never lengthens
   a route — fewest bends among the equal-length ties (the candidate

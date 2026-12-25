@@ -342,68 +342,122 @@ fn ports_of_missing_line_or_rectangle_is_none() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn seg_hits_rect_inflates_and_grazes() {
+fn seg_near_rect_reads_the_clearance_as_a_euclidean_distance() {
     let r = egui::Rect::from_min_max(egui::pos2(50.0, 50.0), egui::pos2(70.0, 70.0));
     // Through the rect itself:
-    assert!(seg_hits_rect(
+    assert!(seg_near_rect(
         egui::pos2(40.0, 60.0),
         egui::pos2(80.0, 60.0),
-        r,
-        RECT_CLEARANCE
+        r
     ));
-    // Inside the inflated band (x 50−C..50), clear of the rect:
-    assert!(seg_hits_rect(
+    // Inside the clearance zone (x 50−C..50), clear of the rect:
+    assert!(seg_near_rect(
         egui::pos2(50.0 - RECT_CLEARANCE + 0.25, 60.0),
         egui::pos2(50.0 - RECT_CLEARANCE + 0.75, 60.0),
-        r,
-        RECT_CLEARANCE
+        r
     ));
-    // Grazing the inflated boundary at exactly RECT_CLEARANCE away: clear:
-    assert!(!seg_hits_rect(
+    // Grazing the clearance zone at exactly RECT_CLEARANCE away: clear:
+    assert!(!seg_near_rect(
         egui::pos2(70.0 + RECT_CLEARANCE, 60.0),
         egui::pos2(70.0 + RECT_CLEARANCE, 80.0),
-        r,
-        RECT_CLEARANCE
+        r
     ));
-    // Outside the inflated band entirely:
-    assert!(!seg_hits_rect(
+    // Outside the clearance zone entirely:
+    assert!(!seg_near_rect(
         egui::pos2(80.0, 60.0),
         egui::pos2(90.0, 60.0),
-        r,
-        RECT_CLEARANCE
+        r
     ));
     // Parallel to the edge at exactly RECT_CLEARANCE: clear; just inside: hits:
-    assert!(!seg_hits_rect(
+    assert!(!seg_near_rect(
         egui::pos2(60.0, 70.0 + RECT_CLEARANCE),
         egui::pos2(80.0, 70.0 + RECT_CLEARANCE),
-        r,
-        RECT_CLEARANCE
+        r
     ));
-    assert!(seg_hits_rect(
+    assert!(seg_near_rect(
         egui::pos2(60.0, 70.0 + RECT_CLEARANCE - 0.5),
         egui::pos2(80.0, 70.0 + RECT_CLEARANCE - 0.5),
-        r,
-        RECT_CLEARANCE
+        r
+    ));
+    // The corner quadrant (the inflated-box discriminator): at the
+    // corner (70,70)'s diagonal, 4.95 from it — violation:
+    assert!(seg_near_rect(
+        egui::pos2(73.5, 73.5),
+        egui::pos2(73.5, 83.5),
+        r
+    ));
+    // ... while one 5.40 from the corner stays clear although it pokes
+    // into the inflated box [45,75]² (the box test hit it):
+    assert!(!seg_near_rect(
+        egui::pos2(74.2, 73.4),
+        egui::pos2(74.2, 83.4),
+        r
+    ));
+    // Grazing the corner at exactly 5.0: clear; just under: violation:
+    assert!(!seg_near_rect(
+        egui::pos2(70.0 + RECT_CLEARANCE, 70.0),
+        egui::pos2(70.0 + RECT_CLEARANCE, 80.0),
+        r
+    ));
+    assert!(seg_near_rect(
+        egui::pos2(70.0 + RECT_CLEARANCE - 0.01, 70.0),
+        egui::pos2(70.0 + RECT_CLEARANCE - 0.01, 80.0),
+        r
     ));
 }
 
 #[test]
-fn point_hits_rect_inflates() {
+fn point_near_rect_reads_the_clearance_as_a_euclidean_distance() {
     let r = egui::Rect::from_min_max(egui::pos2(50.0, 50.0), egui::pos2(70.0, 70.0));
-    assert!(point_hits_rect(egui::pos2(60.0, 60.0), r, RECT_CLEARANCE));
-    // Inside the inflated band, clear of the rect:
-    assert!(point_hits_rect(
+    // Inside the solid rect:
+    assert!(point_near_rect(egui::pos2(60.0, 60.0), r));
+    // Inside the clearance zone, clear of the rect:
+    assert!(point_near_rect(
         egui::pos2(50.0 - RECT_CLEARANCE + 0.5, 60.0),
-        r,
-        RECT_CLEARANCE
+        r
     ));
-    // On the inflated boundary: outside:
-    assert!(!point_hits_rect(
+    // On the clearance boundary: clear:
+    assert!(!point_near_rect(
         egui::pos2(70.0 + RECT_CLEARANCE, 60.0),
-        r,
-        RECT_CLEARANCE
+        r
     ));
-    assert!(!point_hits_rect(egui::pos2(80.0, 60.0), r, RECT_CLEARANCE));
+    assert!(!point_near_rect(egui::pos2(80.0, 60.0), r));
+    // The corner quadrant (the inflated-box discriminator): 4.95 from
+    // the corner (70,70) — violation; 5.66 from it — clear, although
+    // inside the inflated box [45,75]² (the box test hit it); exactly
+    // 5.0 from it — clear (the grazing convention):
+    assert!(point_near_rect(egui::pos2(73.5, 73.5), r));
+    assert!(!point_near_rect(egui::pos2(74.0, 74.0), r));
+    assert!(!point_near_rect(egui::pos2(75.0, 70.0), r));
+    // Deep inside a large rect: impassable although ≥ 5 from every
+    // edge — the solid-inside clause (point_near_rect_edge alone would
+    // pass (50,50) here):
+    let big = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+    assert!(point_near_rect(egui::pos2(50.0, 50.0), big));
+    assert!(!point_near_rect_edge(egui::pos2(50.0, 50.0), big));
+}
+
+#[test]
+fn the_corner_placement_bend_is_distance_legal_but_box_illegal() {
+    // The reported scene's discriminator (see `the_corner_placement_
+    // scene`): line 8's staircase bend (5.19, 37.00) vs rect 1
+    // [8.50,16.41]–[24.58,32.49] — a legal 5.59 from rect 1's
+    // bottom-left corner (8.50, 32.49) (rules 6/14 are Euclidean
+    // distances) but inside rect 1's 5-inflated box
+    // [3.50,11.41]×[11.41,37.49], which the box-based tests rejected —
+    // walling off the staircase and forcing the 55.85 hairpin.
+    let rect1 = egui::Rect::from_min_max(egui::pos2(8.5, 16.41), egui::pos2(24.58, 32.49));
+    let corner = egui::pos2(8.5, 32.49);
+    let bend = egui::pos2(5.19, 37.0);
+    // The bend's distance to the corner is ≥ RECT_CLEARANCE:
+    assert!(
+        crate::model::point_segment_distance(bend, corner, corner) >= RECT_CLEARANCE
+    );
+    // ... so the bend is a legal node, and the jog segment towards it
+    // (which crosses the inflated box's corner quadrant) is a legal
+    // segment:
+    assert!(!point_near_rect(bend, rect1));
+    assert!(!seg_near_rect(egui::pos2(2.5, 37.0), bend, rect1));
 }
 
 #[test]
@@ -609,7 +663,9 @@ fn the_picture_is_invariant_under_id_relabeling() {
         ),
     ];
     for (name, (squares, lines)) in scenes {
-        let base = picture(&route_all(&squares, &lines));
+        let base_routed = route_all(&squares, &lines);
+        assert_all_simple(&base_routed); // rule 16 holds on the base picture
+        let base = picture(&base_routed);
         for seed in [0x5eed_u32, 0xc0ffee, 0x1234_5678, 1] {
             let (rs, ls) = relabeled_scene(&squares, &lines, seed);
             let p = picture(&route_all(&rs, &ls));
@@ -651,6 +707,7 @@ fn the_picture_is_invariant_under_line_order() {
     ];
     for (name, (squares, lines)) in scenes {
         let base = route_all(&squares, &lines);
+        assert_all_simple(&base); // rule 16 holds on the base picture
         let base_p = picture(&base);
         // Several deterministic shuffles (xorshift-driven permutations).
         for seed in [0xdead_beef_u32, 0xcafe, 0x9e37_79b9] {
@@ -711,7 +768,9 @@ fn the_picture_is_invariant_under_line_direction() {
         ),
     ];
     for (name, (squares, lines)) in scenes {
-        let base_p = picture(&route_all(&squares, &lines));
+        let base_routed = route_all(&squares, &lines);
+        assert_all_simple(&base_routed); // rule 16 holds on the base picture
+        let base_p = picture(&base_routed);
         // Every single flip:
         for i in 0..lines.len() {
             let mut ls = lines.clone();
@@ -745,7 +804,9 @@ fn the_picture_is_invariant_under_colors() {
         ("squares.svg", squares_svg_scene()),
     ];
     for (name, (squares, lines)) in scenes {
-        let base_p = picture(&route_all(&squares, &lines));
+        let base_routed = route_all(&squares, &lines);
+        assert_all_simple(&base_routed); // rule 16 holds on the base picture
+        let base_p = picture(&base_routed);
         // Every rect and line a different color than any other:
         let rs: Vec<Rectangle> = squares
             .iter()
@@ -786,14 +847,21 @@ fn route_one(a: Rectangle, b: Rectangle) -> Option<Vec<egui::Pos2>> {
     routed[0].path.clone()
 }
 
-/// Every segment of the path axis-aligned; every segment clear of every
-/// rectangle's inflated band — except the first and last (the stubs: the
+/// Every segment of the path axis-aligned; the path **simple** (rule
+/// 16: no two segments cross or touch except at their shared endpoint,
+/// the stubs included — [`path_self_clear`]); every segment at least
+/// RECT_CLEARANCE from every rectangle — the Euclidean-distance read
+/// [`seg_near_rect`] — except the first and last (the stubs: the
 /// rectangle connections legitimately live inside their own endpoint
-/// rectangles' bands); and every bend (interior point) at least
-/// RECT_CLEARANCE from every rectangle edge (rule 14). The bend distance
-/// (rule 3) is soft (rule 7): a segment shorter than MIN_BEND_DIST is
-/// allowed, so it is **not** asserted here.
+/// rectangles' clearance zones); and every bend (interior point) at
+/// least RECT_CLEARANCE from every rectangle edge (rule 14). The bend
+/// distance (rule 3) is soft (rule 7): a segment shorter than
+/// MIN_BEND_DIST is allowed, so it is **not** asserted here.
 fn assert_well_formed(path: &[egui::Pos2], rects: &[Rectangle]) {
+    assert!(
+        path_self_clear(path),
+        "path is not simple (rule 16): {path:?}"
+    );
     let last = path.len() - 2;
     for (i, w) in path.windows(2).enumerate() {
         let (p, q) = (w[0], w[1]);
@@ -806,8 +874,8 @@ fn assert_well_formed(path: &[egui::Pos2], rects: &[Rectangle]) {
         }
         for r in rects {
             assert!(
-                !seg_hits_rect(p, q, r.rect(), RECT_CLEARANCE),
-                "path crosses the inflated rect {:?}: {p:?} -> {q:?}",
+                !seg_near_rect(p, q, r.rect()),
+                "path within {RECT_CLEARANCE} of rect {:?}: {p:?} -> {q:?}",
                 r.rect()
             );
         }
@@ -820,6 +888,22 @@ fn assert_well_formed(path: &[egui::Pos2], rects: &[Rectangle]) {
                 !point_near_rect_edge(*p, r.rect()),
                 "bend {p:?} within {RECT_CLEARANCE} of rect {:?}: {p:?}",
                 r.rect()
+            );
+        }
+    }
+}
+
+/// Rule 16 (the simple path): every routed line's path is simple — no
+/// two segments cross or touch except at their shared endpoint, the
+/// stubs included ([`path_self_clear`]). The picture-level gate for
+/// the invariance tests and the sweeps (dashed lines carry no path).
+fn assert_all_simple(routed: &[RoutedLine]) {
+    for r in routed {
+        if let Some(path) = &r.path {
+            assert!(
+                path_self_clear(path),
+                "line {}'s route is not simple (rule 16): {path:?}",
+                r.id
             );
         }
     }
@@ -2753,9 +2837,15 @@ fn squares_svg_staircase_scene() -> (Vec<Rectangle>, Vec<Line>) {
 fn the_squares_svg_staircase_scene_keeps_the_rule_15_spacing() {
     let (squares, lines) = squares_svg_staircase_scene();
     let routed = route_all(&squares, &lines);
-    // Every line stays routable (the tie-break-off router dashed line 7):
+    // Every line stays routable (the tie-break-off router dashed line 7)
+    // and every route simple (rule 16):
     for r in &routed {
-        assert!(r.path.is_some(), "line {} must be routable", r.id);
+        let path = r.path.as_ref().expect("line must be routable");
+        assert!(
+            path_self_clear(path),
+            "line {}'s route is not simple (rule 16): {path:?}",
+            r.id
+        );
     }
     // Rule 15: the parallel spacing survives the bends:
     assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
@@ -2778,7 +2868,17 @@ fn the_squares_svg_staircase_scene_keeps_the_rule_15_spacing() {
     // permit the old picture's after-run facings; this picture is
     // rule-12-clean, `rule15_problem` None and dep-free
     // (`rule15_departures_of` = 0).
-    const GOLDEN: &str = "1:-5.21,16.22 -5.21,56.14 20.60,56.14|2:150.25,7.90 191.51,7.90 191.51,71.11 164.51,71.11 164.51,58.11 170.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -10.55,42.35 -10.55,61.49 20.60,61.49|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:0.15,8.18 28.62,8.18 28.62,50.80";
+    //
+    // The v0.3.20 recorded change (rule 16 — the **simple path**, the
+    // red component's mechanism in the saved scene's note): only line 2
+    // moved — the red component (rects 4-6, lines 2/3/6/7) is the
+    // geometrically identical one the saved scene carries, so the same
+    // dynamics shift applies: with the self-crossing candidates gone the
+    // canonical dep-free picture the dynamics settle on runs line 2 the
+    // 98.47 right-side route (rect-6-right → rect-5-right) instead of
+    // the 150.47 over-the-top one. Every route is simple; the picture
+    // stays rule-12-clean, `rule15_problem` None and dep-free.
+    const GOLDEN: &str = "1:-5.21,16.22 -5.21,56.14 20.60,56.14|2:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -10.55,42.35 -10.55,61.49 20.60,61.49|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:0.15,8.18 28.62,8.18 28.62,50.80";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -2899,9 +2999,14 @@ fn saved_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
 fn the_saved_squares_svg_scene_routes_canonically() {
     let (squares, lines) = saved_squares_svg_scene();
     let routed = route_all(&squares, &lines);
-    // Every line stays routable:
+    // Every line stays routable, and every route simple (rule 16):
     for r in &routed {
-        assert!(r.path.is_some(), "line {} must be routable", r.id);
+        let path = r.path.as_ref().expect("line must be routable");
+        assert!(
+            path_self_clear(path),
+            "line {}'s route is not simple (rule 16): {path:?}",
+            r.id
+        );
     }
     // Rule 12: the lines connected to one edge sit on the canonical even
     // spacing (the saved file's polylines violated it on seven edges):
@@ -2920,19 +3025,44 @@ fn the_saved_squares_svg_scene_routes_canonically() {
     );
     // The golden: the canonical routing the quantized router produces.
     //
-    // The recorded change (the v0.3.18 strengthened rule-15 verdict —
-    // direction-invariant coupling frames, every coupled neighbouring pair
-    // judged, the hard band rule): the picture re-forms around the twins.
-    // Line 1 (rect-1-right → rect-3) now drops straight onto rect 3's top
-    // edge instead of stepping onto its left edge, and line 4 (rect-3 →
-    // rect-2) leaves rect 3's bottom edge and enters rect 2's bottom edge
-    // — the strengthened verdicts no longer permit the old picture's bend
-    // facings on the shared edges, so the search re-shapes the routes
-    // around them. The twin 1/8 stands on separate rect-3 edges (line 1
-    // top, line 8 left) — no bundle, no departure. The port placement is
-    // the current rule-12 canonical one (asserted above); `rule15_problem`
-    // is None and the scene is dep-free.
-    const GOLDEN: &str = "1:0.15,8.18 23.38,8.18 23.38,15.66|2:150.25,7.90 191.51,7.90 191.51,71.11 164.51,71.11 164.51,58.11 170.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:23.38,31.69 23.38,53.69 -31.99,53.69 -31.99,47.69|5:-10.57,16.22 -10.57,39.67 -23.98,39.67|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-5.21,16.22 -5.21,23.67 15.36,23.67";
+    // The recorded change (the v0.3.19 Euclidean-distance clearance —
+    // rules 6/14's own wording, replacing the inflated-box tests): the
+    // relaxed obstacle set opens the rectangle corner quadrants, and
+    // lines 4/5 find shorter corner-cut routes (line 4: 83.37 → 58.02,
+    // line 5: 36.86 → 34.19) that shift the search basin — the dep-free
+    // picture the v0.3.18 search settled on was still fully legal but
+    // no longer regenerated, and the dep-2 loop the search fell back to
+    // exposed a repair reachability defect: the pair whose dep-free
+    // re-pinning sits deep in its candidate order (5,8 — candidate 77)
+    // starved the pairs carrying one at the front ((4,8), (4,5) —
+    // candidate 1) under the unsliced budget. The repair now slices its
+    // budget per pair (unused slices carry over; a single-pair repair
+    // keeps the whole budget) and re-pins the departing lines themselves,
+    // not just the endpoint-sharing groups — the dep-free picture is back
+    // and **shorter** than the v0.3.18 golden: the twin 1/8 stands on
+    // separate rect-3 edges again (line 1 top, line 8 left — the 28.02
+    // route), lines 4/5 keep their shorter corner cuts, and the port
+    // placement is the current rule-12 canonical one (asserted above);
+    // `rule15_problem` is None and the scene is dep-free.
+    //
+    // The v0.3.20 recorded change (rule 16 — the **simple path**: a
+    // route never crosses or touches itself, its own stubs included,
+    // enforced in the A\* search and in every validator): only line 2
+    // moved. The old search placed and accepted self-crossing
+    // candidates on this very scene — its keeping phase took an 80.49
+    // 0-split route for the combo (rect-6-right → rect-5-top) whose
+    // vertical run (173.5,4.9) → (173.5,32.8) crossed the line's own
+    // stub run (150.2,7.9) → (175.5,7.9) at (173.5,7.9) — and the
+    // pass dynamics (the acceptance ranks a canonical **dep-free**
+    // picture above shorter ones carrying a rule-15 departure) had
+    // settled on the 150.47 over-the-top picture for line 2 because
+    // every shorter canonical picture the old dynamics produced carried
+    // a departure. With the looped candidates gone the dynamics reach
+    // the canonical dep-free picture directly: line 2 now runs the
+    // 98.47 right-side route (rect-6-right → rect-5-right), and every
+    // route is simple. Lines 1/3/4/5/6/7/8 are unchanged; the scene
+    // stays dep-free and rule-12/15-clean.
+    const GOLDEN: &str = "1:0.15,8.18 23.38,8.18 23.38,15.66|2:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:23.38,31.69 23.38,37.69 -5.23,37.69 -5.23,42.35 -23.98,42.35|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-5.21,16.22 -5.21,23.67 15.36,23.67";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3156,7 +3286,16 @@ fn the_disk_squares_svg_scene_routes_every_line() {
     // reaches rect 5's left edge) and lines 3/4/5/6/7 to the pictures the
     // geometry makes rule-15-clean. `rule15_problem` is None and the
     // no-departure pin above holds (every coupled pair `(true, 0)`).
-    const GOLDEN: &str = "1:0.15,8.18 6.15,8.18 6.15,73.54 -1.20,73.54|2:150.25,7.90 191.51,7.90 191.51,71.11 164.51,71.11 164.51,58.11 170.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -9.21,42.35 -9.21,65.53|5:-7.89,16.22 -7.89,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-15.93,8.18 -45.01,8.18 -45.01,73.54 -17.23,73.54";
+    //
+    // The v0.3.20 recorded change (rule 16 — the **simple path**, the
+    // red component's mechanism in the saved scene's note): only line 2
+    // moved — the red component is the geometrically identical one the
+    // saved scene carries, so with the self-crossing candidates gone the
+    // canonical dep-free picture the dynamics settle on runs line 2 the
+    // 98.47 right-side route (rect-6-right → rect-5-right) instead of
+    // the 150.47 over-the-top one. Every route is simple; the no-
+    // departure pin above still holds.
+    const GOLDEN: &str = "1:0.15,8.18 6.15,8.18 6.15,73.54 -1.20,73.54|2:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -9.21,42.35 -9.21,65.53|5:-7.89,16.22 -7.89,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-15.93,8.18 -45.01,8.18 -45.01,73.54 -17.23,73.54";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3388,7 +3527,22 @@ fn the_error_class_staircase_scene_keeps_its_bundles() {
     // 4 and 6 are the routes the geometry always made. The port placement
     // is the current rule-12 canonical one (asserted above); the scene is
     // dep-free (the pin above) and rule-15-clean.
-    const GOLDEN: &str = "1:-7.89,16.22 -7.89,53.70 -18.35,53.70|2:150.25,7.90 191.51,7.90 191.51,71.11 164.51,71.11 164.51,58.11 170.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-40.01,39.67 -46.01,39.67 -46.01,53.70 -34.38,53.70|5:-15.93,8.18 -31.99,8.18 -31.99,31.66|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:0.15,8.18 6.15,8.18 6.15,67.72 -26.37,67.72 -26.37,61.72";
+    //
+    // The v0.3.20 recorded change (rule 16 — the **simple path**, the
+    // red component's mechanism in the saved scene's note): the dynamics
+    // settle on a different rect-1 port arrangement. Line 1 now exits
+    // rect 1's **right** edge — the 2-bend (0.15,8.18) → (6.15,8.18) →
+    // (6.15,53.70) → (-18.35,53.70) to rect 3's right edge — line 8
+    // escapes over rect 1's **left** edge (the 3-bend wrap
+    // (-15.93,8.18) → (-47.01,8.18) → (-47.01,67.72) → (-26.37,67.72) →
+    // (-26.37,61.72) to rect 3's top edge), and line 5 takes the
+    // rect-1-**bottom** → rect-2-**right** route ((-7.89,16.22) →
+    // (-7.89,39.67) → (-23.98,39.67) — its bend row respread onto the
+    // rect-2-right spacing against line 4's port). Line 2 follows the
+    // red-component shift (the saved scene's note). The sheared baseline
+    // staircase stays gone; the scene is dep-free (the pin above),
+    // rule-15-clean and every route simple.
+    const GOLDEN: &str = "1:0.15,8.18 6.15,8.18 6.15,53.70 -18.35,53.70|2:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-40.01,39.67 -46.01,39.67 -46.01,53.70 -34.38,53.70|5:-7.89,16.22 -7.89,39.67 -23.98,39.67|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-15.93,8.18 -47.01,8.18 -47.01,67.72 -26.37,67.72 -26.37,61.72";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3396,87 +3550,161 @@ fn the_error_class_staircase_scene_keeps_its_bundles() {
     );
 }
 
-/// The characterized **forced-departure** set of the placement sweep (the
-/// v0.3.18 acceptance bar's dep reference): the (dx, dy) offsets of rect 3
-/// from its base placement whose scenes the strengthened rule-15 metric
-/// reads as carrying a bundle departure (outcome 2) — and which the geometry
-/// **forces**. In every one of these scenes rule 12's canonical port
-/// placement pins two neighbouring lines whose final runs are necessarily
-/// perpendicular-to-their-ports horizontal (or vertical) runs at fixed
-/// heights; the strengthened clause-1 / band clause-2 read then puts the
-/// facing at a distance that is neither one bundle spacing (outcome 1 —
-/// geometrically impossible: the after-run heights are forced) nor exempt,
-/// so the pair leaves the bundle (outcome 2 — legal, the bends being
-/// mandatory for the shortest connection). The scenes are **not** router
-/// defects: `rule15_problem` is None everywhere (no illegal spacing) and
-/// every line is routable. Four families (dx, dy = rect-3 offset):
-///
-/// * **A** (11): the twins 1/5 couple on rect-1-bottom (spacing 5.36); both
-///   final runs forced horizontal (line 1 → rect-3-right at y 53.70/54.70/
-///   55.70, line 5 → rect-2-right at y 39.67) — clause-1 facing 15.03 ≠ 5.36.
-///   dx ∈ {−16,−15,−14,−13} × dy ∈ {−20,−19,−18} **minus** (−13,−20).
-/// * **B** (2): the twins 1/5 on rect-1-bottom with line 5's far port on
-///   rect-2-**top** — clause-1 facing 27.09 ≠ 4.02. (−2,−20), (−2,−19).
-/// * **C** (20): the twins 1/8 couple on rect-3-**right** — the band clause-2
-///   read (earlier after-run vs later incoming run, overlapping, facing 13.04
-///   ≠ 5.35). dy = −7, dx ∈ {−8,−7,−6,−5,−2,−1,0,5,6,10,11,12,13,14,15,16,17,
-///   18,19,20}.
-/// * **D** (3): the twins 1/8 couple on rect-3-**bottom** — band clause-2.
-///   (16,−20), (16,−19), (17,−20).
-///
-/// The sweep's dep-scene set must equal this set **in both directions**: no
-/// uncharacterized scene may carry a departure, and no characterized scene may
-/// silently become dep-free without a note (that would mean the force argument
-/// above no longer holds and the geometry/router changed under it).
-const FORCED_DEP_SCENES: &[(f32, f32)] = &[
-    // Family A — 11 scenes (rect-1-bottom twins 1/5, clause-1 forced facing).
-    (-16.0, -20.0),
-    (-15.0, -20.0),
-    (-14.0, -20.0),
-    (-16.0, -19.0),
-    (-15.0, -19.0),
-    (-14.0, -19.0),
-    (-13.0, -19.0),
-    (-16.0, -18.0),
-    (-15.0, -18.0),
-    (-14.0, -18.0),
-    (-13.0, -18.0),
-    // Family B — 2 scenes (rect-1-bottom twins 1/5, line 5 → rect-2-top).
-    (-2.0, -20.0),
-    (-2.0, -19.0),
-    // Family C — 20 scenes (rect-3-right twins 1/8, band clause-2).
-    (-8.0, -7.0),
-    (-7.0, -7.0),
-    (-6.0, -7.0),
-    (-5.0, -7.0),
-    (-2.0, -7.0),
-    (-1.0, -7.0),
-    (0.0, -7.0),
-    (5.0, -7.0),
-    (6.0, -7.0),
-    (10.0, -7.0),
-    (11.0, -7.0),
-    (12.0, -7.0),
-    (13.0, -7.0),
-    (14.0, -7.0),
-    (15.0, -7.0),
-    (16.0, -7.0),
-    (17.0, -7.0),
-    (18.0, -7.0),
-    (19.0, -7.0),
-    (20.0, -7.0),
-    // Family D — 3 scenes (rect-3-bottom twins 1/8, band clause-2).
-    (16.0, -20.0),
-    (16.0, -19.0),
-    (17.0, -20.0),
-];
+// ---------------------------------------------------------------------------
+// The corner placement: the reported scene that used to route line 8 as a
+// 55.85-long hairpin — its rule-15-legal shortest route (the 3-bend
+// staircase) turns inside rect 1's corner quadrant, which the box-based
+// clearance tests rejected although rules 6/14 are distances.
+// ---------------------------------------------------------------------------
+
+/// The scene of the user-reported `squares.svg` placement (v0.3.18): rect 1
+/// moved to sit diagonally above rect 3 — rect 3's top-right corner region
+/// (10.53, 60.99) lies off rect 1's bottom-left corner (8.50, 32.49), and
+/// line 8 (rect 1 → rect 3)'s rule-15-legal shortest route — the 3-bend
+/// staircase (8.50,24.45) → (2.50,24.45) → (2.50,37.00) → (5.19,37.00) →
+/// (5.19,60.99), the Manhattan minimum — has to turn at (5.19, 37.00): a
+/// bend a legal 5.59 from rect 1's corner (rules 6/14 are Euclidean
+/// distances) but inside rect 1's 5-inflated clearance **box**
+/// [3.50,11.41]×[11.41,37.49]. The box-based segment tests walled the
+/// staircase off and the router fell back to a 55.85-long hairpin — the
+/// reported bug, fixed by the v0.3.19 distance semantics (see the golden
+/// History of `the_corner_placement_scene_routes_canonically`). Centers
+/// from the saved file's rect corners (`x̂ + ŵ/2` as in
+/// `quantize_squares_rebuilds_the_file_round_trip_geometry`), the same
+/// eight connections as [`saved_squares_svg_scene`].
+fn the_corner_placement_scene() -> (Vec<Rectangle>, Vec<Line>) {
+    let squares = vec![
+        rect_at(1, 16.54, 24.45, 16.08, 16.08),
+        rect_at(2, -31.995, 39.675, 16.03, 16.03),
+        rect_at(3, 2.515, 69.005, 16.03, 16.03),
+        rect_at(4, 127.54, 34.14, 16.06, 16.06),
+        rect_at(5, 178.51, 58.11, 16.0, 16.0),
+        rect_at(6, 142.235, 7.895, 16.03, 16.03),
+    ];
+    let lines = vec![
+        line(1, 3, 1),
+        line(2, 6, 5),
+        line(3, 4, 5),
+        line(4, 3, 2),
+        line(5, 1, 2),
+        line(6, 4, 6),
+        line(7, 5, 6),
+        line(8, 1, 3),
+    ];
+    (squares, lines)
+}
+
+#[test]
+fn the_corner_placement_scene_routes_canonically() {
+    // The reported scene (see [`the_corner_placement_scene`]): every line
+    // routable, the invariant set holds, and line 8 routes the staircase
+    // the placement calls for.
+    let (squares, lines) = the_corner_placement_scene();
+    let routed = route_all(&squares, &lines);
+    for r in &routed {
+        let path = r
+            .path
+            .as_ref()
+            .expect("every line routable");
+        assert_well_formed(path, &squares);
+    }
+    assert_eq!(
+        port_spacing_problem(&routed, &lines, &squares),
+        None,
+        "rule 12 violated"
+    );
+    assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
+    assert_eq!(
+        rule15_departures_of(&routed, &squares),
+        0,
+        "the scene carries a bundle departure"
+    );
+    // The golden.
+    //
+    // History (the v0.3.19 distance semantics — the rectangle-clearance
+    // tests read the rect as a Euclidean distance instead of an inflated
+    // box): the corner quadrant opens and line 8 routes the
+    // rule-15-legal **shortest** staircase to rect 3's top edge,
+    // replacing the 55.85-long 5-bend hairpin of the earlier reported
+    // picture, which the box-based tests had forced by walling off the
+    // staircase's legal corner-quadrant turn.
+    //
+    // The v0.3.20 recorded change (rule 16 — the **simple path**: a
+    // route never crosses or touches itself, its own stubs included;
+    // enforced in the A\* search and in every validator): the reported
+    // 1-unit zig above rect 1 (line 5) is **gone** — it was a
+    // self-crossing route: its run (17.54,11.41) → (-12.02,11.41)
+    // crossed the line's own exit stub (16.54,16.41) → (16.54,10.41) at
+    // (16.54,11.41), enclosing a 1×1 loop above rect 1 — 75.11 long /
+    // 5 bends where a plain route between the same ports is shorter
+    // (the rule-7 length violation the user reported; the old golden
+    // blessed the zig as "the keeping-first ranking", but rule 15's
+    // keeping-first was never meant to sanction a self-crossing route —
+    // among **simple** routes the ranking stands). Line 5 is now the
+    // 2-bend Z (rect-1-left → rect-2-right): (8.50,21.77) →
+    // (-2.86,21.77) → (-2.86,37.00) → (-23.98,37.00), 47.71 long, and
+    // its two bends keep the 5.36 rect-1-left bundle spacing against
+    // line 8's bends — lines 5/8 form that bundle now (ports
+    // 21.77/27.13; line 8's rect-1 port respread from 24.45 to 27.13).
+    // Line 8 keeps its 3-bend staircase (its bend (5.19,37.00) still
+    // keeps the 5.35 spacing against line 4's bend on the rect-3-top
+    // bundle). Line 2 follows the red-component shift (the saved
+    // scene's note). The scene is dep-free, rule-12/15-clean, and every
+    // route is simple.
+    const GOLDEN: &str = "1:16.54,32.49 16.54,69.01 10.53,69.01|2:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -0.16,42.35 -0.16,60.99|5:8.50,21.77 -2.86,21.77 -2.86,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:8.50,27.13 2.50,27.13 2.50,37.00 5.19,37.00 5.19,60.99";
+    assert_eq!(
+        routes_golden(&routed),
+        GOLDEN,
+        "the corner-placement scene's routes changed"
+    );
+}
+
+/// Rule 16's dedicated regression scene: the corner-placement scene's
+/// **blue component** — rects 1–3 and lines 1/4/5/8, the minimal subset
+/// of the reported scene the old router looped on (the subset probe
+/// found no smaller looping family inside it). The old router emitted
+/// the self-crossing 75.11-long 5-bend route for line 5 here — the 1×1
+/// loop above rect 1: its run (17.54,11.41) → (-12.02,11.41) crossed
+/// the line's own exit stub (16.54,16.41) → (16.54,10.41) at
+/// (16.54,11.41). Rule 16 (the simple path) is now a hard constraint of
+/// the A\* search and every validator: this scene routes fully and
+/// simply — line 5 takes the 2-bend Z (rect-1-left → rect-2-right) the
+/// looped route was hiding, and lines 5/8 keep their rect-1-left bundle
+/// (ports 21.77/27.13).
+#[test]
+fn the_old_looping_subset_routes_simply() {
+    let (sq, lines) = the_corner_placement_scene();
+    let squares: Vec<Rectangle> = sq.iter().filter(|s| s.id <= 3).cloned().collect();
+    let ls: Vec<Line> = lines
+        .iter()
+        .filter(|l| matches!(l.id, 1 | 4 | 5 | 8))
+        .copied()
+        .collect();
+    let routed = route_all(&squares, &ls);
+    assert!(
+        routed.iter().all(|r| r.path.is_some()),
+        "every line of the old looping subset must be routable"
+    );
+    for r in &routed {
+        let path = r.path.as_ref().expect("every line routable");
+        assert_well_formed(path, &squares); // includes the rule-16 simplicity gate
+    }
+    assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
+    // The golden: the fixed picture (recorded from the rule-16 router).
+    const GOLDEN: &str = "1:16.54,32.49 16.54,69.01 10.53,69.01|4:-23.98,42.35 -0.16,42.35 -0.16,60.99|5:8.50,21.77 -2.86,21.77 -2.86,37.00 -23.98,37.00|8:8.50,27.13 2.50,27.13 2.50,37.00 5.19,37.00 5.19,60.99";
+    assert_eq!(
+        routes_golden(&routed),
+        GOLDEN,
+        "the old looping subset's routes changed"
+    );
+}
 
 /// Sort a dep-scene list deterministically (dx then dy) for set comparison.
 fn sort_dep_scenes(v: &mut [(f32, f32)]) {
     v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
 }
 
-/// The placement sweep (the acceptance sweep, ~110s): rect 3's placement over
+/// The placement sweep (the acceptance sweep, ~210s): rect 3's placement over
 /// a 41×56 grid around the user's placement — every scene routed and checked.
 /// Rect 3 moves in **1.0 steps from its base placement** so every edge stays a
 /// 2-decimal value — a fixed point of the reader's quantization (the router
@@ -3484,23 +3712,35 @@ fn sort_dep_scenes(v: &mut [(f32, f32)]) {
 /// it 3-decimal edges made the far-end ports fall off the checker's edges and
 /// corrupted the first sweep run).
 ///
-/// The v0.3.18 acceptance bar (the strengthened rule-15 metric):
-/// * **hard gates** — `rule15_problem` None (no illegal after-bend distance)
-///   and every line routable in **every** scene;
-/// * **dep** — the dep-scene set equals exactly the characterized
-///   forced-departure set [`FORCED_DEP_SCENES`] (the strengthened metric now
-///   counts the legal outcome-2 departures that rule-12 port placement forces;
-///   counting those as failures would conflate a router defect with a
-///   requirement-forced outcome). Set equality runs in both directions.
+/// The acceptance bar: **hard gates** — `rule15_problem` None (no illegal
+/// after-bend distance), every route **simple** (rule 16, rule-16 count
+/// folded into the hard gate) and every line routable in **every** scene —
+/// and **dep-free**: no scene of the grid may carry a bundle departure.
+///
+/// The dep-free bar retires the v0.3.18 "forced-departure" characterization
+/// (the families A–D the sweep then pinned in a const): the force argument
+/// never held — every dep scene was a **search artifact** the bounded repair
+/// could not reach past. Family D's dep came from the inflated-box clearance
+/// tests walling off the corner quadrants (v0.3.19's Euclidean-distance
+/// clearance removed it); families A/B's dep-free pictures sit behind a
+/// re-pinning of the departing pair that only the dep picture's **own**
+/// choices reach (the dep-standing second pass of [`route_component`]);
+/// family C's sits past rank 64 in the departing pair's candidate order —
+/// beyond the slice a shared budget leaves — and needs the dep-pass budget's
+/// full per-pair space ([`REPAIR_BUDGET_DEP_PASS`]). The empty set is the
+/// tripwire: a dep reappearing on this grid means the bounded search lost
+/// reachability again (or the geometry grew a genuine force — which a
+/// per-scene force argument would then have to earn, not a const).
 ///
 /// Run with `cargo test --ignored`.
 #[test]
 #[ignore]
-fn the_rect3_placement_sweep_is_rule15_clean_with_only_forced_departures() {
+fn the_rect3_placement_sweep_is_rule15_clean_and_departure_free() {
     let (base_sq, lines) = the_updated_disk_squares_scene();
     let base = base_sq[2].center; // (-6.365, 73.705): edges at 2-decimal values
     let mut hard_scenes = 0usize;
     let mut unroutable_scenes = 0usize;
+    let mut non_simple_scenes = 0usize;
     let mut dep_scenes: Vec<(f32, f32)> = Vec::new();
     for i in 0..41 {
         let dx = -20.0 + i as f32;
@@ -3512,6 +3752,13 @@ fn the_rect3_placement_sweep_is_rule15_clean_with_only_forced_departures() {
             if routed.iter().any(|r| r.path.is_none()) {
                 unroutable_scenes += 1;
             }
+            if routed.iter().any(|r| {
+                r.path
+                    .as_ref()
+                    .is_some_and(|p| !path_self_clear(p))
+            }) {
+                non_simple_scenes += 1;
+            }
             if rule15_problem(&routed, &squares).is_some() {
                 hard_scenes += 1;
             }
@@ -3520,34 +3767,40 @@ fn the_rect3_placement_sweep_is_rule15_clean_with_only_forced_departures() {
             }
         }
     }
-    // Hard gates: rule-15-clean and fully routable everywhere.
-    assert_eq!(
-        (hard_scenes, unroutable_scenes),
-        (0, 0),
-        "the sweep found scenes with hard rule-15 violations / unroutable lines"
-    );
-    // Dep-set equality: exactly the characterized forced-departure set.
-    let mut expected = FORCED_DEP_SCENES.to_vec();
-    sort_dep_scenes(&mut expected);
     sort_dep_scenes(&mut dep_scenes);
+    // Hard gates: rule-15-clean, fully routable and rule-16-simple
+    // (rule 16 — the simple path) everywhere.
     assert_eq!(
-        dep_scenes, expected,
-        "the sweep's dep-scene set differs from the characterized forced set"
+        (hard_scenes, unroutable_scenes, non_simple_scenes),
+        (0, 0, 0),
+        "the sweep found scenes with hard rule-15 violations / unroutable lines / non-simple routes"
+    );
+    // Dep-free everywhere: the empty set is the bar (see the header —
+    // every former "forced" family was a search artifact the repair now
+    // reaches; a dep reappearing means the reachability broke again).
+    assert!(
+        dep_scenes.is_empty(),
+        "the sweep found dep scenes at {dep_scenes:?} — the dep-free characterization broke"
     );
 }
 
 /// The reduced sweep (the fast CI guard, a few seconds): the placement grid
-/// sampled at the historically hard positions — the forced-departure families'
-/// points on this grid and their neighbours, and the user's own placement
-/// ((0,0)). Every scene is fully routable, rule-12/15-clean, and its dep status
-/// matches the characterized forced set restricted to this grid: the family-A
-/// points (−13,−19), (−13,−18) and the family-D points (16,−20), (16,−19) are
-/// dep scenes by characterization; **everything else on the sample grid must be
-/// dep-free**. The full 2296-scene acceptance is
-/// [`the_rect3_placement_sweep_is_rule15_clean_with_only_forced_departures`]
+/// sampled around the historically hard positions — the user's own placement
+/// ((0,0)) and the neighbourhood of the former "forced-departure" families —
+/// and demands **every** scene fully routable, rule-12/15-clean, every
+/// route **simple** (rule 16), and
+/// **dep-free**: no dep at all on this grid. The families' dep was a search
+/// artifact, never a property of the geometry: the family-A scenes (the last
+/// dep-free blockers on this grid, (−13,−19)/(−13,−18)) are dep-free under
+/// the dep-standing second pass of [`route_component`], and the family-D
+/// scenes ((16,−20)/(16,−19)) have been dep-free since v0.3.19 — the
+/// Euclidean-distance clearance opened the rectangle corner quadrants and
+/// the twins 1/8 keep their bundle on the routes the inflated-box tests had
+/// walled off. The full 2296-scene acceptance is
+/// [`the_rect3_placement_sweep_is_rule15_clean_and_departure_free`]
 /// (run with `--ignored`).
 #[test]
-fn the_rect3_placement_sweep_sample_is_rule15_clean_with_only_forced_departures() {
+fn the_rect3_placement_sweep_sample_is_rule15_clean_and_departure_free() {
     let (base_sq, lines) = the_updated_disk_squares_scene();
     let base = base_sq[2].center;
     let dxs = [-20.0, -13.0, -9.0, 0.0, 9.0, 15.0, 16.0];
@@ -3563,6 +3816,7 @@ fn the_rect3_placement_sweep_sample_is_rule15_clean_with_only_forced_departures(
                 routed.iter().all(|r| r.path.is_some()),
                 "scene {scene}: an unroutable line"
             );
+            assert_all_simple(&routed); // rule 16 — every route simple
             assert_eq!(
                 port_spacing_problem(&routed, &lines, &squares),
                 None,
@@ -3578,21 +3832,26 @@ fn the_rect3_placement_sweep_sample_is_rule15_clean_with_only_forced_departures(
             }
         }
     }
-    // The sample grid's dep set == the characterized forced set on this grid:
-    // family A (−13,−19)/(−13,−18) and family D (16,−20)/(16,−19). (−13,−20)
-    // is **not** forced (the family-A rectangle is missing its (−13,−20)
-    // corner), and no other sample point couples a forced pair.
-    let mut expected = vec![
-        (-13.0, -19.0),
-        (-13.0, -18.0),
-        (16.0, -20.0),
-        (16.0, -19.0),
-    ];
-    sort_dep_scenes(&mut expected);
+    // The sample grid is dep-free **everywhere**: the dep was a search
+    // artifact all along, never a property of the geometry. The family-A
+    // points (−13,−19)/(−13,−18) — the last dep blockers on this grid —
+    // are dep-free under the dep-standing second pass of
+    // [`route_component`]: the departing pairs re-pinned from the dep
+    // picture's own choices, dividing the whole budget, reach the legal
+    // dep-free picture the greedy dynamics never found. The family-D
+    // points (16,−20)/(16,−19) became dep-free in v0.3.19: the
+    // Euclidean-distance clearance (rules 6/14's own wording, replacing
+    // the inflated-box tests) opens the rectangle corner quadrants, and
+    // the twins 1/8 keep their bundle on the routes the box semantics had
+    // walled off. The empty expectation is the tripwire: a dep reappearing
+    // on this grid means the bounded search lost reachability again (or
+    // the geometry grew a genuine force — which the full sweep's
+    // characterization would then have to earn, scene by scene).
+    let expected: Vec<(f32, f32)> = vec![];
     sort_dep_scenes(&mut dep_scenes);
     assert_eq!(
         dep_scenes, expected,
-        "the sample sweep's dep-scene set differs from the characterized forced set"
+        "the sample sweep found dep scenes — the dep-free characterization broke"
     );
 }
 
@@ -3739,4 +3998,3 @@ fn the_two_phase_route_line_keeps_first_and_falls_back_only_when_keeping_fails()
         "no pinned pair showed the keeping phase failing into the weighted fallback"
     );
 }
-

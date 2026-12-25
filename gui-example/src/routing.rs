@@ -70,8 +70,9 @@
 //!    Already-routed lines and the rectangles are obstacles: a path may
 //!    not come within [`LINE_CLEARANCE`] of any other line (rule 5) or
 //!    within [`RECT_CLEARANCE`] of any rectangle edge (rule 6 — the
-//!    connecting stub is exempt from its *own* rectangle's band, rule
-//!    1), and may never cross one; no bend sits within [`RECT_CLEARANCE`]
+//!    connecting stub is exempt from its *own* rectangle's clearance
+//!    zone, rule 1), and may never cross one; no bend sits within
+//!    [`RECT_CLEARANCE`]
 //!    of any rectangle edge (rule 14). Every bend a hop places must also
 //!    keep the **rule-15** spacing of every **neighbouring** same-direction
 //!    bend of the routed lines whose line shares a `(rectangle, edge)`
@@ -141,12 +142,14 @@
 //!    never displaced by a non-canonical one), then — among canonical
 //!    results — by the dashed-line count, then by the total length. When
 //!    the best is still imperfect (fully routed but non-canonical, or
-//!    canonical but dashing lines), a bounded **repair** re-pins pairs
-//!    of lines that share a group of the best fully-routed configuration
-//!    (candidates in the router's own trial-bound order), re-routes them
-//!    on the re-spaced board, and takes the first fully-routed canonical
-//!    candidate it finds ([`REPAIR_BUDGET`], deterministic, no
-//!    randomness).
+//!    canonical but dashing lines), or the best still carries a rule-15
+//!    departure, a bounded **repair** re-pins pairs of lines — the pairs
+//!    sharing a group of the best fully-routed configuration, then the
+//!    pairs carrying the departure (candidates in the router's own
+//!    trial-bound order, the budget sliced per pair so one pair cannot
+//!    starve the others), re-routes them on the re-spaced board, and
+//!    takes the first fully-routed canonical candidate it finds
+//!    ([`REPAIR_BUDGET`], deterministic, no randomness).
 //!
 //! A line whose every edge pair fails is **unroutable**
 //! ([`RoutedLine::path`] is `None`): the app draws it as a dashed
@@ -159,8 +162,8 @@
 //!   edges ± [`RECT_CLEARANCE`] and the *routed* lines' coordinates ±
 //!   [`LINE_CLEARANCE`] — a path hugging a rectangle **corner**
 //!   diagonally is only representable on the grid's axis-aligned lines
-//!   (the AABB obstacle test is likewise slightly conservative at
-//!   corners).
+//!   (the obstacle test itself reads the true Euclidean distance, so
+//!   the grid is the only corner approximation left).
 //! - The rule-3 violation count inside A\* is approximated per hop (a
 //!   short hop that turns into its own segment counts; collinear hops
 //!   merge into the run before them) — the weight is small enough
@@ -241,11 +244,13 @@ pub(crate) const LINE_CLEARANCE: f32 = 1.0;
 
 /// The minimum clearance a routed line keeps to every **rectangle
 /// edge** (rule 6, SVG units): a path may not come closer than this to
-/// any rectangle (inflated by this amount it becomes an obstacle) and
-/// may never cross an edge. The one exception is the connecting stub
-/// leaving a port on the rectangle's own edge (rule 1 — the line must
-/// touch that edge). Rule 14 uses the same distance for bends: no bend
-/// sits within this much of any rectangle edge.
+/// any rectangle — the rect plus its clearance zone, read as a
+/// **Euclidean distance** ([`seg_near_rect`]/[`point_near_rect`]), not
+/// as an inflated box — and may never cross an edge. The one exception
+/// is the connecting stub leaving a port on the rectangle's own edge
+/// (rule 1 — the line must touch that edge). Rule 14 uses the same
+/// distance for bends: no bend sits within this much of any rectangle
+/// edge.
 pub(crate) const RECT_CLEARANCE: f32 = 5.0;
 
 /// The minimum distance between two bends (rule 3, SVG units) —
@@ -258,16 +263,16 @@ pub(crate) const MIN_BEND_DIST: f32 = 5.0;
 /// from the port on the rectangle's edge, straight out along the edge
 /// normal, to the first grid node (the stub tip). It is longer than the
 /// rectangle clearance ([`RECT_CLEARANCE`] + [`LINE_CLEARANCE`]) so the
-/// stub tip always sits strictly outside the rectangle's inflated
-/// obstacle band — and at least [`MIN_BEND_DIST`] from the edge, so a
-/// bend right at the tip still satisfies rule 14.
+/// stub tip always sits strictly outside the rectangle's clearance
+/// zone — and at least [`MIN_BEND_DIST`] from the edge, so a bend right
+/// at the tip still satisfies rule 14.
 pub(crate) const STUB: f32 = RECT_CLEARANCE + LINE_CLEARANCE;
 
 /// Tolerance for the clearance comparisons: a distance of exactly the
-/// required clearance (two parallel stubs in adjacent slots, a path
-/// hugging an inflated obstacle, a bend [`RECT_CLEARANCE`] from an edge)
-/// counts as *clear* — the rule is "at least this much", and float
-/// arithmetic must not reject the exactly-allowed case.
+/// required clearance (two parallel stubs in adjacent slots, a segment
+/// grazing a rectangle's clearance zone, a bend [`RECT_CLEARANCE`] from
+/// an edge) counts as *clear* — the rule is "at least this much", and
+/// float arithmetic must not reject the exactly-allowed case.
 const EPS: f32 = 1e-3;
 
 /// The A\* cost packs the bend count into the path length: the cost is
@@ -376,8 +381,8 @@ fn quantize_squares(squares: &[Rectangle]) -> Vec<Rectangle> {
 /// One line's candidate port on one edge of one of its endpoint
 /// rectangles: the point on the edge, the outward normal, and the stub
 /// tip (the port pushed [`STUB`] units along the normal — the first node
-/// of the routed path, guaranteed outside the rectangle's inflated
-/// obstacle band).
+/// of the routed path, guaranteed outside the rectangle's clearance
+/// zone).
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Port {
     /// The edge the port sits on (0 = left, 1 = right, 2 = bottom,
@@ -565,24 +570,43 @@ fn slot_port(slots: &[SlotPort], line_id: u32) -> Option<Port> {
 // Geometry helpers (the obstacle tests)
 // ---------------------------------------------------------------------------
 
-/// True when the closed segment `p`–`q` passes through the **interior**
-/// of the rect `r` inflated by `inflate` (the inflated box shrunk by
-/// [`EPS`] first, so a segment that only *grazes* the inflated boundary
-/// — the exactly-`inflate`-away case — counts as clear).
-fn seg_hits_rect(p: egui::Pos2, q: egui::Pos2, r: egui::Rect, inflate: f32) -> bool {
-    let min = egui::vec2(r.min.x - inflate + EPS, r.min.y - inflate + EPS);
-    let max = egui::vec2(r.max.x + inflate - EPS, r.max.y + inflate - EPS);
-    seg_hits_aabb(p, q, min, max)
+/// True when the closed segment `p`–`q` violates the rectangle clearance
+/// of the **solid** rect `r`: it crosses the rect itself, or comes within
+/// [`RECT_CLEARANCE`] of it — rule 6's clearance read as the true
+/// Euclidean distance. The obstacle is the rect plus its clearance zone
+/// (the rect Minkowski-summed with the clearance disc), **not** the
+/// rect's inflated box: a segment turning in a corner quadrant at
+/// Euclidean ≥ `RECT_CLEARANCE` from the rect stays clear even when its
+/// AABB sits inside the inflated box. The test is
+/// `hypot(gap_x, gap_y) < RECT_CLEARANCE − EPS`, `gap_x`/`gap_y` the
+/// per-axis gaps between the segment's AABB and the solid rect (0 where
+/// an axis overlaps): for an **axis-aligned** segment outside the solid
+/// rect this *is* the Euclidean distance from the segment to the rect
+/// (and to its edges); a diagonal segment's AABB gaps understate that
+/// distance, so the test can only over-report violations for it (never
+/// under-report — and the router only feeds it axis-aligned segments).
+/// The grazing convention holds: a segment exactly `RECT_CLEARANCE` away
+/// counts as clear (the [`EPS`] sits on the violation side).
+fn seg_near_rect(p: egui::Pos2, q: egui::Pos2, r: egui::Rect) -> bool {
+    // Crossing the solid rect itself is always a violation.
+    if seg_hits_aabb(p, q, r.min.to_vec2(), r.max.to_vec2()) {
+        return true;
+    }
+    let gap_x = (r.min.x - p.x.max(q.x)).max(p.x.min(q.x) - r.max.x).max(0.0);
+    let gap_y = (r.min.y - p.y.max(q.y)).max(p.y.min(q.y) - r.max.y).max(0.0);
+    gap_x.hypot(gap_y) < RECT_CLEARANCE - EPS
 }
 
-/// True when the point is strictly inside the rect `r` inflated by
-/// `inflate` (the [`EPS`]-shrunk test — a point on the inflated boundary
-/// is outside).
-fn point_hits_rect(p: egui::Pos2, r: egui::Rect, inflate: f32) -> bool {
-    p.x > r.min.x - inflate + EPS
-        && p.x < r.max.x + inflate - EPS
-        && p.y > r.min.y - inflate + EPS
-        && p.y < r.max.y + inflate - EPS
+/// True when the point `p` violates the rectangle clearance of the
+/// **solid** rect `r` as a grid node (a bend the path may stand on): it
+/// lies strictly inside the rect itself, or within [`RECT_CLEARANCE`] of
+/// one of its edges ([`point_near_rect_edge`] — rule 14's distance
+/// read). The inside clause keeps the nodes deep inside a large rect
+/// illegal — [`point_near_rect_edge`] alone would pass a point ≥
+/// `RECT_CLEARANCE` from every edge that still sits **inside** the rect.
+fn point_near_rect(p: egui::Pos2, r: egui::Rect) -> bool {
+    (p.x > r.min.x && p.x < r.max.x && p.y > r.min.y && p.y < r.max.y)
+        || point_near_rect_edge(p, r)
 }
 
 /// The slab test: true when the closed segment `p`–`q` intersects the
@@ -658,26 +682,156 @@ fn cross(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> f32 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
+/// True when the two axis-aligned closed segments `p`–`q` and `r`–`s`
+/// intersect or touch anywhere (the interval-overlap read: parallel
+/// segments on one line whose spans overlap, a crossing pair whose
+/// coordinates meet — touching counts, the distance-0 reads rule 16's
+/// T-touch ban).
+fn seg_touches(p: egui::Pos2, q: egui::Pos2, r: egui::Pos2, s: egui::Pos2) -> bool {
+    let p_vert = (p.x - q.x).abs() < EPS;
+    let r_vert = (r.x - s.x).abs() < EPS;
+    if p_vert && r_vert {
+        // Both vertical: one line, overlapping spans.
+        (p.x - r.x).abs() < EPS
+            && p.y.min(q.y) <= r.y.max(s.y) + EPS
+            && r.y.min(s.y) <= p.y.max(q.y) + EPS
+    } else if !p_vert && !r_vert {
+        // Both horizontal: one line, overlapping spans.
+        (p.y - r.y).abs() < EPS
+            && p.x.min(q.x) <= r.x.max(s.x) + EPS
+            && r.x.min(s.x) <= p.x.max(q.x) + EPS
+    } else {
+        // One vertical, one horizontal: the crossing point must lie on
+        // both segments.
+        let (vx, vy0, vy1) = if p_vert {
+            (p.x, p.y.min(q.y), p.y.max(q.y))
+        } else {
+            (r.x, r.y.min(s.y), r.y.max(s.y))
+        };
+        let (hy, hx0, hx1) = if p_vert {
+            (r.y, r.x.min(s.x), r.x.max(s.x))
+        } else {
+            (p.y, p.x.min(q.x), p.x.max(q.x))
+        };
+        vx >= hx0 - EPS && vx <= hx1 + EPS && hy >= vy0 - EPS && hy <= vy1 + EPS
+    }
+}
+
+/// Rule 16: true when the polyline `path` is a **simple** path — it
+/// never crosses or touches itself, its own stubs (the first and last
+/// segments, the rectangle connections) included. Every pair of
+/// segments is scanned: adjacent segments may share only their common
+/// endpoint (a collinear overlap — the walk retracing itself — is not
+/// that), every other pair must neither intersect nor touch (a T-touch,
+/// an endpoint of one run landing inside another run, is illegal — the
+/// distance between a line and itself is 0, and rules 4/5/6 never read
+/// a line against its own runs). The segments are axis-aligned (the
+/// router's invariant), so the test is the interval-overlap read
+/// [`seg_touches`].
+fn path_self_clear(path: &[egui::Pos2]) -> bool {
+    let n = path.len();
+    if n < 2 {
+        return true;
+    }
+    for i in 0..n - 1 {
+        let (p, q) = (path[i], path[i + 1]);
+        for j in (i + 1)..(n - 1) {
+            let (r, s) = (path[j], path[j + 1]);
+            if j == i + 1 {
+                // Adjacent: the shared endpoint is legal; only a
+                // collinear overlap over a positive length is not (the
+                // spike-back the search's U-turn skip never places —
+                // the test keeps the helper honest on any path).
+                let both_vert = (p.x - q.x).abs() < EPS && (r.x - s.x).abs() < EPS;
+                let both_horiz = (p.y - q.y).abs() < EPS && (r.y - s.y).abs() < EPS;
+                if both_vert && (p.x - r.x).abs() < EPS {
+                    let lo = p.y.min(q.y).max(r.y.min(s.y));
+                    let hi = p.y.max(q.y).min(r.y.max(s.y));
+                    if hi > lo + EPS {
+                        return false;
+                    }
+                } else if both_horiz && (p.y - r.y).abs() < EPS {
+                    let lo = p.x.min(q.x).max(r.x.min(s.x));
+                    let hi = p.x.max(q.x).min(r.x.max(s.x));
+                    if hi > lo + EPS {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            if seg_touches(p, q, r, s) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The search-side rule-16 test of one candidate hop `p`→`q` (the A\*
+/// hop placement): the hop must not cross or touch the walk so far
+/// (`walk_segs`, in walk order — the expanding state's cached segments)
+/// or either stub (`stub_a_seg` the port→tip start stub,
+/// `stub_b_seg` the tip→port goal stub). The adjacency exemptions
+/// mirror [`path_self_clear`]: the walk's **last** segment ends at the
+/// hop's start point `p` (the hop continues it — skipped); the **first**
+/// hop starts at the first stub's tip (skipping the start stub — it can
+/// touch only there: the retrace direction is ruled out by the U-turn
+/// skip and the outward continuation shares only the tip); the hop
+/// **into the goal** ends at the last stub's tip (skipping the goal
+/// stub — the arrival connection; a hop that would overlap it comes
+/// from the port side, arrives in the ruled-out arrival direction, and
+/// its escapes touch the stub and die here). Everything else is the
+/// [`seg_touches`] read: a crossing **or a touch** (the distance-0
+/// T-touch) rules the hop out.
+fn hop_simple(
+    walk_segs: &[(egui::Pos2, egui::Pos2)],
+    stub_a_seg: [egui::Pos2; 2],
+    stub_b_seg: [egui::Pos2; 2],
+    p: egui::Pos2,
+    q: egui::Pos2,
+    first: bool,
+    into_goal: bool,
+) -> bool {
+    let n = walk_segs.len();
+    for (i, &(a, b)) in walk_segs.iter().enumerate() {
+        if i + 1 == n {
+            break; // the last segment ends at `p` — adjacent, legal
+        }
+        if seg_touches(p, q, a, b) {
+            return false;
+        }
+    }
+    if !first && seg_touches(p, q, stub_a_seg[0], stub_a_seg[1]) {
+        return false;
+    }
+    if !into_goal && seg_touches(p, q, stub_b_seg[0], stub_b_seg[1]) {
+        return false;
+    }
+    true
+}
+
 // ---------------------------------------------------------------------------
 // The router
 // ---------------------------------------------------------------------------
 
-/// The obstacle set one line is routed against: every rectangle
-/// (inflated by [`RECT_CLEARANCE`] — rule 6: the line may not come
-/// within the rectangle clearance of any rectangle edge) and the
-/// polylines of the already-routed lines (rule 5: a line may not come
-/// within [`LINE_CLEARANCE`] of another line, and may never cross or
-/// overlap one). Unroutable lines are **not** obstacles.
+/// The obstacle set one line is routed against: every rectangle (rule 6:
+/// the line may not come within [`RECT_CLEARANCE`] of any rectangle
+/// edge — the rect read as a **Euclidean distance**, [`seg_near_rect`],
+/// not as an inflated box) and the polylines of the already-routed lines
+/// (rule 5: a line may not come within [`LINE_CLEARANCE`] of another
+/// line, and may never cross or overlap one). Unroutable lines are
+/// **not** obstacles.
 ///
 /// The obstacle geometry is **precomputed once per construction** (the
 /// per-node ray scan of the A\* runs it thousands of times per route):
-/// the rectangles as their [`seg_hits_rect`] test bands (the inflated,
-/// [`EPS`]-shrunk boxes), and the routed polylines flattened into
-/// segments — the segment-distance test runs only when the hop's and
-/// the segment's AABBs are not separated by at least the clearance on
-/// either axis (the separating-axis gap proves the distance, so the
-/// pruned pairs are exactly the clear ones — the test result is
-/// unchanged).
+/// the routed polylines flattened into segments — the segment-distance
+/// test runs only when the hop's and the segment's AABBs are not
+/// separated by at least the clearance on either axis (the
+/// separating-axis gap proves the distance, so the pruned pairs are
+/// exactly the clear ones — the test result is unchanged). The
+/// rectangle test runs per rectangle behind a separating-axis prefilter
+/// of the same kind (a gap ≥ the clearance on either axis proves the
+/// Euclidean distance ≥ the clearance).
 struct Obstacles<'a> {
     /// Every rectangle of the document.
     rects: &'a [Rectangle],
@@ -697,10 +851,6 @@ struct Obstacles<'a> {
     /// equal neighbouring gaps, rule 12). Built once here (the routed list
     /// only grows), the candidate line's own port is checked against it.
     edge_ports: Vec<((u32, usize), Vec<f32>)>,
-    /// The rectangles as their `seg_hits_rect` bands: the `(min, max)`
-    /// corner pairs of the inflated, [`EPS`]-shrunk boxes — the slab
-    /// test [`seg_clear`] runs per rectangle.
-    rect_bands: Vec<(egui::Vec2, egui::Vec2)>,
     /// The routed polylines flattened into their segments, each with
     /// its AABB — the [`seg_clear`] pre-filter (see there).
     segs: Vec<RoutedSeg>,
@@ -732,35 +882,18 @@ struct RoutedSeg {
 }
 
 impl<'a> Obstacles<'a> {
-    /// Build the obstacle set: the flattened routed segments and the
-    /// precomputed rectangle bands (see the struct docs). `frozen` is
-    /// the number of leading `routed` entries that are frozen carryover
-    /// routes (see the field docs) — they bind their clearance like any
-    /// routed line, but they stay out of the grid's hug coordinates;
-    /// [`route_pass`] passes the component's frozen count, the unit
-    /// tests pass 0.
+    /// Build the obstacle set: the flattened routed segments (see the
+    /// struct docs). `frozen` is the number of leading `routed` entries
+    /// that are frozen carryover routes (see the field docs) — they bind
+    /// their clearance like any routed line, but they stay out of the
+    /// grid's hug coordinates; [`route_pass`] passes the component's
+    /// frozen count, the unit tests pass 0.
     fn new(
         rects: &'a [Rectangle],
         routed: &'a [(u32, Vec<egui::Pos2>)],
         bends: &'a [Rule15Bend],
         frozen: usize,
     ) -> Self {
-        let rect_bands = rects
-            .iter()
-            .map(|r| {
-                let rect = r.rect();
-                (
-                    egui::vec2(
-                        rect.min.x - RECT_CLEARANCE + EPS,
-                        rect.min.y - RECT_CLEARANCE + EPS,
-                    ),
-                    egui::vec2(
-                        rect.max.x + RECT_CLEARANCE - EPS,
-                        rect.max.y + RECT_CLEARANCE - EPS,
-                    ),
-                )
-            })
-            .collect();
         let mut segs = Vec::new();
         let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
         for (_, poly) in routed {
@@ -791,24 +924,30 @@ impl<'a> Obstacles<'a> {
             routed,
             bends,
             edge_ports,
-            rect_bands,
             segs,
             frozen,
         }
     }
 
-    /// True when the segment `p`–`q` may carry routed line: clear of
-    /// every rectangle's inflated band (the [`EPS`]-shrunk interior
-    /// test) and at least [`LINE_CLEARANCE`] away from every routed
-    /// polyline.
+    /// True when the segment `p`–`q` may carry routed line: at least
+    /// [`RECT_CLEARANCE`] from every rectangle — the Euclidean-distance
+    /// read [`seg_near_rect`] — and at least [`LINE_CLEARANCE`] away
+    /// from every routed polyline.
     fn seg_clear(&self, p: egui::Pos2, q: egui::Pos2) -> bool {
-        // The rectangles: the precomputed inflated bands (the
-        // `seg_hits_rect` test, slab by slab).
-        if self
-            .rect_bands
-            .iter()
-            .any(|&(min, max)| seg_hits_aabb(p, q, min, max))
-        {
+        // The rectangles: the separating-axis prefilter first — a gap
+        // of at least the clearance between the hop's AABB and the rect
+        // on either axis proves the Euclidean distance ≥ the clearance
+        // (a violation needs hypot(gap_x, gap_y) < the clearance) — so
+        // the exact distance test only runs on the rects that can
+        // matter.
+        let (hx0, hx1) = (p.x.min(q.x), p.x.max(q.x));
+        let (hy0, hy1) = (p.y.min(q.y), p.y.max(q.y));
+        if self.rects.iter().any(|r| {
+            let rect = r.rect();
+            let gap_x = (rect.min.x - hx1).max(hx0 - rect.max.x);
+            let gap_y = (rect.min.y - hy1).max(hy0 - rect.max.y);
+            gap_x.max(gap_y) < RECT_CLEARANCE - EPS && seg_near_rect(p, q, rect)
+        }) {
             return false;
         }
         // The routed lines: the flattened segments with the separating-
@@ -817,8 +956,6 @@ impl<'a> Obstacles<'a> {
         // segments at least that far apart (the Euclidean distance is
         // never smaller than the axis gaps), so the pruned pairs are
         // exactly the clear ones and the test result is unchanged.
-        let (hx0, hx1) = (p.x.min(q.x), p.x.max(q.x));
-        let (hy0, hy1) = (p.y.min(q.y), p.y.max(q.y));
         self.segs.iter().all(|s| {
             let gap_x = (s.x0 - hx1).max(hx0 - s.x1);
             let gap_y = (s.y0 - hy1).max(hy0 - s.y1);
@@ -830,15 +967,16 @@ impl<'a> Obstacles<'a> {
     /// True when the **stub** of the port `port` (the fixed segment from
     /// the port point to the stub tip) may carry routed line: it is
     /// exempt from the clearance of the rectangle it exits (`exit_rect`
-    /// — the connection itself lives inside that band) but must stay
-    /// clear of every other rectangle and of every routed polyline.
+    /// — the connection itself lives inside that rectangle's clearance
+    /// zone) but must stay clear of every other rectangle and of every
+    /// routed polyline.
     fn stub_clear(&self, port: &Port, exit_rect: u32) -> bool {
         let (p, q) = (port.point, port.tip);
         !self
             .rects
             .iter()
             .filter(|r| r.id != exit_rect)
-            .any(|r| seg_hits_rect(p, q, r.rect(), RECT_CLEARANCE))
+            .any(|r| seg_near_rect(p, q, r.rect()))
             && self
                 .routed
                 .iter()
@@ -1514,6 +1652,30 @@ fn rule15_bend_verdict(
 /// settled best with any departure left sends the repair looking for the
 /// keeping arrangement.
 fn rule15_departures_of(routed: &[RoutedLine], squares: &[Rectangle]) -> usize {
+    let (all, edge_ports) = rule15_coupling_table(routed, squares);
+    let mut count = 0usize;
+    for (i, (_, q)) in all.iter().enumerate() {
+        for (_, b) in all.iter().skip(i + 1) {
+            let Some((ok, sp)) = rule15_pair_verdict(q, b, &edge_ports) else {
+                continue; // exempt pair — never departs
+            };
+            if !ok || sp > 0 {
+                count += 1; // outcome 2 (or the hard band rule): counted
+            }
+        }
+    }
+    count
+}
+
+/// The rule-15 **coupling table** of a routed picture: every bend of every
+/// routed line with its line's id, plus the routed lines' ports per
+/// (rectangle, edge) — the neighbouring scope (the same table
+/// [`Obstacles`] builds). [`rule15_departures_of`] and
+/// [`rule15_departing_line_pairs`] read the same table.
+fn rule15_coupling_table(
+    routed: &[RoutedLine],
+    squares: &[Rectangle],
+) -> (Vec<(u32, Rule15Bend)>, Vec<((u32, usize), Vec<f32>)>) {
     // Every bend of every routed line, with its line's id.
     let mut all: Vec<(u32, Rule15Bend)> = Vec::new();
     for r in routed {
@@ -1535,18 +1697,38 @@ fn rule15_departures_of(routed: &[RoutedLine], squares: &[Rectangle]) -> usize {
             }
         }
     }
-    let mut count = 0usize;
-    for (i, (_, q)) in all.iter().enumerate() {
-        for (_, b) in all.iter().skip(i + 1) {
+    (all, edge_ports)
+}
+
+/// The **line pairs** carrying a rule-15 departure in `routed`: for every
+/// departing bend pair ([`rule15_departures_of`]'s count), the two lines
+/// whose bends depart — sorted within the pair, deduplicated (a pair with
+/// several departing bends appears once), and deterministic (sorted by
+/// (ia, ib)). A line's bends departing against **itself** are dropped:
+/// the repair re-pins pairs of **distinct** lines (its candidate machinery
+/// re-pins two lines' edge pairs), and a same-line departure is the
+/// line's own geometry, not a re-pinning target. The repair's reachability
+/// extension reads it ([`repair_pass`]): a departure couples lines that
+/// may share **no** (rectangle, edge) in the base, so the endpoint-sharing
+/// enumeration alone cannot re-pin them away.
+fn rule15_departing_line_pairs(routed: &[RoutedLine], squares: &[Rectangle]) -> Vec<(u32, u32)> {
+    let (all, edge_ports) = rule15_coupling_table(routed, squares);
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    for (i, (ia, q)) in all.iter().enumerate() {
+        for (ib, b) in all.iter().skip(i + 1) {
             let Some((ok, sp)) = rule15_pair_verdict(q, b, &edge_ports) else {
                 continue; // exempt pair — never departs
             };
-            if !ok || sp > 0 {
-                count += 1; // outcome 2 (or the hard band rule): counted
+            if (!ok || sp > 0) && ia != ib {
+                let pair = ((*ia).min(*ib), (*ia).max(*ib));
+                if !pairs.contains(&pair) {
+                    pairs.push(pair);
+                }
             }
         }
     }
-    count
+    pairs.sort();
+    pairs
 }
 
 /// Rule 15: may the bend `q` stand against the routed lines' bend table
@@ -1692,8 +1874,10 @@ struct Grid {
     /// The kept y coordinates, sorted ascending.
     ys: Vec<f32>,
     /// Per node (`yi * xs.len() + xi`): whether the path may stand on
-    /// the intersection — outside every rectangle's inflated band and
-    /// at least [`LINE_CLEARANCE`] from every routed polyline.
+    /// the intersection — not inside any rectangle and at least
+    /// [`RECT_CLEARANCE`] from every rectangle edge ([`point_near_rect`],
+    /// the rule-6/14 Euclidean-distance read) and at least
+    /// [`LINE_CLEARANCE`] from every routed polyline.
     passable: Vec<bool>,
 }
 
@@ -1820,7 +2004,7 @@ impl Grid {
                 let ok = !obs
                     .rects
                     .iter()
-                    .any(|r| point_hits_rect(p, r.rect(), RECT_CLEARANCE))
+                    .any(|r| point_near_rect(p, r.rect()))
                     && obs
                         .routed
                         .iter()
@@ -2046,6 +2230,14 @@ fn astar(
     let mut parent = vec![u32::MAX; n * 4];
     let mut closed = vec![false; n * 4];
     let mut heap = std::collections::BinaryHeap::new();
+    // Rule 16 (the search half): the simplicity test of the candidate
+    // hops — the two stubs (port → tip) as segments and the cached
+    // walk-segment lists of the closed states (filled at the pop, the
+    // parent chain fixed by then; the test reads the list, never the
+    // chain, so no walk is reconstructed per hop).
+    let stub_a_seg = [q_ports[0], grid.point_of(start)];
+    let stub_b_seg = [grid.point_of(goal), q_ports[1]];
+    let mut walks: Vec<Vec<(egui::Pos2, egui::Pos2)>> = vec![Vec::new(); n * 4];
     let h = |id: usize| l1(grid.point_of(id), grid.point_of(goal)) * ASTAR_BEND_SCALE;
     // The stub lengths at the two ports: the rule-15 table's walk
     // position (`along`) reads from the **port** (the arc length from
@@ -2104,6 +2296,25 @@ fn astar(
         closed[st] = true;
         let p = grid.point_of(id);
         let first = g[st] == 0.0;
+        // Rule 16 (the search half): cache this state's walk segments —
+        // the parent chain back to the start state, the segments in
+        // walk order. The chain is fixed once the state is closed (the
+        // consistent heuristic never improves a closed state), so the
+        // list is built **once per expansion** and every candidate hop
+        // below reads it — no walk is reconstructed per hop. The last
+        // entry ends at `p`, the hop's start point: the adjacency
+        // exemption of [`hop_simple`] skips it.
+        {
+            let mut chain: Vec<egui::Pos2> = Vec::new();
+            let mut cur = st;
+            chain.push(grid.point_of(cur / 4));
+            while g[cur] > 0.0 {
+                cur = parent[cur] as usize;
+                chain.push(grid.point_of(cur / 4));
+            }
+            chain.reverse();
+            walks[st] = chain.windows(2).map(|w| (w[0], w[1])).collect();
+        }
         let (xi, yi) = (id % grid.xs.len(), id / grid.xs.len());
         for (d2, &(dx, dy)) in DIRS.iter().enumerate() {
             // No hop back along the line the path came in on (the spike).
@@ -2176,8 +2387,9 @@ fn astar(
             //
             // The obstacle test runs **once per ray**, not per node: a
             // prefix of a clear segment is clear (the distance to every
-            // obstacle only grows when the segment shrinks — and the
-            // rectangle bands are interior tests), so the clear steps
+            // obstacle only grows when the segment shrinks — the
+            // Euclidean rectangle clearance and the segment distances
+            // alike), so the clear steps
             // of the ray form a prefix, and
             //
             // 1. a boolean pass finds the last *passable* node `k`
@@ -2238,6 +2450,24 @@ fn astar(
                 step += 1;
                 let ns = nid * 4 + d2;
                 if closed[ns] {
+                    continue;
+                }
+                // Rule 16 (the search half): the hop must not cross or
+                // touch the walk so far or either stub — a loop closing
+                // on the line's own runs, or a T-touch on them, is
+                // ruled out **at the placement**, so the search never
+                // returns (nor spends its budget on) a non-simple path
+                // and the combo keeps its simple shortest route instead
+                // of losing the whole combo to the post-hoc validator.
+                if !hop_simple(
+                    &walks[st],
+                    stub_a_seg,
+                    stub_b_seg,
+                    p,
+                    q,
+                    first,
+                    nid == goal,
+                ) {
                     continue;
                 }
                 // The bends this hop adds (rule 13): the first hop
@@ -2513,7 +2743,8 @@ fn route_combos(
 }
 
 /// Route one edge-pair combo: the stubs + the A\* grid path between the
-/// stub tips, validated (axis alignment, clearances, rule 14, rule 15) —
+/// stub tips, validated (axis alignment, clearances, rule 14, rule 15,
+/// rule 16) —
 /// or `None` when the combo is infeasible (a blocked stub, a blocked
 /// tip, an unreachable goal, or a validation failure).
 ///
@@ -2538,7 +2769,7 @@ fn route_combo(
 ) -> Option<Vec<egui::Pos2>> {
     let (pa, pb) = (ports.from[ae], ports.to[be]);
     // The stubs must be clear (they are exempt from their own exit
-    // rectangle's band, but not from anything else).
+    // rectangle's clearance zone, but not from anything else).
     if !obs.stub_clear(&pa, line.from) || !obs.stub_clear(&pb, line.to) {
         return None;
     }
@@ -2609,17 +2840,20 @@ fn path_length(path: &[egui::Pos2]) -> f32 {
 }
 
 /// True when the path is a valid route: every segment axis-aligned and
-/// clear of the obstacles, and every bend — the interior points (the
+/// clear of the obstacles, every bend — the interior points (the
 /// stub tips and the grid bends) — at least [`RECT_CLEARANCE`] from
-/// every rectangle edge (rule 14). The first and last segments are the
+/// every rectangle edge (rule 14), and the whole path a **simple** path
+/// (rule 16 — [`path_self_clear`]: it never crosses or touches itself,
+/// its own stubs included). The first and last segments are the
 /// **stubs** (the rectangle connections): each is exempt from the
 /// clearance of its *own* exit rectangle — the connection itself lives
-/// inside that band — but must still stay clear of every other
-/// rectangle and of every routed polyline; every middle (grid) segment
-/// must be clear of everything. The bend distance (rule 3) is soft
-/// (rule 7): segments shorter than [`MIN_BEND_DIST`] are **not**
-/// rejected — the shortest path wins. Taking the endpoint ids lets the
-/// centering pass re-validate a path whose stubs changed length.
+/// inside that rectangle's clearance zone — but must still stay clear of
+/// every other rectangle and of every routed polyline; every middle
+/// (grid) segment must be clear of everything. The bend distance (rule
+/// 3) is soft (rule 7): segments shorter than [`MIN_BEND_DIST`] are
+/// **not** rejected — the shortest path wins. Taking the endpoint ids
+/// lets the centering pass re-validate a path whose stubs changed
+/// length.
 fn path_valid(path: &[egui::Pos2], obs: &Obstacles<'_>, from_id: u32, to_id: u32) -> bool {
     let n = path.len();
     if n < 2 {
@@ -2641,7 +2875,7 @@ fn path_valid(path: &[egui::Pos2], obs: &Obstacles<'_>, from_id: u32, to_id: u32
             if skip_to && r.id == to_id {
                 return false;
             }
-            seg_hits_rect(p, q, r.rect(), RECT_CLEARANCE)
+            seg_near_rect(p, q, r.rect())
         }) && obs
             .routed
             .iter()
@@ -2653,9 +2887,19 @@ fn path_valid(path: &[egui::Pos2], obs: &Obstacles<'_>, from_id: u32, to_id: u32
     // Rule 14: no bend within the rectangle clearance of a rectangle
     // edge — the two endpoints are the ports (they live on the edge by
     // rule 1), every interior point is a bend.
-    !path[1..n - 1]
+    if !path[1..n - 1]
         .iter()
-        .any(|p| obs.rects.iter().any(|r| point_near_rect_edge(*p, r.rect())))
+        .all(|p| !obs.rects.iter().any(|r| point_near_rect_edge(*p, r.rect())))
+    {
+        return false;
+    }
+    // Rule 16: the path is a **simple** path — it never crosses or
+    // touches itself, its own stubs (the first and last segments)
+    // included; a T-touch is illegal too. This is the backstop every
+    // accepted route passes through (the `route_combo` validation and
+    // the centering pass's slide candidates alike), so a slide can
+    // never reintroduce a loop.
+    path_self_clear(path)
 }
 
 // ---------------------------------------------------------------------------
@@ -2948,10 +3192,28 @@ struct PortChoice {
 /// The repair budget: the maximum number of candidate re-routings the
 /// [`repair_pass`] evaluates (a deterministic bound — the repair also
 /// stops early on the first fully-routed canonical candidate). The
-/// deepest success the tests exercise is the squares.svg fixture at
-/// candidate 14; the budget leaves it generous headroom while keeping
-/// the exhausted scenes (which find nothing at any prefix) cheap.
+/// budget is **sliced per pair** (the budget divided among the pairs not
+/// yet tried, unused slices carrying over — a pair whose dep-free
+/// re-pinning sits deep in its candidate order must not starve the pairs
+/// carrying one at the front; a single-pair repair keeps the whole
+/// budget). The deepest single-pair success the tests exercise is the
+/// squares.svg fixture at candidate 14; the budget leaves it generous
+/// headroom while keeping the exhausted scenes (which find nothing at
+/// any prefix) cheap.
 const REPAIR_BUDGET: usize = 64;
+
+/// The dep-standing second pass's budget ([`repair_pass`] with
+/// `dep_only`): it covers the **full re-pinning space of one departing
+/// pair** — the 255 non-identity edge-pair combinations in the router's
+/// trial-bound order — so a departing pair whose dep-free re-pinning
+/// sits deep in the bound order is reached even when it is far behind
+/// the greedy choice (the rect-3 sweep's family C: the dep pair's first
+/// dep-free candidate sits past rank 64, the [`REPAIR_BUDGET`] slice a
+/// shared budget leaves a departing pair among many endpoint-sharing
+/// pairs). Only the scenes whose departure **stands** after the first
+/// pass pay it; the clean settle and the first-pass successes pay
+/// nothing.
+const REPAIR_BUDGET_DEP_PASS: usize = 256;
 
 /// Route every line of the document: the deterministic entry point the
 /// app consumes (the SVG build, the line hit tests and the Line tool's
@@ -3250,9 +3512,10 @@ fn route_component(
     // the rank of [`consider`] (deterministic: the first candidate of
     // a rank wins its ties).
     let mut best: Option<RouteBest> = None;
-    // The best fully-routed result seen — the repair's base: its edge
-    // choices cover **every** line (a complete assignment to re-pin
-    // from), even when `best` is a canonical result that dashed some.
+    // The best fully-routed result seen — the first repair pass's base:
+    // its edge choices cover **every** line (a complete assignment to
+    // re-pin from), even when `best` is a canonical result that dashed
+    // some.
     let mut routed_best: Option<RouteBest> = None;
     // The choice vectors seen so far — the cycle detection below.
     let mut seen: Vec<Vec<(u32, usize, usize)>> = Vec::new();
@@ -3397,7 +3660,13 @@ fn route_component(
     //    behind a non-greedy re-pinning the greedy passes never reach (the
     //    dep families: the clean-settle rule below used to block exactly
     //    this search). The repair explores while any departure remains and
-    //    stops at the first dep-free best (or the budget's end).
+    //    stops at the first dep-free best (or the budget's end). Its pair
+    //    set covers the departing lines themselves, not just the
+    //    endpoint-sharing groups — a departure couples lines that may
+    //    share **no** (rectangle, edge) in the base (the saved scene's
+    //    twins 1/8 couple on rect 3's bends while standing on different
+    //    edges of it), and re-pinning only shared groups could never
+    //    re-pin them away.
     //
     // A canonical best the dynamics settled on **cleanly** — no round ever
     // knocked a line out (`banned_any == false`, whether the free
@@ -3421,7 +3690,37 @@ fn route_component(
     if needs_repair {
         let base = routed_best.as_ref().map(|rb| rb.choices.clone());
         if let Some(base) = base {
-            repair_pass(squares, lines, &base, &mut best, &mut routed_best, frozen);
+            repair_pass(squares, lines, &base, &mut best, &mut routed_best, frozen, false);
+        }
+        // The dep-standing second pass: the departing pairs are read off
+        // the accepted best's **picture**, but the first pass re-pins from
+        // the length-ranked base — which can be a **different**
+        // configuration, and re-pinning the departing pair from it may
+        // reach no dep-free candidate at all (the (−17,−8) sweep scene:
+        // from the base the dep pair (1,5) has no dep-free candidate among
+        // all 255, while from the dep picture's own choices the same pair
+        // reaches one at candidate 5 — the base's line-4 choice walls off
+        // every dep-free arrangement). When a departure stands after the
+        // first pass and the best is fully routed, the repair re-runs from
+        // the dep picture's **own** choices — the configuration the dep
+        // lives in — with the same bounded mechanism and its **own**
+        // budget ([`REPAIR_BUDGET_DEP_PASS`]: the full re-pinning space
+        // of one departing pair — C's dep-free re-pinning sits past rank
+        // 64, the slice a shared budget leaves; only the scenes whose
+        // departure stands after the first pass pay it, the clean settle
+        // and the first-pass dep-free successes pay nothing). It runs
+        // **dep-pairs only** ([`repair_pass`] with `dep_only`): the
+        // second pass exists to remove the standing departure, and the
+        // departing pairs are its direct lever — sharing the budget with
+        // the endpoint-sharing pairs starves them (their slices shrink
+        // to ~budget/(P+1) ≈ 7 each). Alone, the departing pairs divide
+        // the whole dep-pass budget.
+        let dep_base = best
+            .as_ref()
+            .filter(|b| b.unroutable == 0 && b.splits > 0)
+            .map(|b| b.choices.clone());
+        if let Some(base) = dep_base {
+            repair_pass(squares, lines, &base, &mut best, &mut routed_best, frozen, true);
         }
     }
     best.map(|b| b.routes).expect("the pass loop ran at least once")
@@ -3554,12 +3853,16 @@ struct RouteBest {
 ///    resort (within the [`EPS`] tie band).
 ///
 /// `routed_best` takes the fully-routed candidates ranked by length
-/// alone — the repair's base: its edge choices cover **every** line (a
-/// complete assignment to re-pin from), even when `best` is a canonical
-/// result that dashed some of them. The length-only ranking is
-/// deliberate: the base is a working configuration to re-pin from, not
-/// an output picture — its departures are none of its business (the
-/// candidates it seeds are re-ranked by the acceptance above).
+/// alone — the first repair pass's base: its edge choices cover **every**
+/// line (a complete assignment to re-pin from), even when `best` is a
+/// canonical result that dashed some of them. Ranking `routed_best` by
+/// length alone is deliberate: it is a working configuration, not an
+/// output picture — its departures are none of its business (the
+/// candidates it seeds are re-ranked by the acceptance above). When a
+/// departure **stands** after that pass and the best is fully routed,
+/// [`route_component`] re-runs the repair from the best's **own**
+/// choices — the dep picture's configuration (see the second pass there:
+/// the length-ranked base can wall off every dep-free re-pinning).
 fn consider(
     best: &mut Option<RouteBest>,
     routed_best: &mut Option<RouteBest>,
@@ -3632,19 +3935,32 @@ fn consider(
 /// (the squares.svg scene: the two lines leaving rect 1's right edge
 /// must move to its top edge — or the re-spaced contested groups' rule
 /// 15 spacing knocks a line out, and the ban-and-free rounds cannot
-/// undo the greedy choice). The repair re-pins **pairs of lines sharing
-/// a (rectangle, edge) group** in the base configuration (the best
-/// fully-routed candidate's choices — complete: they cover every line) —
-/// a shared edge is what over-subscribes the group, so its lines are the
-/// ones whose re-pinning can free it — to every alternative edge pair,
-/// and re-routes each candidate pinned to its own edges on a freshly
-/// re-spaced board. The first candidate that routes **every** line on
-/// canonical ports goes to the acceptance (which then ranks one above
-/// any imperfect best). The pairs are tried most-shared-group first
-/// (ties by the line ids), the candidates of a pair in the router's own
-/// trial-bound order (combined lower bound ascending — closest to the
-/// greedy choice first), deterministic, no randomness; the candidate
-/// count is capped at [`REPAIR_BUDGET`] (no unbounded search).
+/// undo the greedy choice). The repair re-pins **pairs of lines** in the
+/// base configuration (the best fully-routed candidate's choices —
+/// complete: they cover every line; [`route_component`] may run the
+/// repair a second time from the accepted best's **own** choices when a
+/// departure stands after the first pass — the dep picture's
+/// configuration, see there) — first the pairs **sharing a
+/// (rectangle, edge) group** (a shared edge is what over-subscribes the
+/// group, so its lines are the ones whose re-pinning can free it), then
+/// the pairs **carrying a rule-15 departure** in the accepted best (a
+/// departure couples lines that may share no edge in the base — the
+/// endpoint enumeration alone cannot re-pin them away) — to every
+/// alternative edge pair, and re-routes each candidate pinned to its own
+/// edges on a freshly re-spaced board. The first candidate that routes
+/// **every** line on canonical ports goes to the acceptance (which then
+/// ranks one above any imperfect best). The pairs are tried
+/// most-shared-group first (ties by the line ids), the dep pairs after
+/// every endpoint-sharing pair (ties by the line ids), the candidates of
+/// a pair in the router's own trial-bound order (combined lower bound
+/// ascending — closest to the greedy choice first), deterministic, no
+/// randomness; the candidate count is capped at [`REPAIR_BUDGET`]
+/// ([`REPAIR_BUDGET_DEP_PASS`] in the `dep_only` second pass),
+/// **sliced per pair** (the budget divided among the pairs not yet tried,
+/// unused slices carrying over — a pair whose dep-free re-pinning sits
+/// deep in its candidate order must not starve the pairs carrying one at
+/// the front; a single-pair repair keeps the whole budget; no unbounded
+/// search).
 fn repair_pass(
     squares: &[Rectangle],
     lines: &[Line],
@@ -3652,12 +3968,22 @@ fn repair_pass(
     best: &mut Option<RouteBest>,
     routed_best: &mut Option<RouteBest>,
     frozen: &[(u32, Vec<egui::Pos2>)],
+    dep_only: bool,
 ) {
     // The line pairs sharing a (rectangle, edge) endpoint in `base`,
     // most shared endpoints first. The order after that is the pair's
     // **geometry**: the two lines' endpoint-rect keys, sorted within the
     // pair (symmetric under a line-id relabeling — rule 10), then the
-    // line ids (the last resort among true twins).
+    // line ids (the last resort among true twins). The dep-standing
+    // second pass of [`route_component`] runs with `dep_only` — the
+    // endpoint-sharing enumeration is skipped so the departing pairs (the
+    // direct lever of a standing departure) are the only pairs, dividing
+    // the **dep-pass budget** ([`REPAIR_BUDGET_DEP_PASS`] — the full
+    // 255-candidate re-pinning space of one pair): sharing the first
+    // pass's budget with many endpoint-sharing pairs shrinks a departing
+    // pair's slice to ~budget/(P+1) ≈ 7, below the rank of its dep-free
+    // re-pinning (the sweep's families B/C stayed dep this way; C's sits
+    // past rank 64 and needs the full space).
     let rect_gk = |id: u32| -> RectKey {
         squares
             .iter()
@@ -3666,33 +3992,70 @@ fn repair_pass(
     };
     let line_gk = |l: &Line| (rect_gk(l.from), rect_gk(l.to));
     let mut pairs: Vec<(u32, u32, u32, (RectKey, RectKey), (RectKey, RectKey))> = Vec::new();
-    for (x, ca) in base.iter().enumerate() {
-        for cb in &base[x + 1..] {
-            let (Some(la), Some(lb)) = (
-                lines.iter().find(|l| l.id == ca.line_id),
-                lines.iter().find(|l| l.id == cb.line_id),
-            ) else {
-                continue;
-            };
-            let shared = [(la.from, ca.from_edge), (la.to, ca.to_edge)]
-                .iter()
-                .filter(|e| [(lb.from, cb.from_edge), (lb.to, cb.to_edge)].contains(e))
-                .count() as u32;
-            if shared > 0 {
-                let (ia, ib) = (ca.line_id.min(cb.line_id), ca.line_id.max(cb.line_id));
-                // The pair's geometry key, sorted within the pair — the
-                // (ia, ib) id order can flip under a relabeling, the
-                // sorted key cannot (equal keys: either order reads the
-                // same):
-                let (ka, kb) = (line_gk(la), line_gk(lb));
-                let (g1, g2) = if line_key_cmp(&ka, &kb) == std::cmp::Ordering::Less {
-                    (ka, kb)
-                } else {
-                    (kb, ka)
+    if !dep_only {
+        for (x, ca) in base.iter().enumerate() {
+            for cb in &base[x + 1..] {
+                let (Some(la), Some(lb)) = (
+                    lines.iter().find(|l| l.id == ca.line_id),
+                    lines.iter().find(|l| l.id == cb.line_id),
+                ) else {
+                    continue;
                 };
-                pairs.push((ia, ib, shared, g1, g2));
+                let shared = [(la.from, ca.from_edge), (la.to, ca.to_edge)]
+                    .iter()
+                    .filter(|e| [(lb.from, cb.from_edge), (lb.to, cb.to_edge)].contains(e))
+                    .count() as u32;
+                if shared > 0 {
+                    let (ia, ib) = (ca.line_id.min(cb.line_id), ca.line_id.max(cb.line_id));
+                    // The pair's geometry key, sorted within the pair — the
+                    // (ia, ib) id order can flip under a relabeling, the
+                    // sorted key cannot (equal keys: either order reads the
+                    // same):
+                    let (ka, kb) = (line_gk(la), line_gk(lb));
+                    let (g1, g2) = if line_key_cmp(&ka, &kb) == std::cmp::Ordering::Less {
+                        (ka, kb)
+                    } else {
+                        (kb, ka)
+                    };
+                    pairs.push((ia, ib, shared, g1, g2));
+                }
             }
         }
+    }
+    // The rule-15 **dep pairs** (the reachability extension): a departure
+    // couples the bends of two lines that may share **no** (rectangle,
+    // edge) in the base — the saved scene's twins 1/8 couple on rect 3's
+    // bends while standing on different edges of it — so the
+    // endpoint-sharing enumeration alone cannot re-pin them away (the
+    // repair fires on the departure, finds no pair to re-pin, and the
+    // departure stands). The accepted best's departing line pairs
+    // ([`rule15_departing_line_pairs`]) join the set with shared = 0:
+    // they sort after **every** endpoint-sharing pair, so the scenes the
+    // endpoint enumeration already fixes keep their exact candidate order
+    // and early exit — the shared budget only reaches the dep pairs when
+    // the departures stand.
+    let dep_pairs: Vec<(u32, u32)> = best
+        .as_ref()
+        .filter(|b| b.splits > 0)
+        .map(|b| rule15_departing_line_pairs(&b.routes, squares))
+        .unwrap_or_default();
+    for (ia, ib) in dep_pairs {
+        if pairs.iter().any(|p| (p.0, p.1) == (ia, ib)) {
+            continue; // already enumerated (endpoint-sharing)
+        }
+        let (Some(la), Some(lb)) = (
+            lines.iter().find(|l| l.id == ia),
+            lines.iter().find(|l| l.id == ib),
+        ) else {
+            continue;
+        };
+        let (ka, kb) = (line_gk(la), line_gk(lb));
+        let (g1, g2) = if line_key_cmp(&ka, &kb) == std::cmp::Ordering::Less {
+            (ka, kb)
+        } else {
+            (kb, ka)
+        };
+        pairs.push((ia, ib, 0, g1, g2));
     }
     pairs.sort_by(|a, b| {
         b.2.cmp(&a.2)
@@ -3727,8 +4090,28 @@ fn repair_pass(
         }
         keyed
     };
-    let mut budget = REPAIR_BUDGET;
-    for &(ia, ib, _, _, _) in &pairs {
+    let mut budget = if dep_only {
+        REPAIR_BUDGET_DEP_PASS
+    } else {
+        REPAIR_BUDGET
+    };
+    for (pi, &(ia, ib, _, _, _)) in pairs.iter().enumerate() {
+        if budget == 0 {
+            return;
+        }
+        // The pair's **slice** of the budget: the budget divided among
+        // the pairs not yet tried (at least one), the unused remainder
+        // carrying over to the later pairs — the last pair gets all of
+        // it. A pair whose dep-free arrangement sits deep in its
+        // candidate order must not starve the pairs whose dep-free
+        // arrangement sits at the front (the saved scene: pair (5,8)'s
+        // first dep-free re-pinning is candidate 77 while pairs (4,8)
+        // and (4,5) carry one at candidate 1 — the unsliced first pair
+        // burned the whole budget and the departure stood). A
+        // **single-pair** repair keeps the whole budget exactly as
+        // before (the squares.svg scene's candidate-14 escape).
+        let slice = (budget / (pairs.len() - pi)).max(1);
+        let mut used = 0usize;
         let (Some(ba), Some(bb)) = (
             base.iter().find(|c| c.line_id == ia),
             base.iter().find(|c| c.line_id == ib),
@@ -3774,10 +4157,11 @@ fn repair_pass(
                 .then(x.3.cmp(&y.3))
         });
         for &(_, _, pa, pb) in &cands {
-            if budget == 0 {
-                return;
+            if used == slice || budget == 0 {
+                break;
             }
             budget -= 1;
+            used += 1;
             // The candidate: `base` with the two lines re-pinned.
             let assignment: Vec<PortChoice> = base
                 .iter()
@@ -4148,3 +4532,4 @@ fn find_center(by_id: &[&Rectangle], id: u32) -> Option<egui::Pos2> {
 #[cfg(test)]
 #[path = "../test/routing_tests.rs"]
 mod tests;
+
