@@ -30,6 +30,29 @@ pub(crate) fn facing_pair(from: &Rectangle, to: &Rectangle) -> (usize, usize) {
     }
 }
 
+/// The line's 16 edge-pair combos keyed by the router's own trial
+/// order: `(lower bound — the tips' L1 distance + the two stubs,
+/// facing rank — the facing combo first among equal bounds, combo
+/// index)`, indexed by the combo index (`ae = ci / 4`, `be = ci % 4`).
+/// The caller sorts; [`route_combos`] sorts for the trial order, the
+/// repair reads the keys without the edge indices
+/// ([`super::repair_pass`]).
+pub(crate) fn combo_trial_keys(
+    ports: &LinePorts,
+    facing: Option<(usize, usize)>,
+) -> Vec<(f32, usize, usize)> {
+    let mut keyed: Vec<(f32, usize, usize)> = Vec::with_capacity(16);
+    for (ci, (ae, be)) in (0..4_usize)
+        .flat_map(|ae| (0..4).map(move |be| (ae, be)))
+        .enumerate()
+    {
+        let lb = l1(ports.from[ae].tip, ports.to[be].tip) + 2.0 * STUB;
+        let facing_rank = usize::from(facing.is_none_or(|f| (ae, be) != f));
+        keyed.push((lb, facing_rank, ci));
+    }
+    keyed
+}
+
 /// Route one line: the cheapest feasible route over all 4×4 edge pairs,
 /// or `None` when no pair is routable (the line is unroutable).
 ///
@@ -110,16 +133,10 @@ pub(crate) fn route_combos(
     // The 16 combos in the deterministic trial order: by the tips' L1
     // distance + stubs, facing pairs first among equal bounds, then the
     // fixed combo index.
-    let mut combos: Vec<(f32, usize, usize, usize, usize)> = Vec::with_capacity(16);
-    for (ci, (ae, be)) in (0..4_usize)
-        .flat_map(|ae| (0..4).map(move |be| (ae, be)))
-        .enumerate()
-    {
-        let (pa, pb) = (ports.from[ae], ports.to[be]);
-        let lb = l1(pa.tip, pb.tip) + 2.0 * STUB;
-        let facing_rank = usize::from((ae, be) != facing);
-        combos.push((lb, facing_rank, ci, ae, be));
-    }
+    let mut combos: Vec<(f32, usize, usize, usize, usize)> = combo_trial_keys(ports, Some(facing))
+        .into_iter()
+        .map(|(lb, facing_rank, ci)| (lb, facing_rank, ci, ci / 4, ci % 4))
+        .collect();
     combos.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     // The selection: the **shortest** route wins, always — centering
     // is not a selection criterion (the shortest path is the top
@@ -165,8 +182,9 @@ pub(crate) fn route_combos(
         if lb >= best_cost + EPS {
             break;
         }
-        if let Some(raw) = route_combo(line, ports, ae, be, obs, no_splits) {
-            let merged = merge_collinear(raw);
+        if let Some(merged) = route_combo(line, ports, ae, be, obs, no_splits) {
+            // `route_combo` already returns the merged path (its
+            // `assemble_route` merges the collinear points).
             let cost = path_length(&merged);
             if cost < best_cost - EPS {
                 best_cost = cost;

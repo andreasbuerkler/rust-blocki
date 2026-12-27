@@ -19,6 +19,11 @@
 //! state is owned by the `Window` class (set by
 //! `Window::move_or_resize`); `update_add` reads and clears it via the
 //! `ghost_gate` gate in the [`crate::input`] module.
+//!
+//! Every update here is driven from the raw primary-pointer state
+//! (`PointerFrame`), one-shot on the press frame, and makes no egui
+//! claim — it cannot leave a stale interaction behind (the per-frame
+//! `Response` claims proved unreliable; see the repo's Gotchas).
 
 use eframe::egui;
 
@@ -59,13 +64,10 @@ impl ImageView {
     /// the Add tool's ghost in `update_add`.
     ///
     /// Likewise it does **not** touch the **Delete**- and **Color**-tool
-    /// line hover hint (`line_hint`): both are non-Select tools, so
-    /// this cleanup runs every frame while either is active — clearing
-    /// the hint here would wipe it on the very frame `update_delete`
-    /// or `update_color` sets it (and mark the content dirty every
-    /// frame while a line is hovered). Each tool's own early return
+    /// line hover hint (`line_hint`): each tool's own early return
     /// clears it when the tool switches away — the single source of
-    /// truth.
+    /// truth (see [`Self::clear_line_hint`] for why this cleanup must
+    /// not).
     ///
     /// Pure over the interaction state (no `egui::Ui`), so the contract
     /// is unit-tested directly.
@@ -406,12 +408,6 @@ impl ImageView {
     /// (the `file_io` module's `build_save_svg`) never carries a preview.
     /// A preview change sets
     /// `content_dirty` → one re-raster (the hover-hint idiom).
-    ///
-    /// Driven from the raw primary-pointer state, exactly like the
-    /// Select-tool drag in [`crate::image_view::ImageView::update_square_drag`] and the
-    /// right-drag pan in [`crate::image_view::ImageView::update_pan`] — one-shot on the press
-    /// frame, no egui claim — so it cannot leave a stale interaction
-    /// behind.
     pub fn update_add(
         &mut self,
         ui: &mut egui::Ui,
@@ -472,12 +468,11 @@ impl ImageView {
     /// Delete and Color tools set while active. Called from
     /// `update_delete`'s and `update_color`'s early returns (each only
     /// while the other owner is also inactive — both early returns run
-    /// every frame, see `show_texture` — the same per-frame double-clear
-    /// invariant as the Add tool's ghost in `update_add` and the Line
-    /// tool's aids in `update_line`; `clear_non_select_state` must *not*
-    /// clear it, because that cleanup also runs every frame while the
-    /// Delete or Color tool is active) and from `apply_load` (the ids
-    /// changed).
+    /// every frame, see `show_texture`, so an unguarded clear would wipe
+    /// the hint the other owner set on this very frame) and from
+    /// `apply_load` (the ids changed). `clear_non_select_state` must
+    /// *not* clear it — that cleanup also runs every frame while the
+    /// Delete or Color tool is active.
     ///
     /// Pure over the interaction state (no `egui::Ui`), so the contract
     /// is unit-tested directly.
@@ -554,11 +549,7 @@ impl ImageView {
     /// line triggers the same group delete) — a click in space that hits
     /// neither does nothing.
     ///
-    /// Driven from the raw primary-pointer state, exactly like the Add tool
-    /// in [`crate::image_view::ImageView::update_add`] and the right-drag pan in
-    /// [`crate::image_view::ImageView::update_pan`] — one-shot on the press frame, no
-    /// egui claim — so it cannot leave a stale interaction behind. The
-    /// hover hint is the same SVG screen aid as in the Select tool
+    /// The hover hint is the same SVG screen aid as in the Select tool
     /// (the `hint` field), so the user sees which square a left click
     /// would remove; it always highlights the **whole square** (no edge
     /// bars — a delete acts on the square as a whole, never an edge,
@@ -577,17 +568,9 @@ impl ImageView {
     pub fn update_delete(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect, tool: Tool) {
         if tool != Tool::Delete {
             // A stale line hover hint (switched away from the Delete
-            // tool) is a screen aid like the Add tool's ghost: clear it
-            // here — this method's own early return is the single
-            // source of truth (like `update_add` for its preview and
-            // `update_line` for its aids; `clear_non_select_state`
-            // must not clear it, because it also runs every frame while
-            // the Delete tool is active). Only while the co-owner is
-            // also inactive: both owners' early returns run every frame
-            // (see `show_texture`), so an unguarded clear here would
-            // wipe the hint the other owner set on this very frame (the
-            // per-frame double-clear bug — the highlight then showed
-            // only with the Color tool, which runs last).
+            // tool): this early return is the single source of truth,
+            // guarded so the co-owner's hint on this very frame
+            // survives — see [`Self::clear_line_hint`].
             if tool != Tool::Color {
                 self.clear_line_hint();
             }
@@ -720,10 +703,7 @@ impl ImageView {
     /// (`Document::add_line`): each gets its own slot on the shared
     /// edges at render time (see the `routing` module).
     ///
-    /// Driven from the raw primary-pointer state, exactly like the Add
-    /// tool in [`crate::image_view::ImageView::update_add`] — one-shot on the press
-    /// frame, no egui claim — so it cannot leave a stale interaction
-    /// behind. The pending highlight and the preview are screen aids
+    /// The pending highlight and the preview are screen aids
     /// (like the Add tool's ghost): they are cleared when the tool
     /// switches away (this method's own early return — the same invariant
     /// as the Add tool's ghost; `update_square_drag` must not clear them,
@@ -826,10 +806,7 @@ impl ImageView {
     /// staying); a click in space that hits neither (or over the open
     /// dropdown) does nothing.
     ///
-    /// Driven from the raw primary-pointer state, exactly like the
-    /// Delete tool in `update_delete` — one-shot on the press frame, no
-    /// egui claim — so it cannot leave a stale interaction behind. The
-    /// target rectangle is highlighted the same way the Delete tool
+    /// The target rectangle is highlighted the same way the Delete tool
     /// highlights its target (the shared `hint` screen aid — the
     /// Select tool's non-Select cleanup clears it every frame, so this
     /// method re-sets it on its active path), so the user sees which
@@ -863,22 +840,10 @@ impl ImageView {
             // The shared `hint` is owned by the Select tool: the
             // non-Select early return of `update_square_drag` (which
             // runs first, see `show_texture`) clears it every frame —
-            // the same invariant the Delete- and Color-tool
-            // `line_hint` relies on. This method must not clear it
-            // itself: it also runs every frame while the Select tool
-            // is active.
+            // this method must not clear it itself, because it also
+            // runs every frame while the Select tool is active.
             // A stale line hover hint (switched away from the Color
-            // tool) is a screen aid like the Add tool's ghost: clear it
-            // here — this method's own early return is the single
-            // source of truth (like `update_delete`'s;
-            // `clear_non_select_state` must not clear it, because it
-            // also runs every frame while the Color tool is active).
-            // Only while the co-owner is also inactive: both owners'
-            // early returns run every frame (see `show_texture`), so an
-            // unguarded clear here would wipe the hint the other owner
-            // set on this very frame (the per-frame double-clear bug —
-            // the highlight then showed only with the Color tool,
-            // which runs last).
+            // tool): guarded clear, see [`Self::clear_line_hint`].
             if tool != Tool::Delete {
                 self.clear_line_hint();
             }
@@ -1025,10 +990,6 @@ impl ImageView {
     ///   click inside commits). A clipboard without rectangles (lines
     ///   only) has no anchor: the click ends paste mode without
     ///   touching the document (there is nothing to place).
-    ///
-    /// Driven from the raw primary-pointer state (`PointerFrame`),
-    /// exactly like the tools — one-shot on the press frame, no egui
-    /// claim.
     pub fn update_paste(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
         let frame = PointerFrame::snapshot(ui);
         // The cursor's SVG point — only while the pointer is inside the
@@ -1103,9 +1064,8 @@ impl ImageView {
     /// frame this method starts it). The selection is cleared by a plain
     /// empty click and by `apply_load` — nothing else.
     ///
-    /// Driven from the raw primary-pointer state, exactly like the other
-    /// tools — no egui claim. Every change (the band starting, following
-    /// the pointer, ending) sets `content_dirty` → one re-raster (the
+    /// Every change (the band starting, following the pointer,
+    /// ending) sets `content_dirty` → one re-raster (the
     /// screen-aid idiom); the band and the selection highlights are
     /// passed to [`crate::svg::build_screen_svg`] as
     /// [`crate::svg::ScreenAids`] fields (see `reraster_if_needed`) and

@@ -45,9 +45,6 @@ pub(crate) const ROW_2_BUTTONS: usize = 7;
 /// around the swatches.
 pub(crate) const SWATCH_SIZE: f32 = 22.0_f32;
 pub(crate) const SWATCH_GAP: f32 = 6.0_f32;
-/// All swatches on a single row — keeps the dropdown one row even if
-/// the palette grows.
-pub(crate) const SWATCHES_PER_ROW: usize = COLOR_CHOICES.len();
 pub(crate) const MENU_PAD: f32 = 8.0_f32;
 
 /// The two-row button layout for a window of a given width:
@@ -584,10 +581,8 @@ impl Buttons {
             return;
         }
         for (i, choice) in COLOR_CHOICES.iter().copied().enumerate() {
-            let row = i / SWATCHES_PER_ROW;
-            let col = i % SWATCHES_PER_ROW;
-            let ox = menu.min.x + MENU_PAD + col as f32 * (SWATCH_SIZE + SWATCH_GAP);
-            let oy = menu.min.y + MENU_PAD + row as f32 * (SWATCH_SIZE + SWATCH_GAP);
+            let ox = menu.min.x + MENU_PAD + i as f32 * (SWATCH_SIZE + SWATCH_GAP);
+            let oy = menu.min.y + MENU_PAD;
             let rect = egui::Rect::from_min_max(
                 egui::pos2(ox, oy),
                 egui::pos2(ox + SWATCH_SIZE, oy + SWATCH_SIZE),
@@ -620,25 +615,20 @@ impl Buttons {
         }
     }
 
-    /// The Color button's 9-swatch dropdown rect: the
-    /// `COLOR_CHOICES` in `SWATCHES_PER_ROW`-per-row rows (one row
-    /// today) with `SWATCH_GAP` gaps and
-    /// `MENU_PAD` padding, 6 px below the Color button, centered on it,
-    /// clamped `MENU_PAD` inside the panel width — pure geometry, so
-    /// unit-testable: the app shell threads it into `update_color`,
-    /// which must treat a pointer over the open menu as *not* over the
-    /// image (the swatch claims are registered after the canvas claim,
-    /// but `update_color` is claim-free).
+    /// The Color button's 9-swatch dropdown rect: the single row of
+    /// `COLOR_CHOICES` with `SWATCH_GAP` gaps and `MENU_PAD` padding,
+    /// 6 px below the Color button, centered on it, clamped `MENU_PAD`
+    /// inside the panel width — pure geometry, so unit-testable: the
+    /// app shell threads it into `update_color`, which must treat a
+    /// pointer over the open menu as *not* over the image (the swatch
+    /// claims are registered after the canvas claim, but `update_color`
+    /// is claim-free).
     pub fn color_menu_rect(&self, color_rect: egui::Rect, width: f32) -> egui::Rect {
         const MENU_OFFSET: f32 = 6.0_f32;
-        // The swatch rows the `COLOR_CHOICES` fill (one row today) — the
-        // height follows the count, so a palette change cannot leave a
-        // stranded last row clipped:
-        let rows = COLOR_CHOICES.len().div_ceil(SWATCHES_PER_ROW);
         let w = 2.0_f32 * MENU_PAD
-            + SWATCHES_PER_ROW as f32 * SWATCH_SIZE
-            + (SWATCHES_PER_ROW - 1) as f32 * SWATCH_GAP;
-        let h = 2.0_f32 * MENU_PAD + rows as f32 * SWATCH_SIZE + (rows - 1) as f32 * SWATCH_GAP;
+            + COLOR_CHOICES.len() as f32 * SWATCH_SIZE
+            + (COLOR_CHOICES.len() - 1) as f32 * SWATCH_GAP;
+        let h = 2.0_f32 * MENU_PAD + SWATCH_SIZE;
         let left = (color_rect.center().x - w / 2.0_f32)
             .clamp(MENU_PAD, (width - w - MENU_PAD).max(MENU_PAD));
         egui::Rect::from_min_max(

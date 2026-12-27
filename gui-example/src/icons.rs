@@ -17,20 +17,22 @@
 
 use eframe::egui;
 
-/// Save: a down arrow into a tray — "write the image out to a file".
-pub(crate) fn save_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
+/// An arrow over the tray at y 5.5: the shaft from `back_y` to `tip_y`
+/// with the arrowhead's wings at (±3.5, −1.5) meeting the tip — the
+/// shared draw of [`save_icon`] (down) and [`load_icon`] (up).
+fn tray_arrow(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32, tip_y: f32, back_y: f32) {
     let stroke = egui::Stroke::new(1.8_f32, fg);
-    // Shaft and arrowhead (pointing down), then the tray below.
+    // Shaft and arrowhead, then the tray below.
     p.line_segment(
-        [c + egui::vec2(0.0, -6.5), c + egui::vec2(0.0, 2.5)],
+        [c + egui::vec2(0.0, back_y), c + egui::vec2(0.0, tip_y)],
         stroke,
     );
     p.line_segment(
-        [c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, 2.5)],
+        [c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, tip_y)],
         stroke,
     );
     p.line_segment(
-        [c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, 2.5)],
+        [c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, tip_y)],
         stroke,
     );
     p.line_segment(
@@ -39,27 +41,15 @@ pub(crate) fn save_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
     );
 }
 
+/// Save: a down arrow into a tray — "write the image out to a file".
+pub(crate) fn save_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
+    tray_arrow(p, c, fg, 2.5, -6.5);
+}
+
 /// Load: an up arrow out of a tray — "read an image in from a file"
 /// (the mirror of [`save_icon`]).
 pub(crate) fn load_icon(p: &egui::Painter, c: egui::Pos2, fg: egui::Color32) {
-    let stroke = egui::Stroke::new(1.8_f32, fg);
-    // Shaft and arrowhead (pointing up), then the tray below.
-    p.line_segment(
-        [c + egui::vec2(0.0, 2.5), c + egui::vec2(0.0, -5.5)],
-        stroke,
-    );
-    p.line_segment(
-        [c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, -5.5)],
-        stroke,
-    );
-    p.line_segment(
-        [c + egui::vec2(3.5, -1.5), c + egui::vec2(0.0, -5.5)],
-        stroke,
-    );
-    p.line_segment(
-        [c + egui::vec2(-6.0, 5.5), c + egui::vec2(6.0, 5.5)],
-        stroke,
-    );
+    tray_arrow(p, c, fg, -5.5, 2.5);
 }
 
 /// Add: a rectangle outline — "place a new square" (the object the

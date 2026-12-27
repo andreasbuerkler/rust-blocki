@@ -18,6 +18,29 @@ use crate::model::Rectangle;
 /// `(rectangle, edge)` scope's spacings from here.
 pub(crate) type EdgePort = ((u32, usize), Vec<f32>);
 
+/// The edge-ports table of a set of routed polylines: every line's two
+/// ports (`poly[0]` and its last point) entered under the `(rectangle,
+/// edge)` exit its port sits on, with the along-edge coordinates — the
+/// table [`Obstacles::edge_ports`] carries and [`rule15_coupling_table`]
+/// builds.
+pub(super) fn edge_ports_of<'a>(
+    polys: impl Iterator<Item = &'a [egui::Pos2]>,
+    rects: &[Rectangle],
+) -> Vec<EdgePort> {
+    let mut edge_ports: Vec<EdgePort> = Vec::new();
+    for poly in polys {
+        for port in [poly[0], poly[poly.len() - 1]] {
+            if let Some(exit) = exit_of(port, rects) {
+                match edge_ports.iter_mut().find(|(k, _)| *k == exit) {
+                    Some((_, v)) => v.push(port_coord_on(exit.1, port)),
+                    None => edge_ports.push((exit, vec![port_coord_on(exit.1, port)])),
+                }
+            }
+        }
+    }
+    edge_ports
+}
+
 /// The turn direction of a 90° bend: the sign of the cross product of the
 /// incoming unit axis `u` and the outgoing unit axis `v` (+1 one rotational
 /// way, −1 the other — screen coordinates, y growing downward). Two bends
@@ -672,18 +695,7 @@ fn rule15_coupling_table(
     }
     // The routed lines' ports per (rectangle, edge) — the rule-15
     // neighbouring scope (the same table [`Obstacles`] builds).
-    let mut edge_ports: Vec<EdgePort> = Vec::new();
-    for r in routed.iter().filter_map(|r| r.path.as_ref().map(|p| (r.id, p))) {
-        let (_, path) = r;
-        for port in [path[0], path[path.len() - 1]] {
-            if let Some(exit) = exit_of(port, squares) {
-                match edge_ports.iter_mut().find(|(k, _)| *k == exit) {
-                    Some((_, v)) => v.push(port_coord_on(exit.1, port)),
-                    None => edge_ports.push((exit, vec![port_coord_on(exit.1, port)])),
-                }
-            }
-        }
-    }
+    let edge_ports = edge_ports_of(routed.iter().filter_map(|r| r.path.as_deref()), squares);
     (all, edge_ports)
 }
 

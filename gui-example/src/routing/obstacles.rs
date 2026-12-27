@@ -8,7 +8,7 @@ use eframe::egui;
 use super::consts::{EPS, LINE_CLEARANCE, RECT_CLEARANCE};
 use super::geometry::{seg_near_rect, seg_seg_distance};
 use super::ports::Port;
-use super::rule15::{EdgePort, Rule15Bend, exit_of, port_coord_on};
+use super::rule15::{EdgePort, Rule15Bend};
 use crate::model::Rectangle;
 
 /// The obstacle set one line is routed against: every rectangle (rule 6:
@@ -92,7 +92,6 @@ impl<'a> Obstacles<'a> {
         frozen: usize,
     ) -> Self {
         let mut segs = Vec::new();
-        let mut edge_ports: Vec<EdgePort> = Vec::new();
         for (_, poly) in routed {
             for w in poly.windows(2) {
                 let (a, b) = (w[0], w[1]);
@@ -105,17 +104,9 @@ impl<'a> Obstacles<'a> {
                     y1: a.y.max(b.y),
                 });
             }
-            // The line's two ports on their `(rectangle, edge)`s — the
-            // rule-15 neighbouring scope's port set.
-            for port in [poly[0], poly[poly.len() - 1]] {
-                if let Some(exit) = exit_of(port, rects) {
-                    match edge_ports.iter_mut().find(|(k, _)| *k == exit) {
-                        Some((_, v)) => v.push(port_coord_on(exit.1, port)),
-                        None => edge_ports.push((exit, vec![port_coord_on(exit.1, port)])),
-                    }
-                }
-            }
         }
+        let edge_ports =
+            super::rule15::edge_ports_of(routed.iter().map(|(_, poly)| poly.as_slice()), rects);
         Self {
             rects,
             routed,

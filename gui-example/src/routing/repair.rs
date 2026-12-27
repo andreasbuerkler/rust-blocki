@@ -8,11 +8,9 @@
 use eframe::egui;
 
 use super::canonical::{NO_RECT_KEY, RectKey, line_key_cmp, rect_geom_key};
-use super::consts::STUB;
-use super::geometry::l1;
 use super::pipeline::{RouteBest, consider, route_pass};
 use super::ports::{PortChoice, PortLayout};
-use super::route::facing_pair;
+use super::route::{combo_trial_keys, facing_pair};
 use super::rule15::rule15_departing_line_pairs;
 use super::spacing::{respread_uneven_edges, rule12_holds};
 use crate::model::{Line, Rectangle};
@@ -194,26 +192,15 @@ pub(crate) fn repair_pass(
     // see [`route_line`]), indexed by the combo index.
     let init_layout = PortLayout::new(squares, lines);
     let trial_keys = |line: &Line| -> Vec<(f32, usize, usize)> {
-        let mut keyed: Vec<(f32, usize, usize)> = Vec::with_capacity(16);
         let facing = squares
             .iter()
             .find(|s| s.id == line.from)
             .zip(squares.iter().find(|s| s.id == line.to))
             .map(|(f, t)| facing_pair(f, t));
         match init_layout.ports_of(line.id) {
-            Some(ports) => {
-                for (ci, (ae, be)) in (0..4_usize)
-                    .flat_map(|ae| (0..4).map(move |be| (ae, be)))
-                    .enumerate()
-                {
-                    let lb = l1(ports.from[ae].tip, ports.to[be].tip) + 2.0 * STUB;
-                    let facing_rank = usize::from(facing.is_none_or(|f| (ae, be) != f));
-                    keyed.push((lb, facing_rank, ci));
-                }
-            }
-            None => keyed.extend((0..16).map(|ci| (f32::MAX, 1usize, ci))),
+            Some(ports) => combo_trial_keys(ports, facing),
+            None => (0..16).map(|ci| (f32::MAX, 1usize, ci)).collect(),
         }
-        keyed
     };
     let mut budget = if dep_only {
         REPAIR_BUDGET_DEP_PASS
