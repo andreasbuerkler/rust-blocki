@@ -16,8 +16,11 @@ on the image at the desired position), move or resize them with the
 **Select** tool (the default), delete them with the **Delete** tool,
 connect two of them with the **Line** tool (left-click two rectangles),
 recolor them — or the lines between them — with the **Color** tool
-(left-click a rectangle or a line), and save or load the whole image
-(Save / Load buttons). Each square is a
+(left-click a rectangle or a line), select several of them at once with
+a **marquee** (a left press on empty image space with the Select,
+Delete or Color tool — the group selection the three tools then act on
+as a unit and **Ctrl-C** / **Ctrl-V** copy and paste), and save or load
+the whole image (Save / Load buttons). Each square is a
 plain `<rect>` inside the SVG string — the app draws **no** GUI elements
 or painter shapes for them; the only pixels come from the SVG being
 rasterized (resvg) into the shared texture.
@@ -86,7 +89,13 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     the cursor over the image is a crosshair.
   - **Select** (between Color and Delete; icon: a cursor arrow; the default
     tool): the left mouse
-    on the image gets the usual move/resize behavior (below).
+    on the image gets the usual move/resize behavior (below) — a center
+    press on a square **in the group selection** grabs the **whole
+    selection** (the group moves rigid), a center press on an
+    **unselected** square moves it alone and makes it the selection —
+    and a left press on **empty image space** starts the **marquee**
+    (rubber band) group selection (see the group-selection bullet
+    below).
   - **Delete** (right of Select, at the end of row 2; icon: a trash can): a left click on the
     image
     removes the highlighted (frontmost) square under the cursor — the
@@ -98,8 +107,14 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     following the line's routed points, widened the same 5 px on each
     side, with round caps and joins — the same
     screen aid) and a click on it
-    removes it: the only way to delete a line; a click
-    in space that hits neither does nothing, and the hint is cleared
+    removes it: the only way to delete a line; a click on a square or a
+    line **in the group selection** removes the **whole selection**
+    instead (the group delete — every selected rect with its attached
+    lines and the selected lines, see the group-selection bullet
+    below); a press
+    in empty image space that hits neither starts the **marquee** (a
+    plain click on it — press and release within 4 px — clears the
+    selection instead), and the hint is cleared
     after a successful delete (square hint after a square delete, line
     hint after a line delete). While Delete is active, the cursor over the
     image is a crosshair (as with Add).
@@ -148,10 +163,15 @@ part of the saved metadata). While Line is active, the cursor over the
     gets the shared hover highlight (the same 50%-opaque `#808080` rect
     the Select and Delete tools use), and, while no rectangle is under
     the pointer, the line under the cursor gets it along itself (a
-    transparent round-capped line widened the same 5 px per side). A press
+    transparent round-capped line widened the same 5 px per side). A
+    click on a rectangle or a line **in the group selection** recolors
+    the **whole selection** instead (the group recolor — every selected
+    rect and line, the selection staying, see the group-selection
+    bullet below). A press
     over the open
-    dropdown — or in empty image space that hits neither — does
-    nothing. The 9 choices (`COLOR_CHOICES`) are the named
+    dropdown does nothing; a press
+    in empty image space that hits neither starts the **marquee** (a
+    plain click on it clears the selection instead). The 9 choices (`COLOR_CHOICES`) are the named
     palette, ordered lightest to darkest — Platinum, Vanilla Custard,
     Thistle, Muted Teal, Cool Steel, Sky Surge, Tangerine Dream, Old
     Rose and Carbon Black — every color a rectangle can have is
@@ -169,12 +189,103 @@ part of the saved metadata). While Line is active, the cursor over the
   toward the pointer (minimum width/height 4 SVG units). A press grabs
   the frontmost square under the pointer and the grab follows the pointer
   for as long as the button is held (even if the pointer leaves the square
-  or the image); release drops it. **Move and resize are limited to the
+  or the image); release drops it. A press on a square **in the group
+  selection** moves the **whole selection** as a unit instead (see the
+  group-selection bullet below). **Move and resize are limited to the
   visible image (the current view), not the 160×160 canvas:** zoomed or
   panned out, a square can be moved anywhere in the visible image, and a
   resize can grow until the opposite view edge (a square larger than the
   view stays flush with the view edge). Moving/resizing re-rasterizes the
   image on the following frame (the `<rect>` in the SVG changes).
+- **Group selection (marquee) and group actions:** a left press on
+  **empty image space** with the **Select**, **Delete** or **Color**
+  tool starts a **marquee** (rubber band): a dashed `#808080` rect at
+  50% opacity — a screen aid drawn *inside the SVG* on top of
+  everything, following the pointer even outside the image — from
+  the press point to the current pointer. On release, every rectangle
+  and every line lying **fully** inside the band (inclusive edges; a
+  line counts by its routed points — an unroutable line by its
+  fallback center segment) becomes the **selection** (the selected
+  rect and line ids), highlighted with the same shared `#808080` 50%
+  cue: the whole square for a rect, along the routed points for a
+  line. A press-release pair that stayed within 4 px on both axes
+  (`MARQUEE_CLICK_THRESHOLD_PX`) is a plain click on empty space —
+  it **clears** the selection. The selection **persists across tool
+  switches** (select with one of the three tools, act with another);
+  it is cleared by a plain empty click, by the group delete and by a
+  load. The three tools then act on the selection as a unit (the
+  group-aware press behavior of the tool bullets above):
+    - **Select:** grabbing a **selected** square (its center) moves the
+      **whole group** rigidly — one clamped delta for every selected
+      rect, the group's bounding box kept inside the view (an axis the
+      bbox overflows stays unclamped, exactly like a single square
+      larger than the view); grabbing an **unselected** square moves it
+      alone and makes it the only selection. Edge/corner grabs always
+      resize only that square — a resize is never a group action.
+    - **Delete:** clicking a selected square or line deletes the
+      **entire selection** — every selected rect (with its attached
+      lines) and the selected lines — and clears the selection and
+      the hover hints.
+    - **Color:** clicking a selected square or line recolors the
+      **entire selection** (rects and lines) to the selected color —
+      the selection stays.
+
+  Implementation: the marquee is driven by `ImageView::update_marquee`
+  (raw primary-pointer state, no egui claim — `show_texture` runs it
+  **before** the five tool updates, so its empty-space test sees the
+  same document the tools will act on; a switch to Add or Line clears
+  the band, the selection persisting), the selection math is pure
+  (`select_in_rect`, `is_marquee_click`, `marquee_press_is_empty` in
+  `model.rs`), the state is the `InteractionState`'s `selection` and
+  `marquee` fields (`MarqueeDrag` holds the two corners in **screen**
+  coordinates, so a view change mid-drag keeps the band under the
+  pointer), and the aids are `ScreenAids`' `selection` and `marquee`
+  fields (drawn by `build_screen_svg` after the previews — the
+  marquee last, on top; the `MARQUEE_*` consts are the dash/gap/width
+  in screen px, converted like the hover highlight's margin) —
+  never saved (S2).
+- **Copy & paste (Ctrl-C / Ctrl-V / Escape):** **Ctrl-C** copies the
+  selection into the app's own clipboard: the selected rectangles and
+  the lines whose **both** endpoint rectangles are selected (a
+  self-contained group — a line with one endpoint outside the
+  selection is not part of it); an empty selection copies nothing (the
+  clipboard keeps its previous content). **Ctrl-V** arms **paste
+  mode** — copying the live selection first when there is no
+  clipboard; with neither a clipboard nor a selection nothing happens:
+  the copied squares ghost at 50% opacity following the cursor —
+  the group's bounding-box center anchored at the cursor (squares only;
+  the connecting lines are re-added and re-routed after the commit).
+  While pasting, the tool updates and the double-click view reset are
+  **suppressed** (`show_texture` runs `update_paste` instead of the
+  marquee and the five tool updates — pan and zoom stay live, so
+  the ghost survives a view change), and a left click inside the image
+  **commits**: the group is re-added with fresh contiguous ids at the
+  ghost position (the same bbox-center-on-cursor anchor), its
+  connecting lines re-added between the pasted rects, and the pasted
+  group becomes the selection. A press **outside** the image does
+  nothing (paste mode stays armed); **Escape** cancels — the
+  clipboard is kept, so a further Ctrl-V re-arms it; a load cancels
+  paste mode but keeps the clipboard (its data is id-independent —
+  a paste always re-issues fresh ids). The key detection is the pure
+  `app::clipboard_keys` (unit-tested in `test/app_tests.rs`), read in
+  `App::update` before the panel closure (which borrows `self`
+  mutably). It must handle the **egui-winit clipboard-shortcut
+  gotcha**: egui-winit converts the Ctrl+C / Ctrl+V key *presses* into
+  the platform events `Event::Copy` / `Event::Paste` and **swallows the
+  raw presses** (only the key *releases* arrive as raw `Event::Key`),
+  so a plain `key_pressed(C/V)` never fires — and an empty *system*
+  clipboard suppresses `Event::Paste` entirely (the app's clipboard is
+  independent of the system one). `clipboard_keys` therefore takes the
+  platform events first, then falls back to the raw press (the
+  non-intercepted / modifier-lag path) and the raw **release** with the
+  command modifier (the empty-system-clipboard hole — the release
+  always survives the interception); the dispatch is idempotent, so a
+  tap lighting two layers merely re-arms. There are **no text widgets
+  anywhere in the app**, so handling these is safe — the **system
+  clipboard is untouched**: the "clipboard" is the app's own
+  `document::Clipboard`. The paste ghost is a screen aid
+  (`ScreenAids.paste_ghost` — one translucent rect per copied square,
+  solid stroke, after the placed squares), never saved (S2).
 - **Hover cues (one shared highlight for every hover case):** hovering a
   square's center draws the shared hover highlight *inside the SVG*: a
   `#808080` rect at 50% opacity on top of the hovered square's `<rect>`,
@@ -195,8 +306,14 @@ part of the saved metadata). While Line is active, the cursor over the
   render below them; the line keeps its own color and width); the
   **Line** tool fills its pending endpoint with the pending-endpoint
   highlight (`FILL_PENDING`) — a state marker, not a hover case — plus a
-  dashed preview line to the rectangle under the cursor. The highlight
-  is a screen aid only: it is **not** saved with the file.
+  dashed preview line to the rectangle under the cursor. The
+  group-selection aids join the same family: every **selected** square
+  carries the shared highlight around the **whole** square and every
+  selected line along its routed points (the selection highlight), the
+  Select/Delete/Color marquee draws a dashed `#808080` 50% band, and
+  the paste mode a translucent rect per copied square. The highlight
+  (and with it every cue — S2) is a screen aid only: it is **not**
+  saved with the file.
 - **Pan the image:** right-drag anywhere over the image moves the whole
   view (viewBox). **The pan is limited to the placeable region** — the
   640×640 SVG-unit square centered on the 160×160 canvas (`[-240, 400]²`):
@@ -264,7 +381,9 @@ part of the saved metadata). While Line is active, the cursor over the
   region where squares can be placed. **Double-click** (Select tool — in the Add tool a double-click
   places two squares instead; in the Delete tool the first click already
   removed the square under the cursor; in the Color tool each click
-  recolors the rectangle or line under the cursor) resets the view
+  recolors the rectangle or line under the cursor; while paste mode is
+  armed the reset is suppressed — the commit click must not also
+  reset the view, see *Copy & paste* above) resets the view
   to the whole 160×160 canvas, centered, at the image area's aspect
   (exactly `0 0 160 160` for a square image).
 
@@ -375,13 +494,20 @@ anything; Color recolors the frontmost square under the cursor — the one
 its hover hint highlights — or, while no square is under the pointer, a
 placed line within 3 px of the cursor in empty image space (the same
 `hit_line` test as Delete) — both to the selected color (marking the
-content dirty); a press in empty image space that hits neither — or over
-the open dropdown — does nothing). Both drags read `pressed`/`released` + `interact_pos()` +
+content dirty); a click on a target **in the group selection** acts on
+the **whole selection** instead (Delete's group delete, Color's group
+recolor — see *Group selection (marquee) and group actions* above),
+and a press in empty image space that hits neither — or over
+the open dropdown — does nothing as a tool action: Delete and Color
+hand it to the marquee). Both drags read `pressed`/`released` + `interact_pos()` +
 `delta()` from `InputState::pointer`, so:
 
 - a left press over a square grabs it (frontmost wins — later squares paint
   over earlier ones in the SVG): a press in the square's **center** grabs
-  it for a **move** (follows the pointer delta), a press in its **outline
+  it for a **move** (follows the pointer delta — the **whole selected
+  group** when the square is in the selection, the single square
+  otherwise, which the press also makes the selection), a press in its
+  **outline
   band** grabs it for a **resize** (the anchored shape extends toward
   the pointer — see *Square move & resize (left-drag)* below); the grab
   follows the pointer for as long as the button is held (even if the
@@ -389,8 +515,23 @@ the open dropdown — does nothing). Both drags read `pressed`/`released` + `int
   The hit test itself is limited to the image rect, so a square bigger
   than the current view cannot be grabbed from over the button rows or the
   margins (its on-screen rect alone would also cover them);
+- a left press on **empty image space** with Select/Delete/Color
+  starts the **marquee** — the band follows the pointer until
+  release, which builds the group selection from everything fully
+  inside it (a plain press-release clears the selection); while paste
+  mode is armed the press instead commits the paste (see *Copy & paste*
+  above);
 - a right press over the image starts the pan; it continues while the
   button is held, even if the pointer leaves the image (drag-capture-like).
+
+The **marquee** (`update_marquee`) and the **paste-mode** interaction
+(`update_paste` — the Ctrl-V ghost and its commit click) register no
+claims either: both are driven from the raw primary-pointer state, like
+the square drag and the pan. The selection highlight, the marquee band
+and the paste ghost are **screen aids** drawn inside the SVG by
+`build_screen_svg` (the `ScreenAids` `selection`/`marquee`/
+`paste_ghost` fields) — never saved with the file (S2), like every
+other cue.
 
 The buttons win the click where they sit: `window_action_at` returns no
 window action for any point over a button, and the button's own
@@ -620,7 +761,13 @@ a button.
   click will place: pre-rolled, consumed and re-rolled by
   `add_square_at`) in the exact color the click will place, guiding where the
   click will land before it happens — a screen aid only, never saved
-  (see the Add-tool bullet below). The square's *screen* rect is computed as
+  (see the Add-tool bullet below). The group-selection aids follow, in
+  draw order: the **selection** highlights (the shared cue around every
+  selected square, along every selected line's routed points), the
+  **paste ghosts** (one translucent rect per copied square) and the
+  **marquee** last, on top of everything (see the group-selection and
+  copy/paste bullets above) — all screen aids, never saved. The
+  square's *screen* rect is computed as
   `img_rect.min + (sq.rect().min − view.min) × (img_width / view.width())` and
   used only for the left-press hit-test (`hit_edges` against
   `interact_pos()` — center vs. a 6 px edge band, returning the edge(s)
@@ -716,9 +863,11 @@ a button.
   zoom-out → zoom-in blur), when the document changes (`content_dirty` —
   set by the Add tool, by moving/resizing a square (Select tool), by
   adding a line (Line tool), by removing a square or line (Delete tool),
-  by recoloring a square or line (Color tool), or by a hover-hint
+  by recoloring a square or line (Color tool), by a group delete or
+  group recolor, or by a hover-hint
   (including the Delete/Color tool's line hover hint),
-  Add-preview or Line pending/preview change), when
+  Add-preview, Line pending/preview, selection, marquee or
+  paste-ghost change), when
   the
   raster size changes (window resize), after an error, or on the first
   frame — never otherwise per frame. A zoom-in within that headroom and
@@ -894,8 +1043,9 @@ a button.
   `build_save_svg` —
   squares and lines, transparent background (the grid, the hover hint
   (including the Color tool's square hint and the Delete/Color tool's
-  line hint) and the Line tool's pending endpoint / preview are screen
-  aids and are never saved), **with the
+  line hint), the Line tool's pending endpoint / preview, the
+  group-selection highlight, the marquee band and the paste ghosts are
+  screen aids and are never saved), **with the
   reconstruction
   metadata** (a `<metadata>` element right after the `<svg>` tag
   holding the JSON document from
@@ -955,9 +1105,11 @@ a button.
   `clamp_view`-ed into the placeable region (and re-fitted to the image
   area's aspect on the next frame — see *Aspect invariant*); any
   in-flight move/resize/hint/pan (including the Color tool's square
-  hint and the Delete/Color tool's line hint) and the Line tool's
-  pending endpoint / preview are dropped and
-  `content_dirty = true` —
+  hint and the Delete/Color tool's line hint), the Line tool's
+  pending endpoint / preview, the group selection and the held marquee
+  are dropped, and paste mode is cancelled — the **clipboard
+  survives** (its data is id-independent, see *Copy & paste* above) —
+  and `content_dirty = true` —
   the result is applied to the `ImageView` via `apply_load` (one
   re-raster). Files without a `<metadata>` element, with an empty one,
   with invalid JSON, or with a missing or mismatched `version` are

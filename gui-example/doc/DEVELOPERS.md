@@ -33,21 +33,21 @@ split into small modules:
 | Module | Responsibility |
 |---|---|
 | [src/main.rs](../src/main.rs) | entry point only: window options + `App::new` |
-| [src/app.rs](../src/app.rs) | the thin `App` shell composing the four domain classes and routing Save/Load clicks, the active tool and the phantom-hold state between them |
+| [src/app.rs](../src/app.rs) | the thin `App` shell composing the four domain classes and routing Save/Load clicks, the Ctrl-C/Ctrl-V/Escape clipboard keys — the pure `clipboard_keys` detection (the layered egui-winit clipboard-shortcut handling — see the Gotchas — read before the panel closure — there are no text widgets anywhere, so they are consumed globally and the system clipboard is untouched), the active tool and the phantom-hold state between them |
 | [src/window.rs](../src/window.rs) | the `Window` class: window move/resize bands, band cursor, Close/Minimize/Fullscreen buttons, `WIN_*`/`RESIZE_*` consts |
 | [src/buttons.rs](../src/buttons.rs) | the `Buttons` class: Save/Load/tool buttons, active tool, the Color tool's selected color and its 9-color dropdown (`color_menu`/`color_menu_rect`), `button_rows` two-row geometry, `round_button` (the `*_icon` draws live in `icons`), the row-1 center file-name label (`file_name_label` — `"{name} — {version}",` the format version always fully visible), and the `Tooltips` collector (the button hover texts — geometric gate, drawn last, on top) |
-| [src/document.rs](../src/document.rs) | the `Document` class: the squares, the lines between them, the view, and the **Add** roll machinery (`AddState`: the next square/line ids, the pre-rolled placement side, the xorshift64* RNG) |
-| [src/image_view/mod.rs](../src/image_view/mod.rs) | the `ImageView` class (over the `Document`): the render state (the SVG texture + its screen-aid content), the **route cache** (`RouteCache` + `routed_lines` — the `route_all` result keyed on the exact document geometry, compared field-by-field: the hover hit tests and the re-raster share one routing per geometry, not one per frame — a pure view change never re-routes), view manipulation (zoom/pan, the double-click reset), the IO bridge (`save_inputs`, `apply_load`), `image_rect`, the per-frame tool-input bundle (`ToolFrame` + `ColorTool`), and the `tools` submodule |
-| [src/image_view/tools.rs](../src/image_view/tools.rs) | the `ImageView` tool interactions: the 12 left-click methods (the `update_square_drag`/`update_add`/`update_delete`/`update_line`/`update_color` updates and their grab/hint/drag helpers, the `clear_*` cleanups, `update_tool_cursor`), as methods on `ImageView`; `hit_line` consumes the route cache's routes (no per-frame re-route) |
+| [src/document.rs](../src/document.rs) | the `Document` class: the squares, the lines between them, the view, the **Add** roll machinery (`AddState`: the next square/line ids, the pre-rolled placement side, the xorshift64* RNG) and the group machinery of the selection feature: the **clipboard** (`Clipboard` — the copied group, `ghost_rects`/`bbox_center` — the paste ghost anchored bbox-center-on-cursor — with `clipboard_for` (only the lines with both endpoints selected), `paste` (fresh ids, remapped lines, the pasted group as the new selection), `remove_group` and `set_selection_color`) |
+| [src/image_view/mod.rs](../src/image_view/mod.rs) | the `ImageView` class (over the `Document`): the render state (the SVG texture + its screen-aid content), the **route cache** (`RouteCache` + `routed_lines` — the `route_all` result keyed on the exact document geometry, compared field-by-field: the hover hit tests and the re-raster share one routing per geometry, not one per frame — a pure view change never re-routes), view manipulation (zoom/pan, the double-click reset), the IO bridge (`save_inputs`, `apply_load` — which clears the selection and cancels paste mode, the clipboard surviving), `image_rect`, the per-frame tool-input bundle (`ToolFrame` + `ColorTool`), the interaction state's selection/marquee/clipboard/paste fields (`Selection`/`MarqueeDrag`/`Clipboard`), the marquee's screen→SVG mapping (`marquee_svg_rect`) and the `show_texture` paste-mode branch (while armed, `update_paste` replaces the marquee, the five tool updates and the double-click reset — pan/zoom stay live), and the `tools` submodule |
+| [src/image_view/tools.rs](../src/image_view/tools.rs) | the `ImageView` tool interactions: the five tool updates (`update_square_drag` — the group-aware center grab — / `update_add` / `update_delete` — the group delete — / `update_line` / `update_color` — the group recolor —), the **marquee** (`update_marquee` — the rubber-band group selection of Select/Delete/Color) and **paste mode** (`update_paste` — the ghost + the commit click) plus the key-driven clipboard trio (`copy_selection`/`paste_arm`/`cancel_paste`), their grab/hint/drag/delete helpers (`move_group`, `delete_selected_group`, `drop_from_selection`, `marquee_selection`, `line_svg_points`, …), the `clear_*` cleanups and `update_tool_cursor`, as methods on `ImageView`; `hit_line` consumes the route cache's routes (no per-frame re-route) |
 | [src/input.rs](../src/input.rs) | the shared pointer-input layer: `PointerFrame` (the per-frame pointer snapshot), the pure `primary_really_held` gate (real hold vs. phantom hold), and `GrabRelease` (the `Window`'s phantom-hold state after a native move/resize) |
 | [src/file_io.rs](../src/file_io.rs) | the `FileIo` class: the native Save/Load dialogs, `std::fs` read/write, the saved-file format (the save flavor of the SVG build plus the strict `<metadata>` JSON schema and its parser — version-gated by `FILE_FORMAT_VERSION` (the crate `version` in [Cargo.toml](../Cargo.toml) — the single source of truth, read at compile time via `env!("CARGO_PKG_VERSION")`; bump there: patch with every change, minor when the saved file changes, major on user request; load compares major.minor only), `file_format_version_string`, `check_version`, `round2` — the 2-decimal rounding, the single source of the format's precision, reused by `routing::quantize_squares`) and the Save/Load feedback status |
 | [src/layout.rs](../src/layout.rs) | window layout geometry: the shared button-rows/image margins, row height, row gaps and bottom margin — the single source of truth for the y 10–38 / y 48–76 button rows and the y 86 image top |
 | [src/feedback.rs](../src/feedback.rs) | the shared Save/Load feedback status shown next to the icon buttons: `Feedback` + the `FEEDBACK_SECS` timeout |
 | [src/icons.rs](../src/icons.rs) | the ten button icon draws: a simple shape picture of each function (row 2 in `buttons`, row 1 in `window`), each matching `round_button`'s draw arguments (the Add and Color draws take the selected color while their tool is active, the button foreground otherwise) |
-| [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, domain consts |
+| [src/model.rs](../src/model.rs) | shapes, tools, hit-testing, resize math, the group selection (`Selection`, `select_in_rect` — the fully-inside rule) and the marquee (`MarqueeDrag`, `MARQUEE_CLICK_THRESHOLD_PX`, `is_marquee_click`, `marquee_press_is_empty`), domain consts |
  | [src/routing/mod.rs](../src/routing/mod.rs) | the deterministic orthogonal (Manhattan) line router — one module per concern (`consts`, `canonical`, `ports`, `geometry`, `obstacles`, `rule15`, `grid`, `astar`, `route`, `centering`, `spacing`, `pipeline`, `repair`; `mod.rs` holds `RoutedLine` + the test-only `stats` and re-exports the module's face, so `crate::routing::*` keeps its flat namespace): `PortLayout` (evenly spaced candidate ports on all four edges of both endpoint rectangles — among **all** lines touching the rectangle), `Obstacles` (the rects at `RECT_CLEARANCE` **Euclidean distance** — rule 6's clearance read as a distance, the rect plus its clearance zone, **not** as inflated boxes — + the already-routed polylines at `LINE_CLEARANCE` + the routed bends' rule-15 table and the edge-ports table for the neighbouring scope, precomputed once per construction — the polylines flattened into segments with their AABBs: the per-node hop test prunes with the separating-axis gap — a gap ≥ the clearance on either axis proves the segments apart, the pruned pairs are exactly the clear ones — so the expensive segment-distance test only runs on the pairs that can matter; the rects tested per rect behind a separating-axis prefilter of the same kind, then the exact distance test `seg_near_rect` — a segment turning in a corner quadrant at Euclidean ≥ the clearance from the rect stays clear although its AABB sits inside the inflated box), A\* over a sparse Hanan-style grid over **(node, incoming direction)** states — the direction state kills the collinear spikes (Manhattan heuristic, total-order tie-break — deterministic; the cost packs the bend count into the length, [`ASTAR_BEND_SCALE`], the **rule-15 bundle splits** under it, [`ASTAR_SPLIT_WEIGHT`], and the **soft rule-3** bend-distance violations under that, [`BEND_VIOLATION_WEIGHT`] — no hop is ever skipped for being short, rule 7: the shortest path is the top priority, so among the routes that tie on length **and** bend count the one with fewer bundle splits wins (rule 15's outcome 2 survives only when the keeping phase found no 0-split route at all) and among those the one with fewer rule-3 violations wins; the grid carries the **rule-15 pinned coordinates** — the perpendicular-axis coordinates at the routed bends' after-offsets ± the shared exits' port spacings (the strengthened verdict reads facings in the coupling frames, the pins are exactly the outcome-1 legal facing set) — so the corner routes the spacing enforces are reachable (rule 13); the ray scan tests the obstacles **once per ray**, not per node — a prefix of a clear segment is clear (the obstacle distances only grow when the segment shrinks), so the clear steps of a ray form a prefix: a boolean pass finds the last passable node, one `seg_clear` on the full hop settles a clear ray, and a blocked ray binary-searches the last clear step — the pushed states are exactly the per-node test's; rule 16 — the **simple path** — is enforced inside the search: each candidate hop is tested against the walked segments of the state's parent chain (`hop_simple` — a hop may never cross or touch the walk so far, its own stubs included), so no expanded state ever carries a self-crossing prefix), `path_valid` enforces the hard rules on the merged path (the clearances, rule 14 — no bend within `RECT_CLEARANCE` of any rectangle edge, and rule 16 — the path simple, `path_self_clear`: no two segments cross or touch except at their shared endpoint, the stubs included; the `route_combo` backstop and the centering slides inherit the gate), rule 15 (bundles: two or more lines sharing a `(rectangle, edge)` — a lone line is no bundle) is a hard constraint read on **every coupled neighbouring bend pair** by the strengthened v0.3.18 verdict: the pair is read in **every coupling frame** (each shared `(rectangle, edge)` where the two lines' ports are neighbours; the frame walks out of that exit — the reading is invariant under the stored walk direction) and the worst reading wins. Each frame reads a **facing distance**: the rule's own measurement — both after-runs parallel and the twins turning into the same frame direction, the perpendicular distance between them — or, for the staggered staircase, the **band read**: the earlier bend's frame after-run against the later bend's frame incoming run, parallel and overlapping over a positive length. The facing must stay at one of the pair's bundle spacings (the two lines' port distances on the shared `(rectangle, edge)`s where their ports are neighbours; after a bend the spacing may transfer to another connected bundle's, even a smaller one) — outcome 1, the bundle kept — or grow beyond every one of them (outcome 2, the lines leave the bundle, which survives only when no bundle-keeping route exists); a facing **compressed below the narrowest spacing — including the collinear case — is illegal** (the hard band rule), as is one strictly between two spacings, and the rule wins over rule 8's centering. The exemptions are read per facing, not blanket: non-parallel after-runs (rules 5/6 govern) and the frame degeneracy guard (the two bends' frame incoming runs closer than the line clearance — staggered, non-bundled segments; read in the frame, the guard no longer hides a compression: the old picture's 0.63 pair has its frame incoming runs a full spacing apart, so the guard passes and the 0.63 facing is judged illegal). The departure count (`rule15_departures_of`) counts the outcome-2 **and** the illegal pairs — a conservative signal, so a picture the strengthened rule rejects never reads as dep-free. A\* checks each bend at the hop placing it (`rule15_bend_verdict` — a violated spacing rules the hop direction out entirely; the placement's bundle splits — the coupled pairs it leaves — ride the cost as the within-combo fewest-split criterion) and the goal-tip bend at the goal pop (`rule15_terminus_ok`), and the `route_combo` backstop re-checks the finished merged path with `path_rule15_ok` (own bends vs. the routed lines' table), the centering gate re-checks every candidate — the **keeping-first** [`route_line`] searches the 16 edge-pair combos with lower-bound pruning in two phases: the keeping phase (`no_splits` — only 0-split routes are candidates, the bundle-keeping route winning even when it is longer or bend-heavier, rule 15 outranking rule 7/13) first, the weighted-split phase only when no keeping route exists (phase 1's failure is the "mandatory" proof), the centering **shaping** pass on the chosen shortest route (the bend slides so the halfway point of the total path length lands on a bend or a segment's midpoint; the slide never grows the route, keeps every segment at least `MIN_BEND_DIST` long and never slides into a bundle departure the route did not have (rule 15 wins over rule 8 — a departing slide is no candidate, the route stands uncentered); among the fewest-bend fewest-split fewest-violation tied routes the first centerable one wins; an uncenterable route stands as it is), the **dashed-line retry** (rule 11's recovery: a pass whose greedy order walled lines in — every combo sealed by the lines routed before it — is re-run with the dashed lines routed **first**, cascading over the retry's own dashed lines: bounded by the line count, the fewest-dashed result stands, ties keep the earlier pass; a pass with no dashed lines pays nothing), the rule-12 **re-spacing** pass (`respread_uneven_edges` — the lines **connected** to one edge are evenly spaced on it: after each routing pass every uneven edge's connected ports move to the canonical `(rank + 1) / (n + 1)` fractions, order along the edge kept, and everything re-routes — up to `MAX_ROUTING_PASSES`, deterministic), the **convergence** step for a re-spacing iteration that cycles without a fixed point (the edge choices keep flip-flopping): `route_all` alternates pinned rounds (every line pinned to its group's canonical ports) with free rounds and bans the (line, rectangle, edge) triples whose canonical placement knocked a line out — scoped to the knocked-out line, so the contested edges stay open to the others — the rounds stop at the first canonical output (bounded, deterministic); the same rounds run as an **epilogue** after the pass loop when the loop ended without any repeat — the free dynamics **wandered** (or settled on a non-canonical fixed point) — and the best is not canonical, so the pinned dynamics still get their chance to surface the canonical arrangement the acceptance prefers; the **acceptance** (`consider`) ranks every pass's and round's output — rule-12 canonical spacing first, then among canonical results the dashed-line count, then the **rule-15 departure count** (`rule15_departures_of` — the keeping-first acceptance: among the equal canonical fully-routed pictures, fewer bundle departures outrank a shorter route, mirroring the keeping-first `route_line`), then the total length — and the bounded **repair** (`repair_pass`, [`REPAIR_BUDGET`] candidates, the router's own trial-bound order) re-pins the group-mates of the over-subscribed edges of the best fully-routed configuration — and, since v0.3.19, the **departing lines themselves** (a rule-15 departure couples lines that may share no `(rectangle, edge)` in the base, so the group enumeration alone cannot re-pin them away) — with its [`REPAIR_BUDGET`] **sliced per pair** (the budget divided among the pairs not yet tried, unused slices carrying over; a single-pair repair keeps the whole budget — a pair whose dep-free re-pinning sits deep in its candidate order must not starve the pairs carrying one at the front: the saved scene's pair (5,8) had its first dep-free candidate at 77 while (4,8)/(4,5) carried one at 1) — it fires only when the greedy dynamics struggled (the best is imperfect, carries a **rule-15 departure** (`splits > 0` — the dep-aware trigger: a fully-routed canonical dep-free arrangement may sit behind a non-greedy re-pinning the greedy passes never reach), or a convergence round knocked a line out: `banned_any`), and its **dep-aware stop rule** keeps scanning while the accepted best still has departures (the first improving re-pinning in bound order may reduce the departures without clearing them, with the dep-free arrangement further along the candidate order — a candidate that improves the best but leaves a departure standing does not end the search; a best that is already dep-free only improves on length, so it stops at the first shorter canonical candidate exactly as before; when a departure still stands after that pass and the best is fully routed a **second pass** re-runs the repair from the dep picture's **own** choices — the configuration the dep lives in, since the first pass re-pins from the length-ranked fully-routed candidate, which can be a *different* configuration whose re-pinnings of the departing pair reach no dep-free candidate at all (the (−17,−8) sweep scene) — **dep-pairs only** (`dep_only`: the departing pairs as the second pass's sole pairs, on their own budget `REPAIR_BUDGET_DEP_PASS` covering the full 255-candidate re-pinning space of one pair, instead of a slice starved by the endpoint-sharing pairs — the budget-64 slice of ~7 falls below the rank of the dep-free re-pinings, family C's past rank 64 — only the dep-standing scenes pay it), and `route_all` (first quantizes the input geometry onto the file format's grid (`quantize_squares` — exactly the geometry a load rebuilds from the saved file, computed with the writer's/reader's own `file_io::round2` rounding, bit-identical to it: the display always routes the scene the save file describes, and a drag's sub-precision f32 accumulation can never flip the routing into another basin); then splits the scene into its line-connected **components** (`line_components` — the rects a chain of lines links) and runs the whole pipeline **per component** (`route_component`): the components share nothing but the obstacle set — every rect of the scene binds its clearance zone for every route, and the final routes of the components routed before bind theirs as **frozen line obstacles** that stay out of the grid's hug coordinates and the rule-15 table (they bind clearance and passability only, the crossing-line detours), so a far-away component can never renumber another's grid nodes or move its routes — the locality rule 10's purity demands (the squares.svg red cluster used to reach the blue one through the shared repair budget and the all-lines candidate boards); the passes looped until the spacing is stable; first canonicalising every line's direction — the canonical `from` is the endpoint rect that comes first in the canonical rect order, `canonical_orientations`/`rect_order`: the line ids, the input directions and the colors never reach the routing, rule 10 — and the output keeps the canonical orientation; lines routed shortest-direct-distance first — center-to-center distance, then the endpoint rects' geometry, then the line id: a relabeling ties only true twins — returned in input order; `RoutedLine.path = None` marks an unroutable line, the dashed center-to-center fallback) |
 | [src/view.rs](../src/view.rs) | view/zoom/pan/aspect math |
-| [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle on top of the shared `build_svg` builder; the placed lines' routes are an optional argument — the screen path passes the `ImageView`'s cached `route_all` result, the save path and the tests route internally) + the square render-style consts + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) |
+| [src/svg.rs](../src/svg.rs) | the on-screen SVG build (`build_screen_svg` with the `ScreenAids` screen-aid bundle — the hover/line hints, the Add ghost, the Line pending/preview, the group **selection** highlight, the **paste ghosts** and the **marquee** — on top of the shared `build_svg` builder; the placed lines' routes are an optional argument — the screen path passes the `ImageView`'s cached `route_all` result, the save path and the tests route internally) + the square render-style consts (incl. the `MARQUEE_*` dash/gap/width consts) + `outline_color` (the fill-derived square outline — 30% darker per channel, lighter where darkening is impossible) |
 
 **Dependencies:** `eframe` 0.29, `egui_extras` 0.29 (with the `svg`
 feature), `rfd` 0.15 (native file dialogs), `serde` + `serde_json`
@@ -105,7 +105,12 @@ custom viewBox/raster size, the shared hover highlight (a 50%-opaque
 corners — on top of the hovered square, or one bar per selected edge on
 an edge hover), the Add-preview
 ghost — 50%-opacity, on top
-of the squares, never saved — and the Line tool (the placed line
+of the squares, never saved — the group-selection aids (the selection
+highlight — the shared cue around every selected square and along every
+selected line's routed points, the unroutable fallback segment included,
+missing endpoints skipped — the dashed marquee band, the paste ghosts,
+their draw order selection → ghosts → marquee, and the save build's
+exclusion of all three (S2)) — and the Line tool (the placed line
 rendered in its own color as the `routing` module's deterministic
 orthogonal route below the squares — an unroutable line falls back to
 the dashed center-to-center `<line>`, a line with a missing endpoint is
@@ -134,12 +139,21 @@ several lines between the same pair and rejects self-loops,
 `set_line_color` recolors the target line only and reports unknown
 ids, `remove_line` removes exactly one
 line by id, `remove_lines_for_rect` drops exactly the attached lines,
-`square` resolves ids to their rectangles); the Add tool's "really held" ghost
+`square` resolves ids to their rectangles, and the group machinery:
+`clipboard_for` copies only the lines with both endpoints selected,
+`paste` re-adds the group with fresh contiguous ids and remapped lines
+(a dangling-endpoint clipboard line is skipped) and returns the pasted
+group as the new selection, `remove_group` removes the selected rects,
+their attached lines and the given line ids, `set_selection_color`
+recolors the selection only, and `ghost_rects`/`bbox_center` anchor the
+group's bounding-box center on the cursor); the Add tool's "really held" ghost
 gate (`primary_really_held`: a real hold hides the ghost on the commit frame,
 the phantom hold left by the WM's eaten release after a native move/resize
 does not, and the phantom ends on a recovered down state or a fresh press
-over the image); the interaction math (edge hit-test, per-axis anchor,
-per-axis anchored resize) plus the view-inside check, the `needs_rebuild`
+over the image); the interaction and selection math (edge hit-test, per-axis anchor,
+per-axis anchored resize, `select_in_rect` — fully-inside rects and
+lines-by-all-their-points over a normalized band — and the `Selection`
+membership helpers) plus the view-inside check, the `needs_rebuild`
 raster gate (fires when the view leaves the rendered region, zooms in past
 the 2× headroom, the raster size changes by more than 0.5 px, or the content
 is dirty — and stays quiet on idle frames), and the view clamp that keeps
@@ -164,7 +178,34 @@ theirs and the save path never carries the highlight), and the
 hint-clearing invariant (the
 `update_delete` and `update_color` early returns both clear the hint,
 each only while the other owner is also inactive;
-`clear_non_select_state` must not — no spurious per-frame re-raster); the Color tool (`set_square_color` and `set_line_color` recolor the target only and report unknown ids, `COLOR_CHOICES` are the 9 specified distinct colors and `DEFAULT_COLOR` (Platinum) is one of them, `color_menu_rect` is below, centered and clamped, and `update_color`'s click routing — press recolors the rectangle under the cursor, a placed line under the cursor in empty space, and nothing over the open dropdown; the line hint is set on hover and cleared off-line — is driven through a headless `egui::Context` via `color_frame` in `test/tools_tests.rs`, the documented exception to the repo's no-`Context` convention); the row-1 file-name label
+`clear_non_select_state` must not — no spurious per-frame re-raster); the Color tool (`set_square_color` and `set_line_color` recolor the target only and report unknown ids, `COLOR_CHOICES` are the 9 specified distinct colors and `DEFAULT_COLOR` (Platinum) is one of them, `color_menu_rect` is below, centered and clamped, and `update_color`'s click routing — press recolors the rectangle under the cursor, a placed line under the cursor in empty space, and nothing over the open dropdown; the line hint is set on hover and cleared off-line — is driven through a headless `egui::Context` via `color_frame` in `test/tools_tests.rs`, the documented exception to the repo's no-`Context` convention); the marquee, the group actions and the paste mode — driven through the
+full per-frame sequence via the `tool_frame`/`tool_frame_on` helpers
+(`update_marquee` first, then the five tool updates, with the
+`show_texture` paste branch — `update_paste` while armed): the marquee
+release selects the fully-inside rects and lines (cross-checked against
+the pure `select_in_rect`), a press on a square does not start it,
+Delete starts it only on empty space, a tiny press-release clears the
+selection, switching to Add clears the band but keeps the selection,
+`apply_load` clears the selection, the 4-px both-axes click threshold
+and the empty-space rule; the group actions (the whole selected group
+moves rigidly — the bbox clamp, the overflowing axis unclamped, the
+single-square clamp unchanged, an edge grab resizes only that square;
+clicking a selected square or line deletes or recolors the whole
+selection, an unselected target acts alone, the group recolor ignores
+the open dropdown, a delete drops the removed ids from the selection);
+and the paste mode (the copy stores the group, an empty selection copies
+nothing, Ctrl-V copies the selection first and does nothing without
+one, the ghost follows the cursor and drops off the image, the commit
+click places the group with fresh ids and suppresses the Add tool, a
+press outside the image does nothing, Escape and a load keep the
+clipboard); the clipboard-shortcut key detection (`clipboard_keys`,
+driven through a headless `egui::Context` via `keys_for` in
+`test/app_tests.rs` — the fourth no-`Context` exception): the
+`Event::Copy` / `Event::Paste` platform events are the keys, the raw
+Ctrl-C / Ctrl-V **press** only with the command modifier, the raw
+Ctrl-V **release** only with the command modifier (the
+empty-system-clipboard hole), a plain C/V press or release is not, an
+Escape press is, and a Ctrl+C release alone does not copy; the row-1 file-name label
 (`file_name_of` shows the last path component — componentless paths like
 `..` fall back to the display form; `file_label_max_width` keeps the
 label clear of the window controls, clamped to 60 px; `current_file`
@@ -174,20 +215,33 @@ appends the format version — the crate version from Cargo.toml); `truncate_to_
 untested by the repo's no-`Context` convention).
 
 The no-`Context` convention above is deliberate: the repo's tests must
-not construct an `egui::Context`. There are two documented exceptions,
-both in `test/tools_tests.rs`: the Color tool's click-routing tests,
+not construct an `egui::Context`. There are four documented exceptions —
+three in `test/tools_tests.rs` and one in `test/app_tests.rs`: the
+Color tool's click-routing tests,
 which drive `update_color` through a headless
 `egui::Context` (`Context::default()` + `let _ = ctx.run(RawInput::default(),
 |ctx| …)` + `CentralPanel::default().show(ctx, |ui| …)` — the same
-vehicle as egui's own `__run_test_ui`), and the Delete tool's
+vehicle as egui's own `__run_test_ui`), the Delete tool's
 per-frame hint regression test, which drives the **full** `show_texture`
 tool sequence (`update_square_drag`/`update_add`/`update_delete`/
-`update_line`/`update_color`) the same way (the `delete_frame` helper).
+`update_line`/`update_color`) the same way (the `delete_frame` helper),
+and the marquee / group-action / paste-mode tests, which drive the
+**full** per-frame sequence — `update_marquee` first, then the five
+tool updates, with the `show_texture` paste branch (`update_paste`
+while armed) — through the `tool_frame`/`tool_frame_on` helpers
+(`tool_frame_on` runs several frames on **one** context: egui computes
+the pointer delta across frames within a context, so the group-move
+drags need it — a fresh context per frame always reports zero delta).
 They exist because the line-recolor routing (rectangle vs. line vs.
-dropdown) and the cross-tool hint-clearing order are otherwise
-uncovered. To revert to the strict convention, delete those tests plus
-the `color_frame`, `delete_frame` and `two_rects_and_a_line` helpers —
-everything else in the file still holds.
+dropdown), the cross-tool hint-clearing order and the marquee/group/
+paste interactions are otherwise uncovered. To revert to the strict
+convention, delete those tests plus the `color_frame`, `delete_frame`,
+`tool_frame`, `tool_frame_on`, `two_rects_and_a_line`, `test_color_tool`
+and `test_img_rect` helpers — everything else in the file still holds.
+The fourth exception is `test/app_tests.rs`: the `clipboard_keys`
+clipboard-shortcut detection (the `keys_for` helper feeds `RawInput`
+events through a headless context) — otherwise the egui-winit
+interception layers are only exercised in the running app.
 
 ## Gotchas (egui 0.29)
 
@@ -282,6 +336,27 @@ notes](FEATURES.md#implementation-notes)):
   0.29) and `Event::PointerButton { pos, button, pressed, modifiers }`
   (`modifiers: Modifiers::default()` is required); `ctx.run` returns a
   must-use `FullOutput` → `let _ = ctx.run(…)`.
+
+- **egui-winit swallows the Ctrl+C / Ctrl+V key presses** — the reason
+  the app's clipboard shortcuts are **not** a plain `key_pressed` check
+  (the "copy & paste doesn't work" bug): `egui_winit::State::
+  on_keyboard_input` converts a Ctrl-held C / V / X key *press* into
+  the platform events `Event::Copy` / `Event::Paste` / `Event::Cut`
+  and `return`s — the raw `Event::Key { pressed: true }` never reaches
+  the app, so `InputState::key_pressed(Key::C)` is **always false**
+  for them (only the key *release* arrives as a raw `Event::Key`, with
+  `pressed: false`). Two more traps on top: the conversion checks the
+  *frame-level* modifier state (`RawInput::modifiers`, maintained from
+  `ModifiersChanged`), so a modifier-lag press slips through as a raw
+  press; and `Event::Paste` is pushed **only when the system clipboard
+  is non-empty** — an empty system clipboard makes Ctrl+V produce no
+  event at all (the app's own clipboard is independent of the system
+  one). The fix (`app::clipboard_keys`, unit-tested in
+  `test/app_tests.rs`): platform events first, then the raw press
+  (the non-intercepted path), then the raw **release** with the
+  command modifier (the empty-system-clipboard hole — the release
+  always survives); keep any new shortcut detection layered the same
+  way, or it will silently die on the platform-event path.
 
 ## Conventions
 

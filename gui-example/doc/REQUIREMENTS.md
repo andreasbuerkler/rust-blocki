@@ -9,8 +9,8 @@ works, the geometry, the mechanisms, and the test list) are in
 
 Every requirement carries a stable id so it can be referenced: the
 sections use short prefixes (`W` window, `B` top button rows, `I` image
-area, `R` rendering, `T` tool model, `V` view limits, `A` aspect, `S`
-save/load, `C` claims, `Bu` build), and the routing rules in their own
+area, `R` rendering, `T` tool model, `P` copy & paste, `V` view limits,
+`A` aspect, `S` save/load, `C` claims, `Bu` build), and the routing rules in their own
 section are the user-confirmed **rule 1–16**, referenced as "rule N"
 throughout the code and docs.
 
@@ -106,6 +106,54 @@ throughout the code and docs.
   frame), and `clear_non_select_state` must **not** clear it (it also runs
   every frame while either tool is active — the same per-frame double-clear
   bug, regression-tested).
+- **T10** — **Marquee selection:** a left press on **empty image
+  space** with the Select, Delete or Color tool starts a **marquee**
+  (rubber band — a dashed `#808080` rect at 50% opacity, a screen aid
+  that follows the pointer even outside the image); on release, every
+  rectangle and line lying **fully** inside the band (inclusive edges;
+  a line counts by its routed points — an unroutable line by its
+  fallback center segment) becomes the **selection**, highlighted with
+  the one shared hover cue (the whole square for a rect, along the
+  routed points for a line — screen aids, never saved). A press-release
+  within 4 px on both axes is a plain click on empty space — it
+  **clears** the selection.
+- **T11** — **Group actions:** Select — grabbing a **selected** square
+  moves the whole group rigidly (one clamped delta, the group's
+  bounding box kept inside the view; an axis the bbox overflows stays
+  unclamped), grabbing an **unselected** square moves it alone and
+  makes it the only selection; edge/corner grabs always resize only
+  that square (a resize is never a group action). Delete — clicking a
+  selected square or line deletes the **entire selection** (the
+  selected rects with their attached lines and the selected lines) and
+  clears the selection and the hints. Color — clicking a selected
+  square or line recolors the **entire selection** (rects and lines);
+  the selection stays.
+- **T12** — The selection **persists across tool switches** (it is
+  shared by the Select, Delete and Color tools — select with one, act
+  with another); it is cleared only by a plain empty click, by the
+  group delete and by a load.
+
+## Copy & paste
+
+- **P1** — **Ctrl-C** copies the current selection into the app's own
+  clipboard: the selected rectangles and the lines whose **both**
+  endpoint rectangles are selected (a self-contained group). An empty
+  selection copies nothing (the clipboard keeps its previous content).
+  The **system clipboard is untouched** — there are no text widgets
+  anywhere in the app, so the Ctrl-C/Ctrl-V keys are consumed globally.
+- **P2** — **Ctrl-V** arms **paste mode**: with no clipboard but a
+  live selection, the selection is copied first; with neither, nothing
+  happens. While armed, the copied squares ghost at 50% opacity
+  following the cursor — the group's bounding-box center anchored at
+  the cursor (squares only; the connecting lines are re-added after
+  the commit) — the tool updates and the double-click view reset are
+  **suppressed** (pan and zoom stay live), and a left click inside the
+  image **commits**: the group is re-added with fresh contiguous ids
+  at the ghost position and the pasted group becomes the selection. A
+  press outside the image does nothing (paste mode stays armed).
+- **P3** — **Escape** cancels paste mode — the **clipboard is kept**
+  (a further Ctrl-V re-arms it). A load cancels paste mode but keeps
+  the clipboard (its data is id-independent).
 
 ## Routing rules
 
@@ -345,8 +393,9 @@ lengthens a path or adds a bend to fulfill another objective.
 - **S1** — **Save** writes squares + lines (each with its color) +
   `<metadata>` JSON (reconstruction data), the current view as `viewBox`,
   transparent background.
-- **S2** — Grid, hover cues and previews are screen aids and are
-  **never saved**.
+- **S2** — Grid, hover cues, previews, the selection highlight, the
+  marquee band and the paste ghosts are screen aids and are **never
+  saved**.
 - **S3** — **Versioning:** the metadata stores the saved-file format
   version as `major.minor.patch` (`FILE_FORMAT_VERSION` — the crate
   `version` in Cargo.toml, the single source of truth) — the version is

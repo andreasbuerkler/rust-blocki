@@ -607,3 +607,156 @@ fn default_color_is_platinum_and_selectable() {
         "DEFAULT_COLOR must be one of COLOR_CHOICES"
     );
 }
+
+#[test]
+fn selection_membership_helpers() {
+    // The default selection is empty — nothing selected, nothing
+    // contained:
+    let empty = Selection::default();
+    assert!(empty.is_empty());
+    assert!(!empty.has_rect(1));
+    assert!(!empty.has_line(1));
+    // A selection with both kinds: the per-kind tests answer for
+    // their own kind only — a target id is one of the two kinds,
+    // never both, so the group actions read `has_rect`/`has_line`
+    // separately:
+    let sel = Selection {
+        rects: vec![1, 3],
+        lines: vec![2],
+    };
+    assert!(!sel.is_empty());
+    assert!(sel.has_rect(1));
+    assert!(sel.has_rect(3));
+    assert!(!sel.has_rect(2)); // a line id is not a rect id…
+    assert!(sel.has_line(2));
+    assert!(!sel.has_line(1)); // …and a rect id is not a line id.
+}
+
+#[test]
+fn drag_state_hints_move_on_the_first_id_and_resize_on_its_edges() {
+    // A move highlights the center (no edges) of the **grabbed square**
+    // — `ids[0]`, the first moved id — even when the grab carries a
+    // group:
+    assert_eq!(
+        DragState::Move {
+            ids: vec![5, 7, 9]
+        }
+        .hint(),
+        RectangleHint {
+            id: 5,
+            edges: Edges::NONE
+        }
+    );
+    // A single-square move (the only kind today) behaves exactly as
+    // before the group generalization:
+    assert_eq!(
+        DragState::Move { ids: vec![5] }.hint(),
+        RectangleHint {
+            id: 5,
+            edges: Edges::NONE
+        }
+    );
+    // A resize highlights the grabbed edges of its square:
+    let edges = Edges {
+        left: true,
+        ..Edges::NONE
+    };
+    assert_eq!(
+        DragState::Resize {
+            id: 3,
+            edges,
+            anchor: egui::pos2(0.0, 0.0),
+            dir: egui::vec2(1.0, 1.0),
+        }
+        .hint(),
+        RectangleHint { id: 3, edges }
+    );
+}
+
+#[test]
+fn select_in_rect_selects_only_fully_inside_squares() {
+    // Marquee (50,50)–(100,100):
+    let marquee = egui::Rect::from_min_max(egui::pos2(50.0, 50.0), egui::pos2(100.0, 100.0));
+    // …the sample square (70,70)–(90,90) lies fully inside…
+    let inside = sample_rectangle(1);
+    // …a square exactly flush with two marquee edges (min.x == the
+    // marquee's min.x, max.y == its max.y) is fully inside too — the
+    // containment is inclusive…
+    let flush = Rectangle {
+        id: 2,
+        center: egui::pos2(60.0, 90.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    }; // rect (50,80)–(70,100)
+    // …a square overlapping one marquee edge is not…
+    let partial = Rectangle {
+        id: 3,
+        center: egui::pos2(105.0, 80.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    }; // rect (95,70)–(115,90): max.x = 115 > 100
+    // …and a square beyond the marquee is not either:
+    let outside = Rectangle {
+        id: 4,
+        center: egui::pos2(150.0, 150.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    }; // rect (140,140)–(160,160)
+    let sel = select_in_rect(marquee, &[inside, flush, partial, outside], &[], |_| None);
+    assert_eq!(sel.rects, vec![1, 2]);
+    assert!(sel.lines.is_empty());
+}
+
+#[test]
+fn select_in_rect_normalizes_the_marquee() {
+    // A rubber-band drag may run in any direction: the inverted
+    // marquee (min/max swapped) yields the same selection as the
+    // ordered one — the function normalizes inside.
+    let sq = sample_rectangle(1); // rect (70,70)–(90,90)
+    let ordered = egui::Rect::from_min_max(egui::pos2(50.0, 50.0), egui::pos2(100.0, 100.0));
+    let inverted = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(50.0, 50.0));
+    assert_eq!(
+        select_in_rect(ordered, &[sq], &[], |_| None),
+        select_in_rect(inverted, &[sq], &[], |_| None)
+    );
+    // …and the inverted marquee still selects the fully-inside square:
+    assert_eq!(select_in_rect(inverted, &[sq], &[], |_| None).rects, vec![1]);
+}
+
+#[test]
+fn select_in_rect_selects_lines_by_all_their_points() {
+    let marquee = egui::Rect::from_min_max(egui::pos2(50.0, 50.0), egui::pos2(100.0, 100.0));
+    let line = |id: u32| Line {
+        id,
+        from: 0,
+        to: 0,
+        color: DEFAULT_COLOR,
+    };
+    let lines = [line(1), line(2), line(3)];
+    // line 1: all points inside (a routed polyline)…
+    let all_inside = vec![
+        egui::pos2(60.0, 60.0),
+        egui::pos2(80.0, 75.0),
+        egui::pos2(95.0, 90.0),
+    ];
+    // line 2: one point outside the marquee (y = 120 > max.y = 100)…
+    let one_outside = vec![egui::pos2(60.0, 60.0), egui::pos2(80.0, 120.0)];
+    // line 3: points unavailable (the caller has no geometry for it).
+    let sel = select_in_rect(marquee, &[], &lines, |id| match id {
+        1 => Some(all_inside.clone()),
+        2 => Some(one_outside.clone()),
+        _ => None,
+    });
+    assert_eq!(sel.lines, vec![1]);
+    assert!(sel.rects.is_empty());
+    // A point exactly flush with a marquee edge counts as inside:
+    let flush = vec![egui::pos2(50.0, 50.0), egui::pos2(100.0, 100.0)];
+    let sel = select_in_rect(marquee, &[], &lines, |id| {
+        if id == 1 {
+            Some(flush.clone())
+        } else {
+            None
+        }
+    });
+    assert_eq!(sel.lines, vec![1]);
+}

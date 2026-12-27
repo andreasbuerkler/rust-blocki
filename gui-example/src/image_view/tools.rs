@@ -1,9 +1,18 @@
 //! The left-click tool interactions of the `ImageView` class — the
-//! Select / Add / Delete / Line / Color handling (the square grab, the
-//! placement and removal of squares and lines, and the recoloring of
-//! squares) and the tool cursors —
-//! as methods on [`super::ImageView`], sharing its `doc` / `render` /
-//! `interaction` state with the render and view code in [`super`].
+//! Select / Add / Delete / Line / Color handling (the square grab —
+//! single-square or, for a target in the group selection, the whole
+//! selected group — the placement and removal of squares and lines,
+//! the recoloring of squares, and the marquee (rubber band) group
+//! selection of the Select / Delete / Color tools) and the tool
+//! cursors — as methods on [`super::ImageView`], sharing its `doc` /
+//! `render` / `interaction` state with the render and view code in
+//! [`super`].
+//!
+//! The three marquee tools are **group-aware**: their press action
+//! (move / delete / recolor) acts on the whole selection when the
+//! press target is already in it, and on the single target otherwise —
+//! the confirmed interaction model (a selected target is a group
+//! action, an unselected one the established single-target behavior).
 //!
 //! The active tool is *not* owned here: the `Buttons` class owns it and
 //! the app shell passes it to the methods each frame. The phantom-hold
@@ -16,8 +25,9 @@ use eframe::egui;
 use super::{ColorTool, ImageView};
 use crate::input::{GrabRelease, PointerFrame};
 use crate::model::{
-    DragState, LINE_HIT_PX, Rectangle, RectangleHint, Tool, anchor_and_dir, frontmost_hit,
-    point_segment_distance, resize_square, screen_to_svg, svg_to_screen,
+    DragState, LINE_HIT_PX, MarqueeDrag, Rectangle, RectangleHint, Selection, Tool,
+    anchor_and_dir, frontmost_hit, is_marquee_click, marquee_press_is_empty,
+    point_segment_distance, resize_square, screen_to_svg, select_in_rect, svg_to_screen,
 };
 use crate::routing::RoutedLine;
 use crate::window::resize_dir_at;
@@ -68,11 +78,20 @@ impl ImageView {
 
     /// Interact with the squares with the **left** mouse button:
     ///
-    /// - a press in a square's **center** grabs it for a **move**;
+    /// - a press in a square's **center** grabs it for a **move** —
+    ///   the whole selected **group** when the square is in the current
+    ///   selection (every selected rect rides along, rigid — the group's
+    ///   bounding box is what the view clamp reads), or just the square
+    ///   when it is not (the press also **replaces the selection** with
+    ///   that square — a click on an unselected square makes it the
+    ///   selection);
     /// - a press in the **outline band** around it grabs it for a
     ///   **resize** — the grabbed edge/corner follows the pointer while
     ///   the opposite side stays put (width and height change
-    ///   independently, so a square becomes a rectangle);
+    ///   independently, so a square becomes a rectangle). A resize is
+    ///   never a group action: it always acts on the single grabbed
+    ///   square (even a selected one) and leaves the selection
+    ///   untouched;
     /// - hovering the center highlights the square's fill, hovering the
     ///   outline band highlights its outline — both *inside the SVG* (the
     ///   `hint` passed to [`crate::svg::build_screen_svg`]), so the user sees what a left
@@ -90,10 +109,13 @@ impl ImageView {
     /// - while the button is held, the grab follows the pointer (even if
     ///   the pointer leaves the square or the image, like egui's drag
     ///   capture): a move follows the pointer delta (kept inside the
-    ///   visible image — the current view), a resize extends the anchored
+    ///   visible image — the current view; for a group move, the group's
+    ///   bounding box is kept inside it, rigid — see
+    ///   [`Self::move_group`]), a resize extends the anchored
     ///   square to the pointer's position (limited by the opposite view
     ///   edge);
-    /// - on release the grab is dropped.
+    /// - on release the grab is dropped — the selection **stays** (the
+    ///   moved group remains selected).
     pub fn update_square_drag(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect, tool: Tool) {
         // The Select tool owns the left-drag move/resize: in the Add and
         // Delete tools a left click places or removes a square instead
@@ -130,38 +152,68 @@ impl ImageView {
     }
 
     /// One frame of a held grab (the arms of the `drag_state` machine):
-    /// a **move** follows the pointer delta, a **resize** extends the
-    /// anchored square to the pointer's SVG position.
+    /// a **move** follows the pointer delta — the single grabbed square
+    /// for a one-id grab, the whole rigid group (the group's bounding
+    /// box clamped to the view, see [`Self::move_group`]) for a
+    /// multi-id grab — and a **resize** extends the anchored square to
+    /// the pointer's SVG position.
     fn apply_drag_frame(&mut self, frame: &PointerFrame, img_rect: egui::Rect) {
-        if let Some(state) = self.interaction.drag_state {
+        // The state is cloned out: `DragState` is no longer `Copy` (the
+        // move arm carries the ids as a `Vec`), and the clone keeps the
+        // match free of a partial move out of the interaction state —
+        // the vector is small (one id per moved square).
+        if let Some(state) = self.interaction.drag_state.clone() {
             match state {
                 // Move: the grabbed square follows the pointer delta
-                // (points per SVG unit at the current zoom). Applied on the
-                // release frame too, if that frame still has a delta — the
-                // grab is dropped only after this (in `update_square_drag`).
-                DragState::Move { id }
+                // (points per SVG unit at the current zoom) — a
+                // one-element `ids` moves that square alone (the
+                // per-square view clamp below), a group `ids` moves
+                // every selected rect rigid (see `move_group`). Applied
+                // on the release frame too, if that frame still has a
+                // delta — the grab is dropped only after this (in
+                // `update_square_drag`).
+                DragState::Move { ids }
                     if (frame.delta.x != 0.0_f32 || frame.delta.y != 0.0_f32)
-                        && let Some(sq) = self.doc.squares.iter_mut().find(|s| s.id == id) =>
+                        && let Some(grabbed) = ids.first().copied()
+                        && self.doc.squares.iter().any(|s| s.id == grabbed) =>
                 {
                     let scale = img_rect.width() / self.doc.view.width();
-                    sq.center += frame.delta / scale;
-                    // Keep the square inside the visible image (the current
-                    // view); if it is larger than the view on an axis it
-                    // stays flush with that view edge. `max`/`min` instead of
-                    // `clamp` (which would panic when the rect is bigger than
-                    // the view).
-                    let view = self.doc.view;
-                    let half = egui::vec2(sq.size.x, sq.size.y) / 2.0_f32;
-                    sq.center.x = sq
-                        .center
-                        .x
-                        .max(view.min.x + half.x)
-                        .min(view.max.x - half.x);
-                    sq.center.y = sq
-                        .center
-                        .y
-                        .max(view.min.y + half.y)
-                        .min(view.max.y - half.y);
+                    let delta = frame.delta / scale;
+                    if ids.len() == 1 {
+                        // The single-square move — the per-square
+                        // clamp, unchanged: it stays exactly as it was
+                        // before the group move (a one-element group
+                        // bbox clamp would differ: its flush rule pins
+                        // a square larger than the view to the view's
+                        // max edge, the group's leaves an overflowing
+                        // axis unclamped — the two rules stay separate
+                        // so neither regresses).
+                        if let Some(sq) = self.doc.squares.iter_mut().find(|s| s.id == grabbed) {
+                            sq.center += delta;
+                            // Keep the square inside the visible image
+                            // (the current view); if it is larger than
+                            // the view on an axis it stays flush with
+                            // that view edge. `max`/`min` instead of
+                            // `clamp` (which would panic when the rect
+                            // is bigger than the view).
+                            let view = self.doc.view;
+                            let half = egui::vec2(sq.size.x, sq.size.y) / 2.0_f32;
+                            sq.center.x = sq
+                                .center
+                                .x
+                                .max(view.min.x + half.x)
+                                .min(view.max.x - half.x);
+                            sq.center.y = sq
+                                .center
+                                .y
+                                .max(view.min.y + half.y)
+                                .min(view.max.y - half.y);
+                        }
+                    } else {
+                        // The group move: one clamped delta for every
+                        // selected rect — the group stays rigid.
+                        self.move_group(&ids, delta);
+                    }
                     // The SVG content changed → re-rasterize on the next frame.
                     self.render.content_dirty = true;
                 }
@@ -188,10 +240,76 @@ impl ImageView {
         }
     }
 
+    /// One frame of a **group** move: the pointer delta (SVG units) is
+    /// applied to **every** rect in `ids` — the group moves **rigid**
+    /// (the relative positions never change: per-rect clamping would
+    /// distort it, the rects hitting different view edges stopping at
+    /// different points), so the delta *itself* is clamped per axis so
+    /// the group's **bounding box** stays inside the current view — the
+    /// group-level mirror of the single-square flush-with-view-edge
+    /// rule: an axis whose bbox extent is larger than the view is **not**
+    /// clamped there (the group is bigger than the view on that axis and
+    /// may extend past its edges, exactly like a single square larger
+    /// than the view stays flush with that view edge); an axis the bbox
+    /// exactly fills is clamped to a zero delta on it. Rects in `ids`
+    /// that no longer exist in the document are skipped.
+    ///
+    /// The single-square move deliberately keeps the per-square clamp in
+    /// [`Self::apply_drag_frame`] instead of going through here: a
+    /// one-element bbox clamp would differ from it (the per-square rule
+    /// pins a square larger than the view to the view's *max* edge on an
+    /// overflowing axis, this rule leaves the axis unclamped) — the two
+    /// stay separate so neither regresses the other.
+    fn move_group(&mut self, ids: &[u32], delta: egui::Vec2) {
+        // The group's bounding box (SVG units): the extremes of the
+        // moved rects' corners.
+        let mut min = egui::pos2(f32::MAX, f32::MAX);
+        let mut max = egui::pos2(f32::MIN, f32::MIN);
+        for sq in self.doc.squares.iter().filter(|sq| ids.contains(&sq.id)) {
+            let half = sq.size / 2.0_f32;
+            let lo = sq.center - half;
+            let hi = sq.center + half;
+            min.x = min.x.min(lo.x);
+            min.y = min.y.min(lo.y);
+            max.x = max.x.max(hi.x);
+            max.y = max.y.max(hi.y);
+        }
+        // Clamp the delta so the (moved) bbox stays inside the view on
+        // every axis the bbox fits — an overflowing axis is left
+        // unclamped (see above). `max`/`min` instead of `clamp` (which
+        // would panic when the limits cross — unreachable here: an axis
+        // is only clamped when its bbox fits the view, so the limits
+        // never cross).
+        let view = self.doc.view;
+        let mut delta = delta;
+        if max.x - min.x <= view.width() {
+            delta.x = delta.x.max(view.min.x - min.x).min(view.max.x - max.x);
+        }
+        if max.y - min.y <= view.height() {
+            delta.y = delta.y.max(view.min.y - min.y).min(view.max.y - max.y);
+        }
+        // The clamped delta rides every moved rect — the group stays
+        // rigid.
+        for sq in self.doc.squares.iter_mut().filter(|sq| ids.contains(&sq.id)) {
+            sq.center += delta;
+        }
+    }
+
     /// A left press grabs the frontmost square under the pointer — its
     /// center (move) or an edge (resize — a corner grabs both of its
     /// edges) — the shared hit test (see `frontmost_hit`), which only
     /// hits inside the image rect.
+    ///
+    /// The center grab is **group-aware**: a square **in** the current
+    /// selection grabs the whole group (every selected rect — the `ids`
+    /// of [`DragState::Move`]; the group moves rigid, see
+    /// [`Self::move_group`], and the drag hint stays `ids[0]`-based —
+    /// the selection highlight covers the rest), a square **outside**
+    /// it becomes the selection itself (the press replaces the
+    /// selection with just that square — `content_dirty` so the
+    /// highlight moves) and moves alone. The edge/corner grab is never
+    /// a group action: a resize always acts on the single grabbed
+    /// square (even a selected one) and leaves the selection untouched.
     fn start_grab(&mut self, frame: &PointerFrame, img_rect: egui::Rect) {
         if frame.primary_pressed
             && let Some(pos) = frame.pos
@@ -210,8 +328,24 @@ impl ImageView {
                     anchor,
                     dir,
                 });
+            } else if self.interaction.selection.has_rect(id) {
+                // A center press on a **selected** square grabs the
+                // whole group: every selected rect rides along (the
+                // selection is untouched — it stays after the release,
+                // the moved group remaining selected).
+                self.interaction.drag_state = Some(DragState::Move {
+                    ids: self.interaction.selection.rects.clone(),
+                });
             } else {
-                self.interaction.drag_state = Some(DragState::Move { id });
+                // A center press on an **unselected** square: it
+                // becomes the selection — replacing any previous one
+                // (the highlight moves with it) — and moves alone.
+                self.interaction.selection = Selection {
+                    rects: vec![id],
+                    lines: vec![],
+                };
+                self.render.content_dirty = true;
+                self.interaction.drag_state = Some(DragState::Move { ids: vec![id] });
             }
         }
     }
@@ -222,9 +356,13 @@ impl ImageView {
     /// (the hint is passed to `build_screen_svg`); the re-raster happens
     /// only when the hint actually changes.
     fn update_square_hint(&mut self, frame: &PointerFrame, img_rect: egui::Rect) {
+        // The state is cloned out: `DragState` is no longer `Copy` (the
+        // move arm carries the ids as a `Vec`), and `hint()` takes it by
+        // value while the fallback closure below borrows `self`.
         let hint = self
             .interaction
             .drag_state
+            .clone()
             .map(DragState::hint)
             .or_else(|| {
                 frame
@@ -363,11 +501,15 @@ impl ImageView {
     /// **Delete** tool is active: a click on a square removes it (the
     /// frontmost square under the cursor — the one the hover hint
     /// highlights, the same target the Select tool would grab — and its
-    /// lines with it); a click on a placed line in empty image space
-    /// (within `LINE_HIT_PX` of its on-screen segment, see `hit_line`)
-    /// removes the line — the line's only removal path, since the Line
-    /// tool only adds lines; a click in space that hits neither does
-    /// nothing.
+    /// lines with it); **when the square is in the group selection the
+    /// whole selection goes instead** (the group delete — every selected
+    /// rect, every line attached to any of them, and the selected line
+    /// ids — see [`Self::delete_selected_group`]); a click on a placed
+    /// line in empty image space (within `LINE_HIT_PX` of its on-screen
+    /// segment, see `hit_line`) removes the line — the line's only
+    /// removal path, since the Line tool only adds lines (a **selected**
+    /// line triggers the same group delete) — a click in space that hits
+    /// neither does nothing.
     ///
     /// Driven from the raw primary-pointer state, exactly like the Add tool
     /// in [`crate::image_view::ImageView::update_add`] and the right-drag pan in
@@ -452,25 +594,95 @@ impl ImageView {
             && img_rect.contains(pos)
         {
             if let Some(RectangleHint { id, .. }) = hit {
-                // The frontmost square under the cursor (the one the
-                // hover hint highlights) is removed…
-                self.doc.squares.retain(|s| s.id != id);
-                // …and a deleted rectangle must not leave its lines
-                // behind.
-                self.doc.remove_lines_for_rect(id);
-                self.interaction.hint = None;
-                self.render.content_dirty = true;
+                if self.interaction.selection.has_rect(id) {
+                    // The press target is **in the selection**: the
+                    // whole selection goes (the group delete — the
+                    // single-delete branch below must not also run on
+                    // this press).
+                    self.delete_selected_group();
+                } else {
+                    // The ids of the lines the square carries — they go with
+                    // it, so they leave the selection too (collected before
+                    // the removal, while the lines are still there).
+                    let attached: Vec<u32> = self
+                        .doc
+                        .lines
+                        .iter()
+                        .filter(|l| l.from == id || l.to == id)
+                        .map(|l| l.id)
+                        .collect();
+                    // The frontmost square under the cursor (the one the
+                    // hover hint highlights) is removed…
+                    self.doc.squares.retain(|s| s.id != id);
+                    // …and a deleted rectangle must not leave its lines
+                    // behind.
+                    self.doc.remove_lines_for_rect(id);
+                    // …and neither may a deleted target stay selected (the
+                    // delete already marks the content dirty — the selection
+                    // highlight rides the same re-raster).
+                    self.drop_from_selection(&[id], &attached);
+                    self.interaction.hint = None;
+                    self.render.content_dirty = true;
+                }
             } else if let Some(line_id) = self.hit_line(pos, img_rect, &routed) {
-                // Empty image space: a placed line within `LINE_HIT_PX`
-                // of the cursor is removed — the line's only removal
-                // path (the Line tool never deletes) — and its hover
-                // hint (the line is gone).
-                self.doc.remove_line(line_id);
-                self.interaction.line_hint = None;
-                self.render.content_dirty = true;
+                if self.interaction.selection.has_line(line_id) {
+                    // The press target (the placed line) is **in the
+                    // selection**: the whole selection goes (the group
+                    // delete) — the single-line branch below must not
+                    // also run on this press.
+                    self.delete_selected_group();
+                } else {
+                    // Empty image space: a placed line within `LINE_HIT_PX`
+                    // of the cursor is removed — the line's only removal
+                    // path (the Line tool never deletes) — and its hover
+                    // hint (the line is gone).
+                    self.doc.remove_line(line_id);
+                    self.drop_from_selection(&[], &[line_id]);
+                    self.interaction.line_hint = None;
+                    self.render.content_dirty = true;
+                }
             }
-            // A press in space that hits neither does nothing.
+            // A press in space that hits neither does nothing — the
+            // marquee owns it (see `update_marquee`, which runs before
+            // this method in `show_texture`).
         }
+    }
+
+    /// The **group delete** of `update_delete`: the press target (a
+    /// square or a placed line) is **in the selection**, so the whole
+    /// selection goes — [`Document::remove_group`] removes the selected
+    /// rects, every line attached to any of them, and the selected line
+    /// ids — and the selection itself is cleared (it is gone, so nothing
+    /// may stay selected) along with the hover and line hints (their
+    /// targets are among the removed — whichever of the two the press
+    /// set on this frame). The content is marked dirty: the removals and
+    /// the cleared highlights ride the same re-raster.
+    fn delete_selected_group(&mut self) {
+        self.doc.remove_group(&self.interaction.selection);
+        self.interaction.selection = Selection::default();
+        self.interaction.hint = None;
+        self.interaction.line_hint = None;
+        self.render.content_dirty = true;
+    }
+
+    /// Drop the given rectangle and line ids from the group selection —
+    /// the selection hygiene of a delete: a removed target must not stay
+    /// selected (its highlight would point at a missing square/line).
+    /// No-op for empty id lists. The callers (the delete paths of
+    /// `update_delete`) already mark the content dirty — the selection
+    /// highlight rides the same re-raster.
+    fn drop_from_selection(&mut self, rect_ids: &[u32], line_ids: &[u32]) {
+        if rect_ids.is_empty() && line_ids.is_empty() {
+            return;
+        }
+        self.interaction
+            .selection
+            .rects
+            .retain(|id| !rect_ids.contains(id));
+        self.interaction
+            .selection
+            .lines
+            .retain(|id| !line_ids.contains(id));
     }
 
     /// Interact with the image with the **left** mouse button while the
@@ -598,9 +810,12 @@ impl ImageView {
     /// `LINE_HIT_PX` of its on-screen segment, see `hit_line`)
     /// recolors the line — both to the currently selected color (the
     /// Color button's dropdown choice — threaded in as
-    /// `color_tool.color`, owned by the `Buttons` class); a click in
-    /// space that hits neither (or over the open dropdown) does
-    /// nothing.
+    /// `color_tool.color`, owned by the `Buttons` class); **when the
+    /// target is in the group selection, the whole selection is
+    /// recolored instead** (every selected rect and every selected
+    /// line — [`Document::set_selection_color`], the selection
+    /// staying); a click in space that hits neither (or over the open
+    /// dropdown) does nothing.
     ///
     /// Driven from the raw primary-pointer state, exactly like the
     /// Delete tool in `update_delete` — one-shot on the press frame, no
@@ -707,20 +922,316 @@ impl ImageView {
             && !color_tool.menu.is_some_and(|r| r.contains(pos))
         {
             if let Some(RectangleHint { id, .. }) = hit {
-                // The frontmost rectangle under the cursor (the one
-                // the hover hint highlights) is recolored — a pure
-                // state change (the saved file persists the fill).
-                self.doc.set_square_color(id, color_tool.color);
-                self.render.content_dirty = true;
+                if self.interaction.selection.has_rect(id) {
+                    // The press target is **in the selection**: the
+                    // whole selection is recolored — every selected
+                    // rect and every selected line (the selection
+                    // stays; the open-dropdown exclusion above already
+                    // gates this branch like the single one). A zero
+                    // recolor count (no selected target exists anymore)
+                    // is harmless — the dirty mark just costs one
+                    // no-op re-raster.
+                    self.doc
+                        .set_selection_color(&self.interaction.selection, color_tool.color);
+                    self.render.content_dirty = true;
+                } else {
+                    // The frontmost rectangle under the cursor (the one
+                    // the hover hint highlights) is recolored — a pure
+                    // state change (the saved file persists the fill).
+                    self.doc.set_square_color(id, color_tool.color);
+                    self.render.content_dirty = true;
+                }
             } else if let Some(line_id) = self.hit_line(pos, img_rect, &routed) {
-                // Empty image space: a placed line within `LINE_HIT_PX`
-                // of the cursor is recolored — the same state change
-                // (the saved file persists the line's color). A press
-                // in space that hits neither does nothing.
-                self.doc.set_line_color(line_id, color_tool.color);
+                if self.interaction.selection.has_line(line_id) {
+                    // The press target (the placed line) is **in the
+                    // selection**: the whole selection is recolored
+                    // (see above).
+                    self.doc
+                        .set_selection_color(&self.interaction.selection, color_tool.color);
+                    self.render.content_dirty = true;
+                } else {
+                    // Empty image space: a placed line within `LINE_HIT_PX`
+                    // of the cursor is recolored — the same state change
+                    // (the saved file persists the line's color). A press
+                    // in space that hits neither does nothing.
+                    self.doc.set_line_color(line_id, color_tool.color);
+                    self.render.content_dirty = true;
+                }
+            }
+        }
+    }
+
+    /// **Ctrl-C** — copy the current selection into the clipboard
+    /// ([`super::InteractionState::clipboard`], see
+    /// [`crate::document::Clipboard`]): the selected rectangles and the
+    /// lines whose **both** endpoint rectangles are selected
+    /// ([`crate::document::Document::clipboard_for`]). An empty
+    /// selection copies nothing (the clipboard keeps its previous
+    /// content — a stray Ctrl-C must not wipe a group the user already
+    /// copied). **Paste mode is not armed** (that is `paste_arm`'s
+    /// job, Ctrl-V): nothing is drawn and the content stays clean —
+    /// the clipboard is invisible until a paste.
+    ///
+    /// Pure over the state (no `egui::Ui`), driven by the key handling
+    /// in `App::update`.
+    pub fn copy_selection(&mut self) {
+        if !self.interaction.selection.is_empty() {
+            self.interaction.clipboard =
+                Some(self.doc.clipboard_for(&self.interaction.selection));
+        }
+    }
+
+    /// **Ctrl-V** — arm paste mode ([`super::InteractionState::pasting`]):
+    /// the clipboard's squares start ghosting at the cursor (the ghost
+    /// is maintained by `update_paste` every frame). The decision on an
+    /// **empty clipboard**: a Ctrl-V with no clipboard but a live
+    /// selection **copies the selection first** (the natural "select,
+    /// Ctrl-V" flow); with neither a clipboard nor a selection **nothing
+    /// happens** (there is nothing to paste). An existing clipboard
+    /// survives a selection change — the copy is a snapshot, and paste
+    /// mode arms on it regardless of what is selected now.
+    ///
+    /// Pure over the state (no `egui::Ui`), driven by the key handling
+    /// in `App::update`.
+    pub fn paste_arm(&mut self) {
+        if self.interaction.clipboard.is_none() && !self.interaction.selection.is_empty() {
+            self.copy_selection();
+        }
+        if self.interaction.clipboard.is_some() {
+            self.interaction.pasting = true;
+            // The paste ghost appears on the next frame (update_paste);
+            // the re-raster is needed either way (the commit click and
+            // the tool suppression change what the image shows).
+            self.render.content_dirty = true;
+        }
+    }
+
+    /// **Escape** — cancel paste mode: leave paste mode and clear the
+    /// ghost screen aid (dirty only when a ghost was shown — no spurious
+    /// re-raster on a plain Escape). The **clipboard is kept** (cancelling
+    /// the placement must not lose the copied group — a further Ctrl-V
+    /// re-arms it). Pure over the state (no `egui::Ui`), driven by the
+    /// key handling in `App::update`; a no-op while paste mode is not
+    /// armed.
+    pub fn cancel_paste(&mut self) {
+        self.interaction.pasting = false;
+        if self.interaction.paste_ghost.is_some() {
+            self.interaction.paste_ghost = None;
+            self.render.content_dirty = true;
+        }
+    }
+
+    /// One frame of **paste mode** (runs every frame while
+    /// [`super::InteractionState::pasting`] is armed — `show_texture`
+    /// calls it **instead of** the marquee and the five tool updates,
+    /// and the double-click view reset; the pan and the zoom keep
+    /// running, so the ghost survives a view change — it is recomputed
+    /// from the pointer and the current view every frame):
+    ///
+    /// - the **ghost** (screen aid): while the pointer is inside the
+    ///   image rect, the clipboard's copied rects anchored
+    ///   **bbox-center-on-cursor** ([`crate::document::Clipboard::ghost_rects`])
+    ///   — the group follows the cursor as a unit; off the image (or no
+    ///   pointer), `None`. Stored in
+    ///   [`super::InteractionState::paste_ghost`] and passed to
+    ///   [`crate::svg::build_screen_svg`] (one translucent rect per
+    ///   ghost square); the re-raster happens only when the ghost
+    ///   actually changes (the hover-hint idiom — the owned rects are
+    ///   compared).
+    /// - the **commit** — a left press inside the image rect:
+    ///   [`crate::document::Document::paste`] re-adds the group
+    ///   (fresh ids, the lines remapped to them) translated so its
+    ///   bounding-box center lands exactly on the cursor (offset =
+    ///   `cursor − clipboard.bbox_center()` — the same anchor the ghost
+    ///   used), the pasted group **becomes the selection**, paste mode
+    ///   and the ghost are cleared, and the content is marked dirty.
+    ///   The hints and the marquee state are left alone (they belong
+    ///   to the tools, which never ran this frame). A press **outside**
+    ///   the image does nothing — paste mode stays armed (Escape or a
+    ///   click inside commits). A clipboard without rectangles (lines
+    ///   only) has no anchor: the click ends paste mode without
+    ///   touching the document (there is nothing to place).
+    ///
+    /// Driven from the raw primary-pointer state (`PointerFrame`),
+    /// exactly like the tools — one-shot on the press frame, no egui
+    /// claim.
+    pub fn update_paste(&mut self, ui: &mut egui::Ui, img_rect: egui::Rect) {
+        let frame = PointerFrame::snapshot(ui);
+        // The cursor's SVG point — only while the pointer is inside the
+        // image rect (the same gate the tools' clicks use): `None` off
+        // the image, so neither the ghost nor the commit has an anchor.
+        let cursor = frame
+            .pos
+            .filter(|p| img_rect.contains(*p))
+            .map(|p| screen_to_svg(self.doc.view, img_rect, p));
+        // The ghost: the clipboard's rects anchored bbox-center-on-cursor
+        // (an empty ghost list — a lines-only clipboard — collapses to
+        // `None`: nothing to draw). The re-raster happens only when the
+        // ghost actually changes (the hover-hint idiom).
+        let ghost = cursor
+            .and_then(|cursor| {
+                self.interaction
+                    .clipboard
+                    .as_ref()
+                    .map(|clip| clip.ghost_rects(cursor))
+                    .filter(|ghosts| !ghosts.is_empty())
+            });
+        if ghost != self.interaction.paste_ghost {
+            self.interaction.paste_ghost = ghost;
+            self.render.content_dirty = true;
+        }
+        // The commit click (a press inside the image, while armed):
+        // paste the group with its bbox center on the cursor — the
+        // exact position the ghost showed. The clipboard is cloned out:
+        // `Document::paste` takes `&mut self.doc` while reading it, and
+        // the vector is small (the pasted group).
+        if frame.primary_pressed
+            && let (Some(cursor), Some(clip)) = (cursor, self.interaction.clipboard.clone())
+        {
+            if let Some(center) = clip.bbox_center() {
+                let offset = cursor - center;
+                self.interaction.selection = self.doc.paste(&clip, offset);
+            }
+            self.interaction.pasting = false;
+            self.interaction.paste_ghost = None;
+            self.render.content_dirty = true;
+        }
+    }
+
+    /// The **marquee** (rubber band) interaction of the three marquee
+    /// tools (**Select**, **Delete**, **Color**): a left press on
+    /// **empty image space** — no square under the cursor, and (for
+    /// Delete/Color) no placed line either, and (for Color) not over the
+    /// open dropdown (`menu`) — starts the band ([`MarqueeDrag`], screen
+    /// coordinates) at the press point; while the button is held the band
+    /// follows the pointer (even outside the image, like the square
+    /// drag); on release the rectangles and lines lying **fully** inside
+    /// the band (SVG units, [`select_in_rect`]) become the
+    /// `selection` — a press-release pair that stayed within
+    /// [`MARQUEE_CLICK_THRESHOLD_PX`](crate::model::MARQUEE_CLICK_THRESHOLD_PX)
+    /// on both axes is a plain click on empty space and **clears** the
+    /// selection instead.
+    ///
+    /// The empty-space test is the exact complement of the Delete/Color
+    /// press actions (which fire only on a square or a line hit), so a
+    /// press starts either the tool action or the marquee, never both —
+    /// and `show_texture` runs this method **before** the tool updates,
+    /// so the test sees the same document the tools will act on (a press
+    /// that deleted a square must not also read as empty afterwards).
+    ///
+    /// The selection **persists across tool switches**: the marquee is
+    /// only ever *active* for the three marquee tools — a switch to Add
+    /// or Line mid-drag clears the band (this method's own early return,
+    /// the single source of truth, like the Add tool's ghost and the
+    /// Line tool's aids; `clear_non_select_state` must **not** clear it,
+    /// because that cleanup also runs every frame while the Delete or
+    /// the Color tool is active and would wipe the band on the very
+    /// frame this method starts it). The selection is cleared by a plain
+    /// empty click and by `apply_load` — nothing else.
+    ///
+    /// Driven from the raw primary-pointer state, exactly like the other
+    /// tools — no egui claim. Every change (the band starting, following
+    /// the pointer, ending) sets `content_dirty` → one re-raster (the
+    /// screen-aid idiom); the band and the selection highlights are
+    /// passed to [`crate::svg::build_screen_svg`] as
+    /// [`crate::svg::ScreenAids`] fields (see `reraster_if_needed`) and
+    /// are never saved.
+    ///
+    /// `menu` is the Color tool's open dropdown rect (`None` while it is
+    /// closed) — the same geometric exclusion `update_color` applies.
+    pub fn update_marquee(
+        &mut self,
+        ui: &mut egui::Ui,
+        img_rect: egui::Rect,
+        tool: Tool,
+        menu: Option<egui::Rect>,
+    ) {
+        // The marquee is only ever active for the three marquee tools:
+        // a switch to Add or Line (mid-drag or any frame while those are
+        // active) clears the band — the selection persists (see above).
+        if tool != Tool::Select && tool != Tool::Delete && tool != Tool::Color {
+            if self.interaction.marquee.is_some() {
+                self.interaction.marquee = None;
+                self.render.content_dirty = true;
+            }
+            return;
+        }
+        let frame = PointerFrame::snapshot(ui);
+        // Start: a press on empty image space (the pure rule in
+        // `marquee_press_is_empty`) — the Delete/Color line test is the
+        // shared `hit_line` (the Select tool does not act on lines, so a
+        // press over one is empty space for it).
+        if self.interaction.marquee.is_none()
+            && frame.primary_pressed
+            && let Some(pos) = frame.pos
+        {
+            let square_hit =
+                frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect).is_some();
+            let line_hit = if tool == Tool::Select {
+                false
+            } else {
+                let routed = self.routed_lines();
+                self.hit_line(pos, img_rect, &routed).is_some()
+            };
+            if marquee_press_is_empty(pos, img_rect, menu, square_hit, line_hit) {
+                self.interaction.marquee = Some(MarqueeDrag {
+                    start: pos,
+                    current: pos,
+                });
+                // The band appears → re-rasterize on the next frame.
                 self.render.content_dirty = true;
             }
         }
+        // Held / release:
+        if let Some(drag) = self.interaction.marquee {
+            if frame.primary_released {
+                self.interaction.marquee = None;
+                if is_marquee_click(drag.start, drag.current) {
+                    // A plain click on empty space: clear the selection
+                    // (only a non-empty one is a change).
+                    if !self.interaction.selection.is_empty() {
+                        self.interaction.selection = Selection::default();
+                        self.render.content_dirty = true;
+                    }
+                } else {
+                    let selection = self.marquee_selection(drag, img_rect);
+                    self.interaction.selection = selection;
+                }
+                // The band disappears (and the selection may have
+                // changed — its highlights ride the same re-raster).
+                self.render.content_dirty = true;
+            } else if let Some(pos) = frame.pos
+                && pos != drag.current
+            {
+                // The band follows the pointer (even outside the image —
+                // the drag is stored in screen coordinates, like the
+                // square grab).
+                self.interaction.marquee = Some(MarqueeDrag {
+                    start: drag.start,
+                    current: pos,
+                });
+                self.render.content_dirty = true;
+            }
+        }
+    }
+
+    /// The selection a released marquee yields: [`select_in_rect`] over
+    /// the band's **SVG-units** rect (both screen corners mapped with
+    /// `screen_to_svg` at the current view — `select_in_rect`
+    /// normalizes the corner order) — the rectangles and lines lying
+    /// fully inside it. The line points are resolved exactly like
+    /// `hit_line` does (see [`Self::line_svg_points`]).
+    fn marquee_selection(&mut self, drag: MarqueeDrag, img_rect: egui::Rect) -> Selection {
+        let band = egui::Rect::from_min_max(
+            screen_to_svg(self.doc.view, img_rect, drag.start),
+            screen_to_svg(self.doc.view, img_rect, drag.current),
+        );
+        // The routes come from the cache (one routing per document
+        // geometry — the same accessor `hit_line` uses).
+        let routed = self.routed_lines();
+        select_in_rect(band, &self.doc.squares, &self.doc.lines, |id| {
+            self.line_svg_points(id, &routed)
+        })
     }
 
     /// The first placed line whose on-screen geometry lies within
@@ -772,6 +1283,30 @@ impl ImageView {
                 });
                 hit.then_some(line.id)
             })
+    }
+
+    /// The SVG-units points of the placed line `id` — the geometry
+    /// [`select_in_rect`] tests for "fully inside" the marquee. Resolved
+    /// **exactly like `hit_line`**: the routed polyline from the route
+    /// cache (aligned with `self.doc.lines` by position), or — for an
+    /// unroutable line — the fallback segment between the two endpoint
+    /// centers; a missing endpoint rectangle (or line) yields `None`, so
+    /// the line is skipped by the selection.
+    fn line_svg_points(&self, id: u32, routed: &[RoutedLine]) -> Option<Vec<egui::Pos2>> {
+        let idx = self.doc.lines.iter().position(|l| l.id == id)?;
+        let line = &self.doc.lines[idx];
+        match &routed.get(idx)?.path {
+            Some(points) => Some(points.clone()),
+            None => {
+                let (Some(from), Some(to)) = (
+                    self.doc.squares.iter().find(|s| s.id == line.from),
+                    self.doc.squares.iter().find(|s| s.id == line.to),
+                ) else {
+                    return None;
+                };
+                Some(vec![from.center, to.center])
+            }
+        }
     }
 
     /// Add- / Delete- / Line- / Color-tool cursor (a plain position test

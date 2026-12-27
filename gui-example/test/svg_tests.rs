@@ -673,3 +673,478 @@ fn an_unroutable_line_renders_as_a_dashed_center_to_center_line() {
     );
 }
 
+#[test]
+fn selection_highlights_selected_squares_and_skips_unselected_ones() {
+    // sq1 at (70,70)–(90,90); sq2 at (110,110)–(130,130):
+    let squares = [
+        sample_rectangle(1),
+        Rectangle {
+            id: 2,
+            center: egui::pos2(120.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+    ];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // view 160 × raster 640 → 2 screen px per SVG unit (the 2×
+    // oversample) — the 5-px highlight margin and radius are 2.5 SVG
+    // units, so a selected square's whole-square cue is the same one
+    // the center hover draws: expanded by 2.5 on each side:
+    let hl1 = r##"<rect x="67.50" y="67.50" width="25.00" height="25.00" rx="2.50" fill="#808080" fill-opacity="0.50"/>"##;
+    // sq1 selected, sq2 not:
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            selection: Selection {
+                rects: vec![1],
+                lines: vec![],
+            },
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(svg.contains(hl1));
+    // the unselected square gets no cue — exactly one highlight in
+    // the whole picture:
+    assert!(!svg.contains(
+        r##"<rect x="107.50" y="107.50" width="25.00" height="25.00" rx="2.50" fill="#808080" fill-opacity="0.50"/>"##
+    ));
+    assert_eq!(svg.matches("808080").count(), 1);
+    // on top of the squares: the highlight comes after the last
+    // square's `<rect>` (sq2's — the highlight is itself a `<rect>`,
+    // so the last square is located by its own fragment):
+    assert!(svg.contains(
+        r##"<rect x="110.00" y="110.00" width="20.00" height="20.00" rx="3" fill="#5ee191" stroke="#129545" stroke-width="0.8"/>"##
+    ));
+    assert!(
+        svg.find(r##"fill="#5ee191""##)
+            .is_some_and(|i| i < svg.find(hl1).unwrap())
+    );
+    // an empty selection highlights nothing:
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+        None,
+    );
+    assert!(!svg.contains("808080"));
+}
+
+#[test]
+fn selection_highlights_selected_lines_along_their_routed_points() {
+    // the same scene as `the_delete_line_hint_highlights_the_hovered_line`:
+    // sq1 at (80, 80), sq2 at (120, 120), sq3 at (40, 120); line 1
+    // (1→2) and line 2 (1→3) both exit sq1's bottom edge:
+    let squares = [
+        sample_rectangle(1),
+        Rectangle {
+            id: 2,
+            center: egui::pos2(120.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+        Rectangle {
+            id: 3,
+            center: egui::pos2(40.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        },
+    ];
+    let lines = [
+        Line {
+            id: 1,
+            from: 1,
+            to: 2,
+            color: egui::Color32::from_rgb(214, 214, 214),
+        },
+        Line {
+            id: 2,
+            from: 1,
+            to: 3,
+            color: egui::Color32::from_rgb(214, 214, 214),
+        },
+    ];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // view 160 × raster 640 → the 5-px highlight margin is 2.5 SVG
+    // units → the line cue's stroke width 2 × 2.5 = 5.0. The cues
+    // follow each line's routed points (the same one-bend L routes
+    // the delete hint test pins):
+    let hl1 = r##"<polyline points="83.33,90.00 83.33,120.00 110.00,120.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/>"##;
+    let hl2 = r##"<polyline points="76.67,90.00 76.67,120.00 50.00,120.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/>"##;
+    // line 1 selected, line 2 not — both lines keep their own color:
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            selection: Selection {
+                rects: vec![],
+                lines: vec![1],
+            },
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(svg.contains(hl1));
+    assert!(!svg.contains(hl2));
+    assert_eq!(svg.matches("808080").count(), 1);
+    // on top of every square: the cue comes after the last `<rect>`:
+    assert!(
+        svg.rfind("<rect").is_some_and(|i| i < svg.find(hl1).unwrap())
+    );
+    // a selection naming a line that does not exist highlights
+    // nothing:
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            selection: Selection {
+                rects: vec![],
+                lines: vec![99],
+            },
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(!svg.contains("808080"));
+    // a selected line with a missing endpoint is skipped (there is no
+    // center to draw the fallback highlight to):
+    let lines = [Line {
+        id: 1,
+        from: 1,
+        to: 99,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    }];
+    let squares = [sample_rectangle(1)];
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            selection: Selection {
+                rects: vec![],
+                lines: vec![1],
+            },
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(!svg.contains("808080"));
+}
+
+#[test]
+fn a_selected_unroutable_line_is_highlighted_along_its_fallback_segment() {
+    // the walled-in scene of
+    // `an_unroutable_line_renders_as_a_dashed_center_to_center_line`:
+    // line 1 (1→2) has no feasible route:
+    let squares = [
+        Rectangle {
+            id: 1,
+            center: egui::pos2(40.0, 100.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(235, 235, 235),
+        },
+        Rectangle {
+            id: 2,
+            center: egui::pos2(100.0, 100.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+        Rectangle {
+            id: 3,
+            center: egui::pos2(81.5, 100.0),
+            size: egui::vec2(7.0, 44.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        },
+        Rectangle {
+            id: 4,
+            center: egui::pos2(118.5, 100.0),
+            size: egui::vec2(7.0, 44.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        },
+        Rectangle {
+            id: 5,
+            center: egui::pos2(100.0, 81.5),
+            size: egui::vec2(44.0, 7.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        },
+        Rectangle {
+            id: 6,
+            center: egui::pos2(100.0, 118.5),
+            size: egui::vec2(44.0, 7.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        },
+    ];
+    let lines = [Line {
+        id: 1,
+        from: 1,
+        to: 2,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    }];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            selection: Selection {
+                rects: vec![],
+                lines: vec![1],
+            },
+            ..Default::default()
+        },
+        None,
+    );
+    // the line itself: the dashed center-to-center fallback:
+    assert!(svg.contains(
+        r##"<line x1="40.00" y1="100.00" x2="100.00" y2="100.00" stroke="#d6d6d6" stroke-width="0.8" stroke-dasharray="4 3"/>"##
+    ));
+    // the selection cue mirrors the line's own fallback geometry —
+    // the straight segment between the two centers (the same
+    // resolution the line hint uses):
+    assert!(svg.contains(
+        r##"<polyline points="40.00,100.00 100.00,100.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/>"##
+    ));
+}
+
+#[test]
+fn the_marquee_draws_a_dashed_translucent_rect() {
+    let squares = [sample_rectangle(1)];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // view 160 × raster 640 → 2 screen px per SVG unit (the 2×
+    // oversample): the 4-px dash, 2-px gap and 1.5-px stroke width
+    // (`MARQUEE_*_PX`) are 2.00 / 1.00 / 0.75 SVG units. A drag from
+    // (30, 40) to (70, 90):
+    let marquee = egui::Rect::from_min_max(egui::pos2(30.0, 40.0), egui::pos2(70.0, 90.0));
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            marquee: Some(marquee),
+            ..Default::default()
+        },
+        None,
+    );
+    // the rubber band: no fill, the hover-highlight grey at 50%, the
+    // converted dash/gap/width:
+    let band = r##"<rect x="30.00" y="40.00" width="40.00" height="50.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="0.75" stroke-dasharray="2.00 1.00"/>"##;
+    assert!(svg.contains(band));
+    // an up-left drag — the two corners swapped — normalizes
+    // defensively to the same band:
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            marquee: Some(egui::Rect::from_min_max(
+                egui::pos2(70.0, 90.0),
+                egui::pos2(30.0, 40.0),
+            )),
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(svg.contains(band));
+    // no drag in progress → no band:
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+        None,
+    );
+    assert!(!svg.contains("stroke-dasharray"));
+}
+
+#[test]
+fn the_paste_ghost_draws_a_translucent_rect_per_ghost_square() {
+    let squares = [sample_rectangle(1)];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // two ghosts at their final positions (the caller computes them
+    // from the clipboard — provisional id 0, the rects keep size and
+    // color):
+    let ghosts = vec![
+        Rectangle {
+            id: 0,
+            center: egui::pos2(40.0, 60.0),
+            size: egui::vec2(24.0, 24.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        },
+        Rectangle {
+            id: 0,
+            center: egui::pos2(100.0, 40.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+    ];
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            paste_ghost: Some(ghosts),
+            ..Default::default()
+        },
+        None,
+    );
+    // one translucent rect per ghost: the ghost's own fill and its
+    // fill-derived outline (R2), both at 50% opacity, rx like a real
+    // square (40 − 12 = 28.00 etc.):
+    assert!(svg.contains(
+        r##"<rect x="28.00" y="48.00" width="24.00" height="24.00" rx="3" fill="#7db9ff" fill-opacity="0.50" stroke="#316db3" stroke-opacity="0.50" stroke-width="0.8"/>"##
+    ));
+    assert!(svg.contains(
+        r##"<rect x="90.00" y="30.00" width="20.00" height="20.00" rx="3" fill="#5ee191" fill-opacity="0.50" stroke="#129545" stroke-opacity="0.50" stroke-width="0.8"/>"##
+    ));
+    // exactly two ghost rects (the placed square carries no opacity):
+    assert_eq!(svg.matches("fill-opacity").count(), 2);
+    // after the placed squares (on top):
+    assert!(
+        svg.find(r##"fill="#ff7a59""##)
+            .is_some_and(|i| i < svg.find("fill-opacity").unwrap())
+    );
+    // not in paste mode → no ghosts:
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+        None,
+    );
+    assert!(!svg.contains("fill-opacity"));
+}
+
+#[test]
+fn the_selection_aids_draw_in_order_selection_then_ghost_then_marquee() {
+    // all three group aids at once — sq1 selected, one ghost, a band:
+    let squares = [sample_rectangle(1)];
+    let ghosts = vec![Rectangle {
+        id: 0,
+        center: egui::pos2(40.0, 40.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(94, 225, 145),
+    }];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let svg = build_screen_svg(
+        &squares,
+        &[],
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids {
+            selection: Selection {
+                rects: vec![1],
+                lines: vec![],
+            },
+            marquee: Some(egui::Rect::from_min_max(
+                egui::pos2(10.0, 10.0),
+                egui::pos2(150.0, 150.0),
+            )),
+            paste_ghost: Some(ghosts),
+            ..Default::default()
+        },
+        None,
+    );
+    let highlight = r##"<rect x="67.50" y="67.50" width="25.00" height="25.00" rx="2.50" fill="#808080" fill-opacity="0.50"/>"##;
+    let ghost = r##"<rect x="30.00" y="30.00" width="20.00" height="20.00" rx="3" fill="#5ee191" fill-opacity="0.50" stroke="#129545" stroke-opacity="0.50" stroke-width="0.8"/>"##;
+    let band = r##"<rect x="10.00" y="10.00" width="140.00" height="140.00" fill="none" stroke="#808080" stroke-opacity="0.50" stroke-width="0.75" stroke-dasharray="2.00 1.00"/>"##;
+    // the draw order: the selection highlight first, then the paste
+    // ghost, the marquee last (on top of everything):
+    let (i_hl, i_ghost, i_band) = (
+        svg.find(highlight).unwrap(),
+        svg.find(ghost).unwrap(),
+        svg.find(band).unwrap(),
+    );
+    assert!(i_hl < i_ghost && i_ghost < i_band);
+    // all after the placed squares:
+    assert!(svg.find(r##"fill="#ff7a59""##).is_some_and(|i| i < i_hl));
+}
+
+#[test]
+fn the_save_build_never_carries_the_new_screen_aids() {
+    let squares = [sample_rectangle(1)];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // the save constructor zeroes the group-selection aids (S2: the
+    // selection highlight, the marquee and the paste ghosts are
+    // screen aids — never saved):
+    let opts = BuildOptions::save(&[]);
+    assert!(opts.selection.is_empty());
+    assert!(opts.marquee.is_none());
+    assert!(opts.paste_ghost.is_none());
+    // and a save build of a scene that would carry them on screen
+    // emits none of them:
+    let saved = crate::file_io::build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
+    assert!(saved.contains(r##"fill="#ff7a59""##)); // the square itself saves
+    assert!(!saved.contains("808080")); // no selection highlight, no marquee
+    assert!(!saved.contains("fill-opacity")); // no paste ghost
+    assert!(!saved.contains("stroke-opacity"));
+    assert!(!saved.contains("stroke-dasharray"));
+}
+
+#[test]
+fn empty_aids_keep_the_plain_render_unchanged() {
+    // the regression pin of the new aids: with every aid empty (the
+    // default), the build emits nothing new — the plain render is the
+    // one it always was:
+    let squares = [
+        sample_rectangle(1),
+        Rectangle {
+            id: 2,
+            center: egui::pos2(120.0, 120.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(94, 225, 145),
+        },
+    ];
+    let lines = [Line {
+        id: 1,
+        from: 1,
+        to: 2,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    }];
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let svg = build_screen_svg(
+        &squares,
+        &lines,
+        view,
+        egui::vec2(640.0, 640.0),
+        ScreenAids::default(),
+        None,
+    );
+    // no screen-aid marker at all — none of the new cues fires:
+    assert!(!svg.contains("808080"));
+    assert!(!svg.contains("fill-opacity"));
+    assert!(!svg.contains("stroke-opacity"));
+    assert!(!svg.contains("stroke-dasharray"));
+    // the plain image is intact: the header, the grid, both squares
+    // and the routed line between them:
+    assert!(svg.starts_with(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"640\" viewBox=\"0.00 0.00 160.00 160.00\">"
+    ));
+    assert!(svg.contains("M50.00 0.00L50.00 160.00"));
+    assert!(svg.contains(
+        r##"<rect x="70.00" y="70.00" width="20.00" height="20.00" rx="3" fill="#ff7a59" stroke="#b32e0d" stroke-width="0.8"/>"##
+    ));
+    assert!(svg.contains(
+        r##"<rect x="110.00" y="110.00" width="20.00" height="20.00" rx="3" fill="#5ee191" stroke="#129545" stroke-width="0.8"/>"##
+    ));
+    assert!(svg.contains(
+        r##"<polyline points="90.00,80.00 120.00,80.00 120.00,110.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+    ));
+    assert!(svg.ends_with("</svg>"));
+}
+

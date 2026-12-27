@@ -166,6 +166,40 @@ impl RectangleHint {
     }
 }
 
+/// The current group selection: the ids of the selected rectangles and
+/// lines — the target of the group actions (move, delete, recolor,
+/// copy) of the Select, Delete and Color tools. Built from a
+/// rubber-band marquee by [`select_in_rect`] (everything lying fully
+/// inside it) — or by a center press on an unselected square (the
+/// Select tool's grab replaces the selection with that square) —
+/// carried across tool switches, and replaced by the paste
+/// result of `Document::paste`. Empty until the first selection (a
+/// click on empty image space without a drag clears it).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Selection {
+    /// The ids of the selected rectangles.
+    pub rects: Vec<u32>,
+    /// The ids of the selected lines.
+    pub lines: Vec<u32>,
+}
+
+impl Selection {
+    /// `true` when nothing is selected (no rectangle and no line).
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rects.is_empty() && self.lines.is_empty()
+    }
+
+    /// `true` when the rectangle `id` is selected.
+    pub(crate) fn has_rect(&self, id: u32) -> bool {
+        self.rects.contains(&id)
+    }
+
+    /// `true` when the line `id` is selected.
+    pub(crate) fn has_line(&self, id: u32) -> bool {
+        self.lines.contains(&id)
+    }
+}
+
 /// The active left-mouse tool over the image (selected with the Add / Select
 /// buttons in the top row):
 ///
@@ -225,11 +259,21 @@ pub(crate) enum Tool {
 /// The in-flight left-drag interaction with a square (Select tool), held
 /// for as long as the button is held (grab-and-hold, driven from raw
 /// primary-pointer state in `update_square_drag`):
-#[derive(Clone, Copy, PartialEq, Debug)]
+///
+/// Not `Copy` — [`DragState::Move`] carries the ids of the squares the
+/// grab moves as a `Vec` (the group; a single-square move is
+/// `vec![id]`).
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) enum DragState {
-    /// The square (id) is being moved — grabbed at its center; it follows
-    /// the pointer while the button is held.
-    Move { id: u32 },
+    /// The squares (`ids`) are being moved — the **grabbed square is
+    /// `ids[0]`** (the one grabbed at its center; the hint highlights
+    /// it), the further ids ride along as a group (a center press on a
+    /// square **in the selection** grabs the whole selected group; a
+    /// single-square move is `vec![id]`). Never empty (the grab always
+    /// starts from one square). The squares follow the pointer while
+    /// the button is held — a group moves rigid (its bounding box is
+    /// what the view clamp reads, see `ImageView`'s `move_group`).
+    Move { ids: Vec<u32> },
     /// The square (id) is being resized — grabbed at the edges in
     /// `edges` (a corner grabs both of its edges), with the side opposite
     /// the grab point fixed at `anchor` (SVG units) and the grabbed edge(s)
@@ -245,16 +289,81 @@ pub(crate) enum DragState {
 
 impl DragState {
     /// The hover highlight (`App::hint`) a drag represents: a move
-    /// highlights the center (no edges), a resize the grabbed edges.
+    /// highlights the center (no edges) of the **grabbed square** —
+    /// `ids[0]`, the first moved id — a resize the grabbed edges.
     pub(crate) fn hint(self) -> RectangleHint {
         match self {
-            DragState::Move { id } => RectangleHint {
-                id,
+            DragState::Move { ids } => RectangleHint {
+                id: ids[0],
                 edges: Edges::NONE,
             },
             DragState::Resize { id, edges, .. } => RectangleHint { id, edges },
         }
     }
+}
+
+/// The in-flight marquee (rubber band) drag of the three marquee tools
+/// (Select, Delete, Color): a left press on **empty image space** starts
+/// it, the band from `start` to `current` follows the pointer while the
+/// button is held (even outside the image, like the square drag), and
+/// the release builds the group selection ([`select_in_rect`] over the
+/// band's SVG rect) — or, for a press-release pair that stayed within
+/// [`MARQUEE_CLICK_THRESHOLD_PX`] on both axes (a plain click on empty
+/// space, [`is_marquee_click`]), clears it.
+///
+/// Both points are in **screen** coordinates (px): the band is converted
+/// to SVG units per frame (`screen_to_svg`), so a view change mid-drag
+/// (a zoom, a pan) keeps the band under the pointer instead of sticking
+/// to a stale SVG rect. Cleared on release, on a tool switch to a
+/// non-marquee tool (the selection persists), and on `apply_load` — see
+/// `ImageView::update_marquee`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct MarqueeDrag {
+    /// The press point (screen px) — one corner of the band.
+    pub(crate) start: egui::Pos2,
+    /// The current pointer point (screen px) — the other corner.
+    pub(crate) current: egui::Pos2,
+}
+
+/// The plain-click threshold of the marquee, in **screen pixels**: a
+/// press that releases within this distance of the press point on
+/// **both** axes ([`is_marquee_click`]) is a plain click on empty space
+/// — it clears the selection instead of selecting whatever a tiny band
+/// happens to cover. 4 px: a deliberate drag always exceeds it, while a
+/// trembling click never does.
+pub(crate) const MARQUEE_CLICK_THRESHOLD_PX: f32 = 4.0_f32;
+
+/// Is the press→release pair of a marquee drag a **plain click** on
+/// empty space — did the pointer stay within
+/// [`MARQUEE_CLICK_THRESHOLD_PX`] of the press point on **both** axes?
+/// A plain click clears the selection; anything beyond it is a marquee
+/// selection ([`select_in_rect`]). Pure, so the decision is unit-tested.
+pub(crate) fn is_marquee_click(start: egui::Pos2, end: egui::Pos2) -> bool {
+    (end.x - start.x).abs() <= MARQUEE_CLICK_THRESHOLD_PX
+        && (end.y - start.y).abs() <= MARQUEE_CLICK_THRESHOLD_PX
+}
+
+/// Does a left press at `pos` land on **empty image space** — the start
+/// condition of the marquee ([`MarqueeDrag`])? Empty means: inside
+/// `img_rect`, not over the Color tool's open dropdown (`menu` — a
+/// press there belongs to a swatch), and hitting neither a square
+/// (`square_hit`, the shared `frontmost_hit` test) nor a placed line
+/// (`line_hit`, the shared `hit_line` test — `false` for the Select
+/// tool, which does not act on lines). It is the exact complement of
+/// the Delete/Color press actions (which fire only on a square or a
+/// line hit), so a press starts either the tool action or the marquee,
+/// never both. Pure, so the rule is unit-tested.
+pub(crate) fn marquee_press_is_empty(
+    pos: egui::Pos2,
+    img_rect: egui::Rect,
+    menu: Option<egui::Rect>,
+    square_hit: bool,
+    line_hit: bool,
+) -> bool {
+    img_rect.contains(pos)
+        && !menu.is_some_and(|r| r.contains(pos))
+        && !square_hit
+        && !line_hit
 }
 
 /// Minimum width/height of a square (or rectangle) in SVG units: a resize
@@ -487,6 +596,64 @@ pub(crate) fn resize_square(
         let h = (grab.y - anchor.y).abs().max(MIN_SIDE).min(limit);
         sq.size.y = h;
         sq.center.y = anchor.y + dir.y * h / 2.0_f32;
+    }
+}
+
+/// The selection a rubber-band marquee rectangle yields: every square
+/// and line lying **fully** inside `marquee` (SVG units) — the
+/// multi-rectangle group selection of the Select, Delete and Color
+/// tools (a left press on empty image space starts the marquee, the
+/// release builds the selection; a click without a drag yields the
+/// empty selection, clearing it).
+///
+/// The rules:
+///
+/// - a rectangle is selected when its full SVG rect ([`Rectangle::rect`])
+///   lies fully inside the marquee — **inclusive**: a rect exactly flush
+///   with a marquee edge is selected;
+/// - a line is selected when **all** of its points lie fully inside the
+///   marquee — `line_points` supplies them by line id (the routed
+///   polyline, or — for an unroutable line — the fallback center-to-center
+///   segment); a line whose points are unavailable (`None`) is skipped;
+/// - the marquee is normalized inside (any min/max order — a drag may
+///   run in any direction).
+///
+/// Pure over its inputs (the caller supplies the line geometry), so the
+/// selection is unit-tested without any interaction state.
+pub(crate) fn select_in_rect(
+    marquee: egui::Rect,
+    squares: &[Rectangle],
+    lines: &[Line],
+    line_points: impl Fn(u32) -> Option<Vec<egui::Pos2>>,
+) -> Selection {
+    // Normalize the marquee (a drag may run in any direction): per axis,
+    // the smaller coordinate is the min.
+    let min = egui::pos2(
+        marquee.min.x.min(marquee.max.x),
+        marquee.min.y.min(marquee.max.y),
+    );
+    let max = egui::pos2(
+        marquee.min.x.max(marquee.max.x),
+        marquee.min.y.max(marquee.max.y),
+    );
+    let rect_inside = |r: egui::Rect| {
+        r.min.x >= min.x && r.max.x <= max.x && r.min.y >= min.y && r.max.y <= max.y
+    };
+    let point_inside = |p: &egui::Pos2| p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y;
+    Selection {
+        rects: squares
+            .iter()
+            .filter(|sq| rect_inside(sq.rect()))
+            .map(|sq| sq.id)
+            .collect(),
+        lines: lines
+            .iter()
+            .filter(|line| {
+                line_points(line.id)
+                    .is_some_and(|points| points.iter().all(point_inside))
+            })
+            .map(|line| line.id)
+            .collect(),
     }
 }
 

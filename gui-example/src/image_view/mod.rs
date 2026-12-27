@@ -23,10 +23,12 @@
 
 use eframe::egui;
 
-use crate::document::Document;
+use crate::document::{Clipboard, Document};
 use crate::input::{GrabRelease, PointerFrame};
 use crate::layout::{BOTTOM_MARGIN, IMAGE_TOP, MARGIN};
-use crate::model::{DragState, Line, Rectangle, RectangleHint, Tool, screen_to_svg};
+use crate::model::{
+    DragState, Line, MarqueeDrag, Rectangle, RectangleHint, Selection, Tool, screen_to_svg,
+};
 use crate::routing::RoutedLine;
 use crate::svg::{ScreenAids, build_screen_svg};
 use crate::view::{
@@ -140,10 +142,12 @@ struct RouteCache {
     routed: Vec<RoutedLine>,
 }
 
-/// The interaction state: the live pointer state — an in-flight pan or
-/// square drag, the hover hint, the Add-tool placement preview, the
-/// Delete tool's hovered-line hint, and the Line tool's pending
-/// endpoint + dashed preview.
+/// The interaction state: the live pointer state — an in-flight pan,
+/// square drag or marquee drag, the group selection, the hover hint,
+/// the Add-tool placement preview, the Delete tool's hovered-line hint,
+/// the Line tool's pending endpoint + dashed preview, and the
+/// clipboard / paste-mode state (the copied group and the ghost
+/// following the cursor while paste mode is armed).
 /// (The active tool belongs to the `Buttons` class and the phantom-hold
 /// state to the `Window` class.)
 struct InteractionState {
@@ -152,13 +156,36 @@ struct InteractionState {
     /// drag capture; cleared when the button is released.
     panning: bool,
     /// Left-drag interaction with a square in progress: [`DragState::Move`]
-    /// — the square is being moved (grabbed at its center);
+    /// — the square is being moved (grabbed at its center; `ids` carries
+    /// the moved ids, `ids[0]` the grabbed square);
     /// [`DragState::Resize`] — it is being resized (grabbed at its edges —
     /// a corner grabs both of its edges — with the fixed anchor and
     /// per-axis direction). Driven from raw
     /// primary-pointer state (like `panning` for the right button); held
     /// while the button is held, cleared on release.
     drag_state: Option<DragState>,
+    /// The group selection: the ids of the selected rectangles and
+    /// lines, built by the marquee on release (see `update_marquee`)
+    /// and replaced by a center press on an unselected square (the
+    /// Select tool's grab — a click on an unselected square makes it
+    /// the selection). **Persists across tool switches** — you may
+    /// select with one of the three marquee tools and act with
+    /// another: the three tools act on the whole selection when their
+    /// press target is in it (group move / group delete / group
+    /// recolor). Cleared by a plain (no-movement) click on empty
+    /// space, by the group delete (the whole selection is gone), and
+    /// by `apply_load`. Passed to
+    /// [`crate::svg::build_screen_svg`] as a screen aid (every selected
+    /// square/line gets the shared hover highlight).
+    selection: Selection,
+    /// The in-flight marquee (rubber band) drag — screen coordinates, so
+    /// a view change mid-drag keeps the band under the pointer (see
+    /// [`MarqueeDrag`]). `None` when no drag is in progress. Active only
+    /// for the three marquee tools (Select, Delete, Color): a switch to
+    /// Add or Line clears it (the [`Self::selection`] persists). Driven
+    /// from raw primary-pointer state (like `drag_state`); held while
+    /// the button is held, resolved on release.
+    marquee: Option<MarqueeDrag>,
     /// Hover highlight (screen aid): the frontmost square under the
     /// pointer with the edges the pointer is near — or the square being
     /// dragged with its edges — `None` when the pointer is not over a
@@ -227,6 +254,34 @@ struct InteractionState {
     /// `build_screen_svg`); never saved (the `file_io` module's
     /// `build_save_svg` takes no pending endpoint or preview line).
     line_preview: Option<(u32, u32, egui::Color32)>,
+    /// The **Ctrl-C** clipboard (see [`Clipboard`]): the deep copy of the
+    /// last copied group — the selected rectangles and the lines whose
+    /// both endpoint rectangles were selected. `None` until the first
+    /// copy (`copy_selection` / `paste_arm`). **Persists across
+    /// tool switches, pastes and loads** (the clipboard data is
+    /// id-independent — a paste always re-issues fresh ids via
+    /// [`Document::paste`] — so `apply_load` keeps it), for further
+    /// pastes of the same group.
+    clipboard: Option<Clipboard>,
+    /// Paste mode armed (**Ctrl-V** — `paste_arm`): the clipboard's
+    /// squares ghost at the cursor (see [`Self::paste_ghost`]) and a
+    /// left click on the image commits the paste
+    /// (`update_paste`, driven by `show_texture` — while armed, the
+    /// paste interaction replaces the whole tool sequence, and only
+    /// the pan/zoom stay live). Cleared by the commit click, by
+    /// `cancel_paste` (the Escape key), and by `apply_load` — the ids
+    /// changed under the armed group's feet; the clipboard itself
+    /// survives the load.
+    pasting: bool,
+    /// Paste ghost (screen aid): the clipboard's copied rects anchored
+    /// **bbox-center-on-cursor** ([`Clipboard::ghost_rects`], maintained
+    /// by `update_paste` every frame while [`Self::pasting`] — `None`
+    /// when the pointer is off the image), with the provisional id `0`
+    /// (the same idiom as the Add tool's `preview`). Passed to
+    /// [`crate::svg::build_screen_svg`], which draws one translucent
+    /// (`PREVIEW_OPACITY`) rect per ghost square after the squares (on
+    /// top); never saved.
+    paste_ghost: Option<Vec<Rectangle>>,
 }
 
 /// The SVG image: the document being edited (`doc`), its rasterized
@@ -268,11 +323,16 @@ impl ImageView {
             interaction: InteractionState {
                 panning: false,
                 drag_state: None,
+                selection: Selection::default(),
+                marquee: None,
                 hint: None,
                 line_hint: None,
                 preview: None,
                 line_pending: None,
                 line_preview: None,
+                clipboard: None,
+                pasting: false,
+                paste_ghost: None,
             },
             routes: RouteCache {
                 squares: Vec::new(),
@@ -382,7 +442,7 @@ impl ImageView {
             img.width() * RASTER_OVERSAMPLE,
             img.height() * RASTER_OVERSAMPLE,
         );
-        self.reraster_if_needed(ui, raster);
+        self.reraster_if_needed(ui, raster, img);
 
         // The handle is cloned out before the layout closure so the
         // closure body can take `&mut self` without overlapping the
@@ -431,7 +491,12 @@ impl ImageView {
     /// blur), when the SVG content changed (a square added/moved, the
     /// hover hint changed — `content_dirty`), when the raster size
     /// changed (window resize), or on the first frame / after an error.
-    fn reraster_if_needed(&mut self, ui: &mut egui::Ui, raster: egui::Vec2) {
+    ///
+    /// `img_rect` is the image area's rect for the screen→SVG mapping of
+    /// the held marquee (the `ScreenAids` marquee is an SVG-units rect —
+    /// see [`Self::marquee_svg_rect`]); the selection is passed as-is
+    /// (ids only).
+    fn reraster_if_needed(&mut self, ui: &mut egui::Ui, raster: egui::Vec2, img_rect: egui::Rect) {
         let region = self.doc.view;
         // The pure geometry condition is `needs_rebuild` (unit-tested in
         // `view_tests.rs`). The `svg_texture.is_none()` disjunct stays
@@ -455,6 +520,15 @@ impl ImageView {
                 preview: self.interaction.preview,
                 pending: self.interaction.line_pending,
                 preview_line: self.interaction.line_preview,
+                // The group-selection aids: the selection (always — its
+                // ids draw the shared highlight on every selected
+                // square/line) and the held marquee as an SVG-units
+                // rect (see `marquee_svg_rect`). The paste ghost
+                // (maintained by `update_paste` while paste mode is
+                // armed — one translucent rect per ghost square).
+                selection: self.interaction.selection.clone(),
+                marquee: self.marquee_svg_rect(img_rect),
+                paste_ghost: self.interaction.paste_ghost.clone(),
             };
             // The cached routes (one routing per document geometry —
             // see `routed_lines`), shared with the hover hit tests:
@@ -477,6 +551,22 @@ impl ImageView {
                 }
             }
         }
+    }
+
+    /// The held marquee as an **SVG-units** rect (the [`ScreenAids`]
+    /// marquee), or `None` when no drag is in progress: both screen
+    /// corners are mapped with [`screen_to_svg`] at the current view —
+    /// the drag is stored in screen coordinates (see [`MarqueeDrag`]),
+    /// so a view change mid-drag keeps the band under the pointer. The
+    /// two corners may come in any order (a drag may run in any
+    /// direction); the build normalizes defensively.
+    fn marquee_svg_rect(&self, img_rect: egui::Rect) -> Option<egui::Rect> {
+        self.interaction.marquee.map(|m| {
+            egui::Rect::from_min_max(
+                screen_to_svg(self.doc.view, img_rect, m.start),
+                screen_to_svg(self.doc.view, img_rect, m.current),
+            )
+        })
     }
 
     /// Show the rasterized texture at the image size (rectangular,
@@ -535,29 +625,56 @@ impl ImageView {
         // Wheel zoom (see `update_zoom`).
         self.update_zoom(ui, &canvas, img_rect, aspect);
 
-        // Double-click view reset (see `reset_view_on_double_click`).
-        self.reset_view_on_double_click(&canvas, aspect, tool);
+        // **Paste mode** (Ctrl-V armed — see `InteractionState::pasting`
+        // and `update_paste`): while armed, the paste interaction owns
+        // the frame **instead of** the tool sequence below — the marquee
+        // and the five tool updates and the double-click view reset are
+        // all skipped (the commit click must not also run a tool action
+        // — with the Add tool active it would place a second square),
+        // and `update_paste` maintains the ghost and consumes the commit
+        // click. The pan and the zoom above stay live (a right-drag pan
+        // or a wheel zoom during paste mode just re-anchors the ghost —
+        // `update_paste` recomputes it from the pointer and the current
+        // view every frame).
+        if self.interaction.pasting {
+            self.update_paste(ui, img_rect);
+        } else {
+            // Double-click view reset (see `reset_view_on_double_click`).
+            self.reset_view_on_double_click(&canvas, aspect, tool);
 
-        // Squares (left mouse): the Select tool moves them
-        // (center) or resizes them (outline band) and
-        // highlights them on hover (see `update_square_drag`);
-        // the Add tool places a new square at the cursor
-        // position (see `update_add`); the Delete tool removes
-        // the highlighted (frontmost) square under the cursor
-        // (or a placed line in empty image space — see
-        // `update_delete`); the Line tool only adds lines between
-        // two rectangles (see `update_line`); the Color tool
-        // recolors the highlighted (frontmost) rectangle under
-        // the cursor — or a placed line in empty image space —
-        // to the selected color (see `update_color`)
-        // — it runs last, so the Select tool's non-Select cleanup
-        // (the `hint` clear in `update_square_drag`'s early
-        // return) happens before it sets the shared hint.
-        self.update_square_drag(ui, img_rect, tool);
-        self.update_add(ui, img_rect, tool, grab, color_tool.color);
-        self.update_delete(ui, img_rect, tool);
-        self.update_line(ui, img_rect, tool, color_tool.color);
-        self.update_color(ui, img_rect, tool, color_tool);
+            // The marquee (rubber band, Select/Delete/Color tools): a left
+            // press on EMPTY image space starts it, the release builds the
+            // group selection (see `update_marquee`). It runs **before** the
+            // five tool updates below: its empty-space test is the exact
+            // complement of the Delete/Color press actions (a square or a
+            // line under the cursor), and running it first means that test
+            // sees the same document the tools will act on — run after
+            // `update_delete`, a press that deleted the square under the
+            // cursor would read as empty (the square is gone) and start a
+            // marquee on the very press that acted.
+            self.update_marquee(ui, img_rect, tool, color_tool.menu);
+
+            // Squares (left mouse): the Select tool moves them
+            // (center) or resizes them (outline band) and
+            // highlights them on hover (see `update_square_drag`);
+            // the Add tool places a new square at the cursor
+            // position (see `update_add`); the Delete tool removes
+            // the highlighted (frontmost) square under the cursor
+            // (or a placed line in empty image space — see
+            // `update_delete`); the Line tool only adds lines between
+            // two rectangles (see `update_line`); the Color tool
+            // recolors the highlighted (frontmost) rectangle under
+            // the cursor — or a placed line in empty image space —
+            // to the selected color (see `update_color`)
+            // — it runs last, so the Select tool's non-Select cleanup
+            // (the `hint` clear in `update_square_drag`'s early
+            // return) happens before it sets the shared hint.
+            self.update_square_drag(ui, img_rect, tool);
+            self.update_add(ui, img_rect, tool, grab, color_tool.color);
+            self.update_delete(ui, img_rect, tool);
+            self.update_line(ui, img_rect, tool, color_tool.color);
+            self.update_color(ui, img_rect, tool, color_tool);
+        }
     }
 
     /// Wheel-zoom over the image: scrolling scales the view about the
@@ -672,9 +789,14 @@ impl ImageView {
     /// replace the current squares and lines with `squares` and `lines`
     /// (ids already reassigned `1..n` in document order by the parser)
     /// and restore the saved `view`; drop any in-flight interaction —
-    /// an in-flight drag, a right-drag pan, and the Line tool's pending
-    /// endpoint / preview — and the stale hover hint and the Delete
-    /// tool's line hint (the ids changed);
+    /// an in-flight drag, a right-drag pan, a held marquee, and the Line
+    /// tool's pending endpoint / preview — the group selection (the ids
+    /// changed), and the stale hover hint and the Delete tool's line
+    /// hint (the ids changed); **cancel paste mode** (the armed ghost
+    /// follows the ids the load just re-numbered — but the **clipboard
+    /// itself survives**: its data is id-independent, `Document::paste`
+    /// always re-issues fresh ids, so the copied group can still be
+    /// pasted into the loaded image);
     /// mark the content dirty so the texture is rebuilt on the next
     /// frame.
     pub(crate) fn apply_load(
@@ -690,10 +812,16 @@ impl ImageView {
         self.doc.add.next_line_id = self.doc.lines.len() as u32 + 1;
         self.interaction.drag_state = None;
         self.interaction.panning = false;
+        self.interaction.selection = Selection::default();
+        self.interaction.marquee = None;
         self.interaction.hint = None;
         self.interaction.line_hint = None;
         self.interaction.line_pending = None;
         self.interaction.line_preview = None;
+        // Paste mode is cancelled (its ghost went with the stale ids);
+        // the clipboard is kept — id-independent data (see above).
+        self.interaction.pasting = false;
+        self.interaction.paste_ghost = None;
         self.render.content_dirty = true;
     }
 }

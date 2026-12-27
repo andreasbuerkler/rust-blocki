@@ -4,14 +4,24 @@ classDiagram
         +clear_non_select_state() void
         +update_square_drag(ui: Ui, img_rect: Rect, tool: Tool) void
         +apply_drag_frame(frame: &PointerFrame, img_rect: Rect) void
+        +move_group(ids: &[u32], delta: Vec2) void
         +start_grab(frame: &PointerFrame, img_rect: Rect) void
         +update_square_hint(frame: &PointerFrame, img_rect: Rect) void
         +update_add(ui: Ui, img_rect: Rect, tool: Tool, grab: &mut GrabRelease, color: Color32) void
         +clear_line_hint() void
         +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
+        +delete_selected_group() void
+        +drop_from_selection(rect_ids: &[u32], line_ids: &[u32]) void
         +update_line(ui: Ui, img_rect: Rect, tool: Tool, color: Color32) void
         +update_color(ui: Ui, img_rect: Rect, tool: Tool, color_tool: image_view_ColorTool) void
+        +copy_selection() void
+        +paste_arm() void
+        +cancel_paste() void
+        +update_paste(ui: Ui, img_rect: Rect) void
+        +update_marquee(ui: Ui, img_rect: Rect, tool: Tool, menu: Option~egui::Rect~) void
+        +marquee_selection(drag: MarqueeDrag, img_rect: Rect) Selection
         +hit_line(pos: Pos2, img_rect: Rect, routed: &[RoutedLine]) Option~u32~
+        +line_svg_points(id: u32, routed: &[RoutedLine]) Option~Vec<egui::Pos2>~
         +update_tool_cursor(ui: Ui, panel: Rect, img_rect: Rect, buttons: Rect], bands_active: bool, tool: Tool) void
     }
     class image_view_ColorTool {
@@ -39,11 +49,16 @@ classDiagram
     class image_view_InteractionState {
         -panning: bool
         -drag_state: Option~DragState~
+        -selection: Selection
+        -marquee: Option~MarqueeDrag~
         -hint: Option~RectangleHint~
         -line_hint: Option~u32~
         -preview: Option~Rectangle~
         -line_pending: Option~u32~
         -line_preview: Option~(u32, u32, egui::Color32)~
+        -clipboard: Option~Clipboard~
+        -pasting: bool
+        -paste_ghost: Option~Vec<Rectangle>~
     }
     class image_view_ImageView {
         -doc: Document
@@ -54,7 +69,8 @@ classDiagram
         +routed_lines() Vec~routing_RoutedLine~
         +show_svg(ui: Ui, img: Rect, tool_frame: image_view_ToolFrame~'_~) void
         +fit_view(img: Rect) f32
-        +reraster_if_needed(ui: Ui, raster: Vec2) void
+        +reraster_if_needed(ui: Ui, raster: Vec2, img_rect: Rect) void
+        +marquee_svg_rect(img_rect: Rect) Option~egui::Rect~
         +show_texture(ui: Ui, texture: TextureHandle, img: Rect, aspect: f32, tool_frame: image_view_ToolFrame~'_~) void
         +update_zoom(ui: Ui, canvas: Response, img_rect: Rect, aspect: f32) void
         +reset_view_on_double_click(canvas: Response, aspect: f32, tool: Tool) void
@@ -178,6 +194,9 @@ classDiagram
         -preview: Option~Rectangle~
         -pending: Option~u32~
         -preview_line: Option~(u32, u32, egui::Color32)~
+        -selection: Selection
+        -marquee: Option~egui::Rect~
+        -paste_ghost: Option~Vec<Rectangle>~
     }
     class BuildOptions~'a~ {
         -with_grid: bool
@@ -188,6 +207,9 @@ classDiagram
         -preview: Option~Rectangle~
         -pending: Option~u32~
         -preview_line: Option~(u32, u32, egui::Color32)~
+        -selection: Selection
+        -marquee: Option~egui::Rect~
+        -paste_ghost: Option~Vec<Rectangle>~
         -routed: Option~&'a [RoutedLine]~
         +screen(aids: ScreenAids, lines: &'a [Line], routed: Option~&'a [RoutedLine]~) Self
         +save(lines: &'a [Line]) Self
@@ -227,8 +249,19 @@ classDiagram
         -edges: Edges
         +whole(self) Self
     }
+    class Selection {
+        +rects: Vec~u32~
+        +lines: Vec~u32~
+        +is_empty() bool
+        +has_rect(id: u32) bool
+        +has_line(id: u32) bool
+    }
     class DragState {
         +hint(self) RectangleHint
+    }
+    class MarqueeDrag {
+        -start: Pos2
+        -current: Pos2
     }
     class App {
         -window: Window
@@ -340,6 +373,12 @@ classDiagram
         +mark_lost() void
         +ghost_gate(down: bool, pressed_over_image: bool) bool
     }
+    class Clipboard {
+        +rects: Vec~Rectangle~
+        +lines: Vec~Line~
+        +ghost_rects(cursor: Pos2) Vec~Rectangle~
+        +bbox_center() Option~egui::Pos2~
+    }
     class AddState {
         -next_id: u32
         -next_line_id: u32
@@ -361,14 +400,22 @@ classDiagram
         +set_line_color(id: u32, color: Color32) bool
         +remove_line(id: u32) bool
         +remove_lines_for_rect(id: u32) void
+        +clipboard_for(sel: &Selection) Clipboard
+        +paste(clip: &Clipboard, offset: Vec2) Selection
+        +remove_group(sel: &Selection) void
+        +set_selection_color(sel: &Selection, color: Color32) usize
     }
+    image_view_ImageView ..> Selection
     image_view_ToolFrame --> image_view_ColorTool
     image_view_RouteCache --> Rectangle
     image_view_RouteCache --> Line
     image_view_RouteCache --> routing_RoutedLine
     image_view_InteractionState --> DragState
+    image_view_InteractionState --> Selection
+    image_view_InteractionState --> MarqueeDrag
     image_view_InteractionState --> RectangleHint
     image_view_InteractionState --> Rectangle
+    image_view_InteractionState --> Clipboard
     image_view_ImageView --> Document
     image_view_ImageView --> image_view_RenderState
     image_view_ImageView --> image_view_InteractionState
@@ -381,8 +428,10 @@ classDiagram
     routing_Obstacles --> routing_RoutedSeg
     ScreenAids --> RectangleHint
     ScreenAids --> Rectangle
+    ScreenAids --> Selection
     BuildOptions --> RectangleHint
     BuildOptions --> Rectangle
+    BuildOptions --> Selection
     RectangleHint --> Edges
     DragState ..> RectangleHint
     App --> Window
@@ -397,8 +446,13 @@ classDiagram
     MetaDoc --> MetaRect
     MetaDoc --> MetaLine
     Window --> GrabRelease
+    Clipboard --> Rectangle
+    Clipboard --> Line
+    Clipboard ..> Rectangle
     Document --> Rectangle
     Document --> Line
     Document --> AddState
+    Document ..> Clipboard
+    Document ..> Selection
 
 ```

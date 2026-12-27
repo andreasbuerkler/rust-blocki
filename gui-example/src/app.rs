@@ -99,6 +99,41 @@ impl eframe::App for App {
         };
         let format_version = file_format_version_string();
 
+        // The clipboard / paste-mode keys (**Ctrl-C** copy, **Ctrl-V**
+        // paste mode, **Escape** cancel — see
+        // `ImageView::copy_selection` / `paste_arm` / `cancel_paste`).
+        //
+        // **The egui-winit clipboard-shortcut gotcha** (the reason this
+        // is not a plain `key_pressed` check): egui-winit intercepts the
+        // Ctrl+C / Ctrl+V / Ctrl+X key *presses* and converts them into
+        // the platform events `Event::Copy` / `Event::Paste` /
+        // `Event::Cut` — the raw `Event::Key { pressed: true }` for C/V
+        // never reaches the app (only the key *release* arrives as a raw
+        // event), so `key_pressed(Key::C)` is **always false** here.
+        // And when the *system* clipboard is empty, egui-winit does not
+        // even push `Event::Paste` — the press produces no event at all.
+        // `clipboard_keys` therefore handles both layers: the platform
+        // events first, then the raw key state (the press — for the
+        // modifier-lag case where egui-winit did not intercept — and the
+        // release with the command modifier, which covers the
+        // empty-system-clipboard Ctrl+V). There are **no text widgets
+        // anywhere in the app** (the buttons are icon draws, the image
+        // is a texture), so handling these is safe — no egui text edit
+        // can ever see them (the system clipboard is not touched: the
+        // "clipboard" is the app's own `crate::document::Clipboard`).
+        let (copy_key, paste_key, escape_key) = ctx.input(clipboard_keys);
+        if copy_key {
+            self.image.copy_selection();
+        }
+        if paste_key {
+            self.image.paste_arm();
+        }
+        if escape_key {
+            // Only meaningful while paste mode is armed — `cancel_paste`
+            // is a no-op otherwise.
+            self.image.cancel_paste();
+        }
+
         egui::CentralPanel::default()
             .frame(egui::Frame::none()) // transparent: we paint the background ourselves
             .show(ctx, |ui| {
@@ -227,3 +262,51 @@ impl eframe::App for App {
             });
     }
 }
+
+/// The per-frame copy/paste/cancel key state for [`App::update`] —
+/// `(copy, paste, escape)` — as a pure function of the frame's input, so
+/// the detection logic is unit-testable (`test/app_tests.rs`) without an
+/// eframe `Frame`.
+///
+/// The layers, in order of reliability (see the comment at the call site
+/// for the egui-winit clipboard-shortcut gotcha in full):
+///
+/// - **copy:** `Event::Copy` — egui-winit converts the Ctrl+C key *press*
+///   into this platform event unconditionally (no system-clipboard
+///   involvement), so it is the reliable primary signal; the raw
+///   `key_pressed(C)` disjunct covers the modifier-lag case where
+///   egui-winit did not intercept the press (and other platforms that
+///   deliver raw presses),
+/// - **paste:** `Event::Paste` — egui-winit converts the Ctrl+V key
+///   *press* into this platform event, but **only when the system
+///   clipboard is non-empty** — the app's own clipboard is independent of
+///   the system one, so an empty system clipboard would swallow the
+///   shortcut entirely; the raw-key disjuncts cover that hole: the
+///   press (the non-intercepted case) and the **release** with the
+///   command modifier held (the release event always arrives as a raw
+///   `Event::Key`, whatever the system clipboard holds — the one signal
+///   that survives the interception),
+/// - **escape:** the raw `key_pressed(Escape)` (never intercepted).
+///
+/// The dispatch is idempotent, so a tap that lights up two disjuncts on
+/// two frames (the `Event::Paste` press and the raw release) merely
+/// re-arms paste mode — no state change.
+pub(crate) fn clipboard_keys(input: &egui::InputState) -> (bool, bool, bool) {
+    let copy = input
+        .events
+        .iter()
+        .any(|ev| matches!(ev, egui::Event::Copy))
+        || (input.modifiers.command && input.key_pressed(egui::Key::C));
+    let paste = input
+        .events
+        .iter()
+        .any(|ev| matches!(ev, egui::Event::Paste(_)))
+        || (input.modifiers.command
+            && (input.key_pressed(egui::Key::V) || input.key_released(egui::Key::V)));
+    let escape = input.key_pressed(egui::Key::Escape);
+    (copy, paste, escape)
+}
+
+#[cfg(test)]
+#[path = "../test/app_tests.rs"]
+pub(crate) mod tests;
