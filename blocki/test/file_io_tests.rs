@@ -220,7 +220,7 @@ fn load_rejects_an_unparseable_fill_color() {
     let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
         "version": "__VERSION__",
-        "generator": "gui-example",
+        "generator": "blocki",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
         "rectangles": [
@@ -255,7 +255,7 @@ fn load_empty_metadata_yields_no_squares() {
 #[test]
 fn load_clamps_an_out_of_range_saved_view() {
     let svg = stamp_version(
-        r#"<svg><metadata>{"format":"squares-svg","version":"__VERSION__","generator":"gui-example","viewBox":[500,500,100,100],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#,
+        r#"<svg><metadata>{"format":"squares-svg","version":"__VERSION__","generator":"blocki","viewBox":[500,500,100,100],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#,
     );
     let (_, _lines, view) = parse_saved_svg(&svg).unwrap();
     // kept inside the placeable region [-240, 400]²:
@@ -264,7 +264,7 @@ fn load_clamps_an_out_of_range_saved_view() {
         egui::Rect::from_min_size(egui::pos2(300.0, 300.0), egui::vec2(100.0, 100.0))
     );
     let svg = stamp_version(
-        r#"<svg><metadata>{"format":"squares-svg","version":"__VERSION__","generator":"gui-example","viewBox":[0,0,2000,2000],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#,
+        r#"<svg><metadata>{"format":"squares-svg","version":"__VERSION__","generator":"blocki","viewBox":[0,0,2000,2000],"canvas":{"width":160,"height":160},"rectangles":[],"lines":[]}</metadata></svg>"#,
     );
     let (_, _lines, view) = parse_saved_svg(&svg).unwrap();
     // the zoom limits apply to a saved view too:
@@ -451,7 +451,7 @@ fn parse_saved_svg_remaps_keeps_duplicate_lines_and_drops_invalid_ones() {
     let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
         "version": "__VERSION__",
-        "generator": "gui-example",
+        "generator": "blocki",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
         "rectangles": [
@@ -504,7 +504,7 @@ fn load_rejects_a_line_with_a_missing_endpoint_id() {
     let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
         "version": "__VERSION__",
-        "generator": "gui-example",
+        "generator": "blocki",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
         "rectangles": [
@@ -527,7 +527,7 @@ fn load_rejects_an_unparseable_line_color() {
     let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
         "version": "__VERSION__",
-        "generator": "gui-example",
+        "generator": "blocki",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
         "rectangles": [
@@ -553,7 +553,7 @@ fn load_rejects_a_line_with_a_missing_color() {
     let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
         "version": "__VERSION__",
-        "generator": "gui-example",
+        "generator": "blocki",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
         "rectangles": [
@@ -577,7 +577,7 @@ fn load_skips_malformed_entries_and_keeps_ids_contiguous() {
     let svg = stamp_version(r##"<svg><metadata>{
         "format": "squares-svg",
         "version": "__VERSION__",
-        "generator": "gui-example",
+        "generator": "blocki",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
         "rectangles": [

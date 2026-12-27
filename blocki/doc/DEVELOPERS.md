@@ -61,7 +61,7 @@ feature), `rfd` 0.15 (native file dialogs), `serde` + `serde_json`
 ## Build & run
 
 ```sh
-cd gui-example
+cd blocki
 env -u RUSTUP_TOOLCHAIN cargo run               # RUSTUP_TOOLCHAIN is broken on this machine — always unset it
 env -u RUSTUP_TOOLCHAIN cargo build --release   # size-optimized profile (~9 MB vs ~220 MB debug)
 env -u RUSTUP_TOOLCHAIN cargo test              # unit tests
@@ -385,5 +385,5 @@ notes](FEATURES.md#implementation-notes)):
   not an afterthought.
 - After **each code change**, regenerate the class diagram: run
   `auto-uml --lang rust --code-block --destination doc/DIAGRAM.md
-  --source-code src` from [gui-example/](../) (its paths are relative) so
+  --source-code src` from [blocki/](../) (its paths are relative) so
   [DIAGRAM.md](DIAGRAM.md) stays in sync with the code.

@@ -435,7 +435,7 @@ lengthens a path or adds a bend to fulfill another objective.
 
 ## Build
 
-- **Bu1** — The `[profile.release]` in [gui-example/Cargo.toml](../Cargo.toml)
+- **Bu1** — The `[profile.release]` in [blocki/Cargo.toml](../Cargo.toml)
   (lto, strip, `panic=abort`) is intentional for binary size — keep it
   (details in [DEVELOPERS.md → Build &
   run](DEVELOPERS.md#build--run)).

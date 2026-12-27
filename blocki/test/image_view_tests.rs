@@ -43,7 +43,7 @@ fn apply_load_after_a_partial_load_keeps_ids_unique() {
     let svg = r##"<svg><metadata>{
         "format": "squares-svg",
         "version": "__VERSION__",
-        "generator": "gui-example",
+        "generator": "blocki",
         "viewBox": [0, 0, 160, 160],
         "canvas": {"width": 160, "height": 160},
         "rectangles": [

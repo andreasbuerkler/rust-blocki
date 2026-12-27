@@ -320,7 +320,7 @@ pub(crate) fn svg_metadata(squares: &[Rectangle], lines: &[Line], view: egui::Re
         // the app's `FILE_FORMAT_VERSION` in major and minor (the
         // patch is ignored — see `check_version`).
         version: file_format_version_string(),
-        generator: "gui-example".into(),
+        generator: "blocki".into(),
         view_box: [
             round2(view.min.x as f64),
             round2(view.min.y as f64),

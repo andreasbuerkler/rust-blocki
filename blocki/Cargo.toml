@@ -1,6 +1,6 @@
 [package]
-name = "gui-example"
-version = "0.3.31"
+name = "blocki"
+version = "0.3.32"
 edition = "2024"
 
 [dependencies]
