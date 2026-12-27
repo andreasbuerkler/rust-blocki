@@ -2977,7 +2977,17 @@ fn the_squares_svg_staircase_scene_keeps_the_rule_15_spacing() {
     // column) the old 6-unit stub never produced. Lines 1/3/4/5/7/8
     // keep their routes; the picture stays rule-12-clean,
     // `rule15_problem` None, every route simple and dep-free.
-    const GOLDEN: &str = "1:-5.21,16.22 -5.21,56.14 20.60,56.14|2:150.25,7.90 196.51,7.90 196.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -10.55,42.35 -10.55,61.49 20.60,61.49|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 124.22,7.90 124.22,13.66 127.54,13.66 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:0.15,8.18 28.62,8.18 28.62,50.80";
+    //
+    // The v0.3.31 recorded change (rule 14 — the stub fixed at the
+    // 5-unit minimum, `STUB = RECT_CLEARANCE`, the tips 5 units back
+    // from 10): the blue lines 1/4/5/8 keep their routes; the red
+    // component re-forms with the same shifts the saved scene's note
+    // records (line 2's column 196.51 → 191.51, line 3 the new
+    // rect-4-bottom → rect-5-top route with the centered 2.06 jog,
+    // line 6 the 1-bend L, line 7 the under-route via the 114.51
+    // column). The picture stays `rule15_problem` None and every
+    // route simple.
+    const GOLDEN: &str = "1:-5.21,16.22 -5.21,56.14 20.60,56.14|2:150.25,7.90 191.51,7.90 191.51,58.11 186.51,58.11|3:127.54,42.17 127.54,47.17 154.05,47.17 154.05,45.11 178.51,45.11 178.51,50.11|4:-23.98,42.35 -10.55,42.35 -10.55,61.49 20.60,61.49|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:142.24,15.91 142.24,34.14 135.57,34.14|7:134.22,7.90 114.51,7.90 114.51,58.11 170.51,58.11|8:0.15,8.18 28.62,8.18 28.62,50.80";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3167,7 +3177,24 @@ fn the_saved_squares_svg_scene_routes_canonically() {
     // line 6 gains the stub-tip jog (the 124.22 column, the 13.66 row).
     // Lines 3/7 unchanged; the scene stays dep-free, rule-12/15-clean,
     // every route simple.
-    const GOLDEN: &str = "1:0.15,8.18 15.50,8.18 15.50,5.66 23.38,5.66 23.38,15.66|2:150.25,7.90 196.51,7.90 196.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:23.38,31.69 23.38,41.69 3.69,41.69 3.69,39.67 -23.98,39.67|5:-15.93,8.18 -31.99,8.18 -31.99,31.66|6:134.22,7.90 124.22,7.90 124.22,13.66 127.54,13.66 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-7.89,16.22 -7.89,26.22 0.01,26.22 0.01,23.67 15.36,23.67";
+    //
+    // The v0.3.31 recorded change (rule 14 — the stub fixed at the
+    // 5-unit minimum, `STUB = RECT_CLEARANCE`, the tips 5 units back
+    // from 10): both components re-form. Blue: the twins 1/8 stand on
+    // separate rect-1 edges again — line 1 the 1-bend L (rect-1-bottom
+    // → rect-3-left, the 23.67 row), line 8 the 1-bend L (rect-1-right
+    // → rect-3-top, the 23.38 column) — and line 4 takes the
+    // rect-3-bottom → rect-2-bottom route (the 52.69 row); line 5
+    // keeps its route. Red: line 2's stub-tip column moves 196.51 →
+    // 191.51 (rect 5's right edge + 5), line 3 the new rect-4-bottom
+    // → rect-5-top route (the 47.17 row, the 2.06 jog at the 154.05
+    // column — the tips' y-gap, centered on the walk's halfway — and
+    // the 45.11 approach row), line 6 the 1-bend L (rect-6-bottom →
+    // rect-4-right) and line 7 the under-route (rect-6-left →
+    // rect-5-left, the 114.51 column — rect 4's left edge minus 5 —
+    // and the 58.11 row). The scene stays dep-free, rule-12/15-clean,
+    // every route simple.
+    const GOLDEN: &str = "1:-7.89,16.22 -7.89,23.67 15.36,23.67|2:150.25,7.90 191.51,7.90 191.51,58.11 186.51,58.11|3:127.54,42.17 127.54,47.17 154.05,47.17 154.05,45.11 178.51,45.11 178.51,50.11|4:23.38,31.69 23.38,52.69 -31.99,52.69 -31.99,47.69|5:-15.93,8.18 -20.93,8.18 -20.93,24.90 -18.98,24.90 -18.98,39.67 -23.98,39.67|6:142.24,15.91 142.24,34.14 135.57,34.14|7:134.22,7.90 114.51,7.90 114.51,58.11 170.51,58.11|8:0.15,8.18 23.38,8.18 23.38,15.66";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3405,7 +3432,21 @@ fn the_disk_squares_svg_scene_routes_every_line() {
     // moves 192.51 → 196.51 and line 6 gains the stub-tip jog (the
     // 124.22 column, the 13.66 row). Lines 3/7 unchanged; the scene
     // stays dep-free, rule-12/15-clean, every route simple.
-    const GOLDEN: &str = "1:-5.21,16.22 -5.21,42.36 -6.54,42.36 -6.54,65.53|2:150.25,7.90 196.51,7.90 196.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -11.89,42.35 -11.89,65.53|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 124.22,7.90 124.22,13.66 127.54,13.66 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:0.15,8.18 10.15,8.18 10.15,73.54 -1.20,73.54";
+    //
+    // The v0.3.31 recorded change (rule 14 — the stub fixed at the
+    // 5-unit minimum, `STUB = RECT_CLEARANCE`): the blue lines
+    // re-form — line 1 the rect-1-right → rect-3-right route (the
+    // 5.15 column — rect 1's right edge + 5 — and the 73.54 row),
+    // line 8 the west wrap (the −45.01 column — rect 2's left edge
+    // minus 5 — to rect 3's left), line 4 the 1-bend L (rect-2-right
+    // → rect-3-top, the −9.21 column) and line 5 the 1-bend L
+    // (rect-1-bottom → rect-2-right; alone on rect 1's bottom now, its
+    // port respreads to the middle, −7.89). The red component
+    // re-forms with the saved scene's shifts (the 191.51 column, the
+    // new rect-4-bottom → rect-5-top route, the 1-bend L, the
+    // 114.51 under-route). The scene stays dep-free, rule-12/15-clean,
+    // every route simple.
+    const GOLDEN: &str = "1:0.15,8.18 5.15,8.18 5.15,73.54 -1.20,73.54|2:150.25,7.90 191.51,7.90 191.51,58.11 186.51,58.11|3:127.54,42.17 127.54,47.17 154.05,47.17 154.05,45.11 178.51,45.11 178.51,50.11|4:-23.98,42.35 -9.21,42.35 -9.21,65.53|5:-7.89,16.22 -7.89,37.00 -23.98,37.00|6:142.24,15.91 142.24,34.14 135.57,34.14|7:134.22,7.90 114.51,7.90 114.51,58.11 170.51,58.11|8:-15.93,8.18 -45.01,8.18 -45.01,73.54 -17.23,73.54";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3656,7 +3697,18 @@ fn the_error_class_staircase_scene_keeps_its_bundles() {
     // gains the stub-tip jog (the 124.22 column, the 13.66 row). Lines
     // 3/5/7 unchanged; the scene stays dep-free, rule-12/15-clean, every
     // route simple.
-    const GOLDEN: &str = "1:0.15,8.18 10.15,8.18 10.15,53.70 -18.35,53.70|2:150.25,7.90 196.51,7.90 196.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-40.01,39.67 -50.01,39.67 -50.01,53.70 -34.38,53.70|5:-7.89,16.22 -7.89,39.67 -23.98,39.67|6:134.22,7.90 124.22,7.90 124.22,13.66 127.54,13.66 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-15.93,8.18 -55.01,8.18 -55.01,71.72 -26.37,71.72 -26.37,61.72";
+    //
+    // The v0.3.31 recorded change (rule 14 — the stub fixed at the
+    // 5-unit minimum, `STUB = RECT_CLEARANCE`): the columns move in
+    // to the new stub tips — line 1's 10.15 → 5.15 (rect 1's right
+    // edge + 5), line 4's −50.01 → −45.01 (rect 2's left edge minus
+    // 5) and line 8's −55.01 → −50.01, its arrival row 71.72 → 66.72
+    // (rect 3's bottom edge + 5 — the stub-tip row). Lines 2/3/6/7
+    // take the red component's saved-scene shift (the 191.51 column,
+    // the new rect-4-bottom → rect-5-top route, the 1-bend L, the
+    // 114.51 under-route). The scene stays dep-free, rule-12/15-clean,
+    // every route simple.
+    const GOLDEN: &str = "1:0.15,8.18 5.15,8.18 5.15,53.70 -18.35,53.70|2:150.25,7.90 191.51,7.90 191.51,58.11 186.51,58.11|3:127.54,42.17 127.54,47.17 154.05,47.17 154.05,45.11 178.51,45.11 178.51,50.11|4:-40.01,39.67 -45.01,39.67 -45.01,53.70 -34.38,53.70|5:-7.89,16.22 -7.89,39.67 -23.98,39.67|6:142.24,15.91 142.24,34.14 135.57,34.14|7:134.22,7.90 114.51,7.90 114.51,58.11 170.51,58.11|8:-15.93,8.18 -50.01,8.18 -50.01,66.72 -26.37,66.72 -26.37,61.72";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3771,7 +3823,21 @@ fn the_corner_placement_scene_routes_canonically() {
     // Lines 2/6 take the stub-tip moves (the 196.51 column; the
     // 124.22/13.66 jog). Lines 3/4/7 unchanged; the scene stays
     // dep-free, rule-12/15-clean, every route simple.
-    const GOLDEN: &str = "1:16.54,32.49 16.54,52.42 5.19,52.42 5.19,60.99|2:150.25,7.90 196.51,7.90 196.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -0.16,42.35 -0.16,60.99|5:8.50,24.45 -1.46,24.45 -1.46,37.00 -23.98,37.00|6:134.22,7.90 124.22,7.90 124.22,13.66 127.54,13.66 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:24.58,24.45 34.58,24.45 34.58,69.01 10.53,69.01";
+    //
+    // The v0.3.31 recorded change (rule 14 — the stub fixed at the
+    // 5-unit minimum, `STUB = RECT_CLEARANCE`): the twins 1/8 swap
+    // back — line 1 the 1-bend L (rect 1's bottom edge straight down
+    // the 16.54 column to rect 3's right edge, the 69.01 row) and
+    // line 8 the classic 3-bend staircase (rect 1's left edge, the
+    // 3.50 column — the new stub tip — the 37.00 row, the 5.19
+    // column to rect 3's top), mates with line 4 at the 5.35
+    // rect-3-top spacing. Line 5 keeps the rect-1-left → rect-2-right
+    // Z (bundling with line 8 again at the 5.36 spacing, its column
+    // moves −1.46 → −1.86). Line 4 keeps its route. Lines 2/6 take
+    // the stub-tip moves (the 191.51 column); lines 3/7 the red
+    // component's saved-scene shift. The scene stays dep-free,
+    // rule-12/15-clean, every route simple.
+    const GOLDEN: &str = "1:16.54,32.49 16.54,69.01 10.53,69.01|2:150.25,7.90 191.51,7.90 191.51,58.11 186.51,58.11|3:127.54,42.17 127.54,47.17 154.05,47.17 154.05,45.11 178.51,45.11 178.51,50.11|4:-23.98,42.35 -0.16,42.35 -0.16,60.99|5:8.50,21.77 -1.86,21.77 -1.86,37.00 -23.98,37.00|6:142.24,15.91 142.24,34.14 135.57,34.14|7:134.22,7.90 114.51,7.90 114.51,58.11 170.51,58.11|8:8.50,27.13 3.50,27.13 3.50,37.00 5.19,37.00 5.19,60.99";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3825,7 +3891,17 @@ fn the_old_looping_subset_routes_simply() {
     // Line 4 keeps its route. The picture stays rule-15-clean (lines
     // 1/4 are mates on rect 3's bottom at 5.35 spacing, lines 4/5 on
     // rect 2's right) and every route is simple.
-    const GOLDEN: &str = "1:16.54,32.49 16.54,52.42 5.19,52.42 5.19,60.99|4:-23.98,42.35 -0.16,42.35 -0.16,60.99|5:8.50,24.45 -1.46,24.45 -1.46,37.00 -23.98,37.00|8:24.58,24.45 34.58,24.45 34.58,69.01 10.53,69.01";
+    //
+    // The v0.3.31 recorded change (rule 14 — the stub fixed at the
+    // 5-unit minimum, `STUB = RECT_CLEARANCE`): the picture returns
+    // to the staircase as in the corner placement's note — line 1 the
+    // 1-bend L (rect 1's bottom edge → rect 3's right edge), line 8
+    // the classic 3-bend staircase (the 3.50 column — the new stub
+    // tip — the 37.00 row, the 5.19 column to rect 3's top), line 5
+    // the rect-1-left → rect-2-right Z (the −1.86 column, the
+    // respread port 21.77) and line 4 keeps its route. The picture
+    // stays rule-15-clean and every route simple.
+    const GOLDEN: &str = "1:16.54,32.49 16.54,69.01 10.53,69.01|4:-23.98,42.35 -0.16,42.35 -0.16,60.99|5:8.50,21.77 -1.86,21.77 -1.86,37.00 -23.98,37.00|8:8.50,27.13 3.50,27.13 3.50,37.00 5.19,37.00 5.19,60.99";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,

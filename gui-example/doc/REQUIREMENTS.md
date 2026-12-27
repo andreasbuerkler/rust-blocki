@@ -279,8 +279,12 @@ its own rule 5. The numbering of the rules is unchanged, so every
 - **Rule 13** — Lines shall use the least amount of bends possible.
   Among the equal-length shortest routes the fewest bends wins (a
   3-bend detour where a 1-bend route ties on length is always reduced).
-- **Rule 14** — No bends are allowed within 5 units distance from a
-  rectangle edge. Every bend — including the first bend at a stub tip —
+- **Rule 14** — The stub length is fixed at 5 units — the minimum
+  distance from the rectangle edge it leaves, and not more: a longer
+  stub is a violation, not a margin (the router's former
+  `RECT_CLEARANCE + LINE_CLEARANCE` = 10 was wrong). The same 5 units
+  apply to every bend: no bend is allowed within 5 units of a rectangle
+  edge, and every bend — including the first bend at the stub tip —
   keeps at least 5 units to every rectangle edge.
 - **Rule 15** — Lines that exit or arrive at ports on the same edge of
   the same rectangle — a shared `(rectangle, edge)` — always form a

@@ -300,17 +300,18 @@ fn lines_sharing_a_square_edge_render_spaced_along_it() {
     // 83.33 — not stacked on the midpoint 80; the 6.67 spacing keeps
     // the pair clear under rule 5's 5-unit minimum anyway); the routes
     // then bend toward the facing edges of sq2/sq3. The recorded change
-    // (v0.3.29 — rule 5's minimum 1 → 5 units: `STUB = RECT_CLEARANCE +
-    // LINE_CLEARANCE` follows to 10, the stub tips 4 units further out):
-    // both stub tips now sit at x 100 (90 + 10 and 110 − 10), so the Z
-    // routes' two bends land at x 100.00 and the centering pass keeps
-    // each path's halfway point on the middle segment's midpoint
-    // (13.33 along the 26.67 walk):
+    // (v0.3.31 — rule 14 fixes the stub at the 5-unit minimum,
+    // `STUB = RECT_CLEARANCE`: the tips move back from x 100 to
+    // 95 / 105 and no longer coincide): the Z routes' vertical column
+    // is a free slide between the two tips again — the centering pass
+    // (rule 8) sets each column so the halfway point of the 26.67 walk
+    // lands exactly on a bend: line 1's at 103.33 (6.67 + 6.67 =
+    // 13.33 = half the walk), line 2's mirrored at 96.67:
     assert!(svg.contains(
-        r##"<polyline points="110.00,70.00 100.00,70.00 100.00,76.67 90.00,76.67" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<polyline points="110.00,70.00 103.33,70.00 103.33,76.67 90.00,76.67" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<polyline points="90.00,83.33 100.00,83.33 100.00,90.00 110.00,90.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<polyline points="90.00,83.33 96.67,83.33 96.67,90.00 110.00,90.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
 }
 

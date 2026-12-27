@@ -31,12 +31,14 @@ pub(crate) const MIN_BEND_DIST: f32 = 5.0;
 
 /// The length of a line's **stub**: the fixed first (and last) segment
 /// from the port on the rectangle's edge, straight out along the edge
-/// normal, to the first grid node (the stub tip). It is longer than the
-/// rectangle clearance ([`RECT_CLEARANCE`] + [`LINE_CLEARANCE`]) so the
-/// stub tip always sits strictly outside the rectangle's clearance
-/// zone — and at least [`MIN_BEND_DIST`] from the edge, so a bend right
-/// at the tip still satisfies rule 14.
-pub(crate) const STUB: f32 = RECT_CLEARANCE + LINE_CLEARANCE;
+/// normal, to the first grid node (the stub tip). Rule 14 fixes the
+/// stub at the rule's minimum distance — 5 units, [`RECT_CLEARANCE`],
+/// and not more: a longer stub (the former [`RECT_CLEARANCE`] +
+/// [`LINE_CLEARANCE`] = 10) is a violation, not a margin. The tip sits
+/// exactly on the rectangle's clearance boundary, so a bend right at
+/// the tip keeps exactly the required 5 units — legal under the
+/// "at least this much" reading ([`EPS`]).
+pub(crate) const STUB: f32 = RECT_CLEARANCE;
 
 /// Tolerance for the clearance comparisons: a distance of exactly the
 /// required clearance (two parallel stubs in adjacent slots, a segment
