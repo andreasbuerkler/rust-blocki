@@ -7,6 +7,8 @@
 //! is a hard constraint read per bend at its placement and for the goal-tip
 //! bend at the terminus ([`rule15_terminus_verdict`]).
 
+use std::cell::RefCell;
+
 use eframe::egui;
 
 use super::consts::{ASTAR_BEND_SCALE, ASTAR_SPLIT_WEIGHT, BEND_VIOLATION_WEIGHT, EPS, MIN_BEND_DIST};
@@ -14,6 +16,42 @@ use super::geometry::{DIRS, hop_simple, l1};
 use super::grid::{Grid, Key};
 use super::obstacles::Obstacles;
 use super::rule15::{Rule15Bend, rule15_bend_verdict, turn_sign};
+
+/// The A\* scratch buffers, **pooled across searches**: the four per-state
+/// arrays (`g`, `parent`, `closed` and the cached walk-segment lists
+/// `walks` — each `4 × nodes` entries) are sized per grid and
+/// re-initialized per call, and the grids of the successive combos differ
+/// only slightly while the two keeping/weighted phases of one line
+/// re-search the same grids — the pool keeps the allocations, so a search
+/// resets the arrays in place (fills, no malloc/free churn) instead.
+/// `walks` is the one buffer that needs **no** reset: an entry is written
+/// at its state's expansion and read only there (the hop tests read the
+/// expanding state's own list — [`hop_simple`]), so a stale entry from an
+/// earlier search is never read. The pool grows monotonically to the
+/// largest grid a search needed; entries past the current grid are never
+/// indexed. Thread-local (the router is single-threaded and the searches
+/// never nest — a re-entrant borrow would panic, which cannot happen).
+struct Scratch {
+    /// The best cost per (node, direction) state.
+    g: Vec<f32>,
+    /// The parent state per state (the path reconstruction).
+    parent: Vec<u32>,
+    /// The closed-set flag per state.
+    closed: Vec<bool>,
+    /// The cached walk segments per expanded state.
+    walks: Vec<Vec<(egui::Pos2, egui::Pos2)>>,
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Scratch> = const {
+        RefCell::new(Scratch {
+            g: Vec::new(),
+            parent: Vec::new(),
+            closed: Vec::new(),
+            walks: Vec::new(),
+        })
+    };
+}
 
 /// Rule 15's verdict on the **goal-tip bend** — the verdict analogue of
 /// [`super::rule15_bend_verdict`] for the terminus: `(feasible, splits)`. The
@@ -155,6 +193,12 @@ fn rule15_terminus_ok(
 /// (`ASTAR_BEND_SCALE` 1000 over path lengths), so a split tier big
 /// enough to dominate length and bends would have to sit ≥ 1e8 — where
 /// the float noise eats the bend/violation tiers below it.
+///
+/// The per-state scratch buffers (`g`, `parent`, `closed`, `walks`) come
+/// from the thread-local pool ([`Scratch`]) — grown to this grid's state
+/// count and reset in place, the allocations reused across the successive
+/// searches; the search itself is unchanged (the same fills, the same
+/// order, the same result).
 pub(crate) fn astar(
     grid: &Grid,
     start: usize,
@@ -171,10 +215,48 @@ pub(crate) fn astar(
     if start == goal {
         return Some(vec![grid.point_of(start)]);
     }
-    let n = grid.passable.len();
-    let mut g = vec![f32::INFINITY; n * 4];
-    let mut parent = vec![u32::MAX; n * 4];
-    let mut closed = vec![false; n * 4];
+    // The scratch buffers come from the thread-local pool (see
+    // [`Scratch`]): grown to this grid's state count, then reset in
+    // place — the allocations are reused across the successive searches.
+    SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        let need = grid.passable.len() * 4;
+        if sc.g.len() < need {
+            sc.g.resize(need, f32::INFINITY);
+            sc.parent.resize(need, u32::MAX);
+            sc.closed.resize(need, false);
+            sc.walks.resize(need, Vec::new());
+        }
+        sc.g[..need].fill(f32::INFINITY);
+        sc.parent[..need].fill(u32::MAX);
+        sc.closed[..need].fill(false);
+        // `walks` is not reset — written at a state's expansion, read
+        // only there (the [`Scratch`] docs).
+        astar_search(
+            grid, start, goal, obs, no_first, no_last, q_exits, q_ports, no_splits, &mut sc,
+        )
+    })
+}
+
+/// The search itself, over the pooled scratch buffers (see [`astar`]).
+fn astar_search(
+    grid: &Grid,
+    start: usize,
+    goal: usize,
+    obs: &Obstacles<'_>,
+    no_first: usize,
+    no_last: usize,
+    q_exits: &[(u32, usize); 2],
+    q_ports: &[egui::Pos2; 2],
+    no_splits: bool,
+    sc: &mut Scratch,
+) -> Option<Vec<egui::Pos2>> {
+    let Scratch {
+        g,
+        parent,
+        closed,
+        walks,
+    } = sc;
     let mut heap = std::collections::BinaryHeap::new();
     // Rule 16 (the search half): the simplicity test of the candidate
     // hops — the two stubs (port → tip) as segments and the cached
@@ -183,7 +265,6 @@ pub(crate) fn astar(
     // chain, so no walk is reconstructed per hop).
     let stub_a_seg = [q_ports[0], grid.point_of(start)];
     let stub_b_seg = [grid.point_of(goal), q_ports[1]];
-    let mut walks: Vec<Vec<(egui::Pos2, egui::Pos2)>> = vec![Vec::new(); n * 4];
     let h = |id: usize| l1(grid.point_of(id), grid.point_of(goal)) * ASTAR_BEND_SCALE;
     // The stub lengths at the two ports: the rule-15 table's walk
     // position (`along`) reads from the **port** (the arc length from
@@ -259,7 +340,13 @@ pub(crate) fn astar(
                 chain.push(grid.point_of(cur / 4));
             }
             chain.reverse();
-            walks[st] = chain.windows(2).map(|w| (w[0], w[1])).collect();
+            // The pooled entry: cleared and refilled in place, so the
+            // inner allocation is reused across searches (the entry is
+            // written here at the expansion and read only by this state's
+            // hop tests — see the [`Scratch`] docs).
+            let w = &mut walks[st];
+            w.clear();
+            w.extend(chain.windows(2).map(|w| (w[0], w[1])));
         }
         let (xi, yi) = (id % grid.xs.len(), id / grid.xs.len());
         for (d2, &(dx, dy)) in DIRS.iter().enumerate() {

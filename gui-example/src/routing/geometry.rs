@@ -41,9 +41,23 @@ pub(crate) fn seg_near_rect(p: egui::Pos2, q: egui::Pos2, r: egui::Rect) -> bool
 /// read). The inside clause keeps the nodes deep inside a large rect
 /// illegal — [`point_near_rect_edge`] alone would pass a point ≥
 /// `RECT_CLEARANCE` from every edge that still sits **inside** the rect.
+///
+/// The test reads the clearance as the **Euclidean distance to the solid
+/// rect** via the clamp: the nearest point of the solid rect to `p` is `p`
+/// clamped onto it — an inside point clamps to itself (distance 0, the
+/// inside clause for free), an outside point clamps to the nearest boundary
+/// point, whose distance to `p` is the Euclidean distance to the rect **and**
+/// to its nearest edge segment alike (the axis-aligned rect's boundary is the
+/// union of its four edge segments, so the min over the four
+/// `point_segment_distance`s equals the clamp distance). One clamp + one
+/// sqrt replaces the inside test + the four per-edge segment distances —
+/// the grid's passability loop runs this per node per rect.
 pub(crate) fn point_near_rect(p: egui::Pos2, r: egui::Rect) -> bool {
-    (p.x > r.min.x && p.x < r.max.x && p.y > r.min.y && p.y < r.max.y)
-        || point_near_rect_edge(p, r)
+    let qx = p.x.clamp(r.min.x, r.max.x);
+    let qy = p.y.clamp(r.min.y, r.max.y);
+    let dx = p.x - qx;
+    let dy = p.y - qy;
+    (dx * dx + dy * dy).sqrt() < RECT_CLEARANCE - EPS
 }
 
 /// The slab test: true when the closed segment `p`–`q` intersects the

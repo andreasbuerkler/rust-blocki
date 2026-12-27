@@ -152,6 +152,36 @@ impl<'a> Obstacles<'a> {
         })
     }
 
+    /// True when the point `p` may stand as a grid node: at least
+    /// [`super::RECT_CLEARANCE`] from every rectangle — the Euclidean-distance
+    /// clamp read [`super::point_near_rect`] — and at least
+    /// [`super::LINE_CLEARANCE`] from every routed polyline segment. The
+    /// segments are the ones [`Obstacles::new`] already flattened (the
+    /// frozen carryovers included — they bind their passability like any
+    /// routed line), tested behind the separating-axis prefilter of
+    /// [`Obstacles::seg_clear`]'s kind: a gap of at least the clearance
+    /// between the point and a segment's AABB on either axis proves the
+    /// distance (every point of the segment sits within the AABB's span on
+    /// both axes), so the exact distance test only runs on the pairs that
+    /// can matter — the result is unchanged.
+    pub(crate) fn point_clear(&self, p: egui::Pos2) -> bool {
+        if self
+            .rects
+            .iter()
+            .any(|r| super::geometry::point_near_rect(p, r.rect()))
+        {
+            return false;
+        }
+        self.segs
+            .iter()
+            .all(|s| {
+                let gap_x = (s.x0 - p.x).max(p.x - s.x1);
+                let gap_y = (s.y0 - p.y).max(p.y - s.y1);
+                gap_x.max(gap_y) >= LINE_CLEARANCE - EPS
+                    || crate::model::point_segment_distance(p, s.a, s.b) >= LINE_CLEARANCE - EPS
+            })
+    }
+
     /// True when the **stub** of the port `port` (the fixed segment from
     /// the port point to the stub tip) may carry routed line: it is
     /// exempt from the clearance of the rectangle it exits (`exit_rect`
@@ -182,12 +212,4 @@ impl<'a> Obstacles<'a> {
 pub(crate) fn seg_poly_clear(p: egui::Pos2, q: egui::Pos2, poly: &[egui::Pos2], clearance: f32) -> bool {
     poly.windows(2)
         .all(|w| seg_seg_distance(p, q, w[0], w[1]) >= clearance - EPS)
-}
-
-/// True when the point `p` keeps at least `clearance` from every
-/// segment of the polyline `poly`.
-pub(crate) fn point_poly_clear(p: egui::Pos2, poly: &[egui::Pos2], clearance: f32) -> bool {
-    poly.windows(2).all(|w| {
-        crate::model::point_segment_distance(p, w[0], w[1]) >= clearance - EPS
-    })
 }

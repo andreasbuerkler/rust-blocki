@@ -6,8 +6,7 @@
 use eframe::egui;
 
 use super::consts::{EPS, LINE_CLEARANCE, RECT_CLEARANCE};
-use super::geometry::point_near_rect;
-use super::obstacles::{Obstacles, point_poly_clear};
+use super::obstacles::Obstacles;
 use super::rule15::{NO_EXIT, after_offset_of, exit_of, exit_port_spacings, exits_share, rule15_bends_of};
 
 /// The A\* heap key: `(f, h, node index)` with a **total** order (the
@@ -58,9 +57,10 @@ pub(crate) struct Grid {
     pub(crate) ys: Vec<f32>,
     /// Per node (`yi * xs.len() + xi`): whether the path may stand on
     /// the intersection — not inside any rectangle and at least
-    /// [`super::RECT_CLEARANCE`] from every rectangle edge ([`super::point_near_rect`],
-    /// the rule-6/14 Euclidean-distance read) and at least
-    /// [`super::LINE_CLEARANCE`] from every routed polyline.
+    /// [`super::RECT_CLEARANCE`] from every rectangle edge (the
+    /// Euclidean-distance read, rules 6/14) and at least
+    /// [`super::LINE_CLEARANCE`] from every routed polyline
+    /// ([`super::Obstacles::point_clear`]).
     pub(crate) passable: Vec<bool>,
 }
 
@@ -179,20 +179,16 @@ impl Grid {
         }
         let xs = filter_coords(xs);
         let ys = filter_coords(ys);
-        // The per-node passability.
+        // The per-node passability: the obstacle read
+        // [`super::Obstacles::point_clear`] — the rects behind the
+        // Euclidean-distance clamp test, the routed segments behind the
+        // separating-axis prefilter (the same prefilter
+        // [`super::Obstacles::seg_clear`] runs).
         let mut passable = vec![true; xs.len() * ys.len()];
         for (yi, &y) in ys.iter().enumerate() {
             for (xi, &x) in xs.iter().enumerate() {
                 let p = egui::pos2(x, y);
-                let ok = !obs
-                    .rects
-                    .iter()
-                    .any(|r| point_near_rect(p, r.rect()))
-                    && obs
-                        .routed
-                        .iter()
-                        .all(|(_, poly)| point_poly_clear(p, poly, LINE_CLEARANCE));
-                passable[yi * xs.len() + xi] = ok;
+                passable[yi * xs.len() + xi] = obs.point_clear(p);
             }
         }
         Self { xs, ys, passable }

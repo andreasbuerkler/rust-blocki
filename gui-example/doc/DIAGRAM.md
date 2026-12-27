@@ -106,6 +106,12 @@ classDiagram
         -from_edge: usize
         -to_edge: usize
     }
+    class routing_Scratch {
+        -g: Vec~f32~
+        -parent: Vec~u32~
+        -closed: Vec~bool~
+        -walks: Vec~Vec<(egui::Pos2, egui::Pos2)>~
+    }
     class routing_Rule15Bend {
         -point: Pos2
         -horiz: bool
@@ -179,6 +185,7 @@ classDiagram
         -frozen: usize
         +new(rects: &'a [Rectangle], routed: &'a [(u32, Vec~egui::Pos2~, bends: &'a [Rule15Bend], frozen: usize) Self
         +seg_clear(p: Pos2, q: Pos2) bool
+        +point_clear(p: Pos2) bool
         +stub_clear(port: &Port, exit_rect: u32) bool
         +rect(id: u32) Option~&Rectangle~
     }

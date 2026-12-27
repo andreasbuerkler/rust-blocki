@@ -237,7 +237,7 @@ pub(crate) use geometry::{
     unit_axis,
 };
 pub(crate) use grid::{Grid, Key};
-pub(crate) use obstacles::{Obstacles, point_poly_clear, seg_poly_clear};
+pub(crate) use obstacles::{Obstacles, seg_poly_clear};
 pub(crate) use ports::{LinePorts, Port, PortChoice, PortLayout, edge_normal, fraction_along};
 pub(crate) use pipeline::{
     CONVERGENCE_ROUNDS, MAX_ROUTING_PASSES, RouteBest, consider, find_center, line_components,
