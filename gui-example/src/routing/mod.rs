@@ -223,7 +223,8 @@ use crate::model::{Line, Rectangle};
 // `crate::routing::*` namespace the consumers and the tests use.
 pub(crate) use astar::rule15_terminus_verdict;
 pub(crate) use canonical::{
-    RectKey, canonical_orientations, key_cmp, line_key_cmp, quantize_squares, rect_geom_key,
+    NO_RECT_KEY, RectKey, canonical_orientations, key_cmp, line_key_cmp, quantize_squares,
+    rect_geom_key,
 };
 pub(crate) use centering::{center_bends, is_centered};
 pub(crate) use consts::{
@@ -247,13 +248,12 @@ pub(crate) use route::{
     facing_pair, merge_collinear, path_valid, route_combo, route_combos, route_line,
 };
 pub(crate) use rule15::{
-    NO_EXIT, Rule15Bend, Rule15FrameBend, after_offset_of, exit_of, exit_port_spacings,
+    NO_EXIT, EdgePort, Rule15Bend, Rule15FrameBend, after_offset_of, exit_of, exit_port_spacings,
     exits_share, path_rule15_ok, port_coord_on, rule15_bend_ok, rule15_bend_verdict,
     rule15_bends_of, rule15_departing_line_pairs, rule15_departures_of, rule15_facing,
     rule15_pair_verdict, rule15_splits_of, turn_sign,
 };
 pub(crate) use spacing::{respread_uneven_edges, rule12_holds};
-
 
 /// Test-only work counters: how much routing work a call costs, in
 /// calls (not microseconds — deterministic, no wall-clock flakiness).

@@ -42,15 +42,8 @@ pub(crate) const RESIZE_CORNER_PX: f32 = 16.0_f32;
 /// release (the Add tool's placement-ghost gate `GrabRelease::ghost_gate`
 /// in the `input` module reads and clears it).
 pub struct Window {
-    /// Set while the terminating release of a native window move/resize
-    /// we started is lost (the WM eats it during the pointer grab, so
-    /// egui's `primary_down()` stays stuck `true` until the user's next
-    /// real click): that "hold" is a *phantom* and must not hide the
-    /// Add tool's placement ghost. Set by `Window::move_or_resize`;
-    /// cleared by the `ghost_gate` gate (the `primary_really_held`
-    /// state machine in the `input` module) once the down state recovers
-    /// or a fresh press lands over the image — a press that cannot have
-    /// initiated the native op.
+    /// The phantom-hold state, set when a native move/resize we started
+    /// loses its terminating release to the WM (see [`GrabRelease`]).
     grab_release: GrabRelease,
 }
 
@@ -68,29 +61,19 @@ impl Window {
         &mut self.grab_release
     }
 
-    /// Whole-window move + edge/corner resize, driven from the
-    /// **raw primary-pointer state** (like `update_pan` /
-    /// `update_square_drag`) — *not* egui interaction claims. The old
-    /// claim-based triggers (`ui.interact(..., Sense::drag())` +
-    /// `drag_started()`) left the egui interaction system in a stale
-    /// "active" state after the native WM move/resize ended: the
-    /// terminating button release is consumed by the window manager
-    /// during the pointer grab and never reaches egui, so the active
-    /// claim swallowed the very next click on the buttons and the
-    /// resize bands (after a window drag/resize the first click had
-    /// to be repeated). Raw-pointer triggers register no claim at
-    /// all, so nothing is left stale and the next click works — the
-    /// same reason the square move/resize (also raw-pointer) was never
-    /// affected. One-shot on the press frame while the button is still
-    /// held — the same semantics `drag_started()` had. Hit test:
-    /// `window_action_at` (unit-tested).
+    /// Whole-window move + edge/corner resize, driven from the **raw
+    /// primary-pointer state** (like `update_pan` /
+    /// `update_square_drag`) — *not* egui interaction claims: the
+    /// claim-based triggers left egui's interaction system in a stale
+    /// "active" state after a native WM move/resize (its terminating
+    /// release never reaches egui), so the first click after a drag had
+    /// to be repeated. Raw-pointer triggers register no claim, so
+    /// nothing goes stale. One-shot on the press frame while the button
+    /// is still held. Hit test: `window_action_at` (unit-tested).
     ///
-    /// Starting one of these native operations also marks `grab_release`
-    /// lost: the WM eats the terminating button release during the
-    /// pointer grab, so egui's `primary_down()` stays stuck `true` until
-    /// the next real click — and that phantom hold must not hide the Add
-    /// tool's placement ghost (the gate is `GrabRelease::ghost_gate` in
-    /// `update_add`).
+    /// Starting a native op also marks `grab_release` lost — the
+    /// resulting phantom hold must not hide the Add tool's placement
+    /// ghost (the gate is `GrabRelease::ghost_gate` in `update_add`).
     pub fn move_or_resize(
         &mut self,
         ctx: &egui::Context,

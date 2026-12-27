@@ -47,21 +47,7 @@ fn image() -> ImageView {
 #[test]
 fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
     let mut image = image();
-    image.doc.squares.push(Rectangle {
-        id: 1,
-        center: egui::pos2(60.0, 60.0),
-        size: egui::vec2(20.0, 20.0),
-        color: egui::Color32::from_rgb(255, 122, 89),
-    });
-    image.doc.squares.push(Rectangle {
-        id: 2,
-        center: egui::pos2(100.0, 60.0),
-        size: egui::vec2(20.0, 20.0),
-        color: egui::Color32::from_rgb(255, 122, 89),
-    });
-    image
-        .doc
-        .add_line(1, 2, egui::Color32::from_rgb(214, 214, 214)); // line id 1, endpoints (70, 60) and (90, 60)
+    two_rects_and_a_line(&mut image); // line id 1, endpoints (70, 60) and (90, 60)
     let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
     // The routes come from the ImageView's cache (the same accessor the
     // production hit test uses):
@@ -165,6 +151,27 @@ fn the_delete_line_hint_clears_when_the_tool_switches_away() {
     assert!(!image.render.content_dirty);
 }
 
+/// One frame's [`egui::RawInput`] for the headless test vehicles
+/// ([`delete_frame`] / [`color_frame`] / [`tool_frame_on`]): the pointer
+/// move to `pos` (when given), then the primary-button event `button`
+/// (`Some(true)`: press, `Some(false)`: release, `None`: none) at `pos`
+/// — or far off-screen when no position was given.
+fn frame_input(pos: Option<egui::Pos2>, button: Option<bool>) -> egui::RawInput {
+    let mut input = egui::RawInput::default();
+    if let Some(pos) = pos {
+        input.events.push(egui::Event::PointerMoved(pos));
+    }
+    if let Some(pressed) = button {
+        input.events.push(egui::Event::PointerButton {
+            pos: pos.unwrap_or(egui::pos2(-1000.0, -1000.0)),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    input
+}
+
 /// Run one frame of the **Delete** tool on a headless egui context —
 /// the full per-frame tool sequence of `show_texture`
 /// (`update_square_drag`/`update_add`/`update_delete`/`update_line`/
@@ -180,19 +187,7 @@ fn delete_frame(
     primary_pressed: bool,
 ) {
     let ctx = egui::Context::default();
-    let mut input = egui::RawInput::default();
-    if let Some(pos) = pos {
-        input.events.push(egui::Event::PointerMoved(pos));
-    }
-    if primary_pressed {
-        input.events.push(egui::Event::PointerButton {
-            pos: pos.unwrap_or(egui::pos2(-1000.0, -1000.0)),
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    let _ = ctx.run(input, |ctx| {
+    let _ = ctx.run(frame_input(pos, primary_pressed.then_some(true)), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let mut grab = GrabRelease::default();
             image.update_square_drag(ui, img_rect, Tool::Delete);
@@ -278,19 +273,7 @@ fn color_frame(
     color_tool: ColorTool,
 ) {
     let ctx = egui::Context::default();
-    let mut input = egui::RawInput::default();
-    if let Some(pos) = pos {
-        input.events.push(egui::Event::PointerMoved(pos));
-    }
-    if primary_pressed {
-        input.events.push(egui::Event::PointerButton {
-            pos: pos.unwrap_or(egui::pos2(-1000.0, -1000.0)),
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    let _ = ctx.run(input, |ctx| {
+    let _ = ctx.run(frame_input(pos, primary_pressed.then_some(true)), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             image.update_color(ui, img_rect, Tool::Color, color_tool);
         });
@@ -578,19 +561,7 @@ fn tool_frame_on(
     button: Option<bool>,
     color_tool: ColorTool,
 ) {
-    let mut input = egui::RawInput::default();
-    if let Some(pos) = pos {
-        input.events.push(egui::Event::PointerMoved(pos));
-    }
-    if let Some(pressed) = button {
-        input.events.push(egui::Event::PointerButton {
-            pos: pos.unwrap_or(egui::pos2(-1000.0, -1000.0)),
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    let _ = ctx.run(input, |ctx| {
+    let _ = ctx.run(frame_input(pos, button), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let mut grab = GrabRelease::default();
             // The production paste-mode suppression (see

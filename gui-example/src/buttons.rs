@@ -13,12 +13,9 @@
 //! `round_button`).
 //!
 //! Every button is a shape-drawn icon (`round_button` + one of the icon
-//! fns in `icons.rs`) — never a text label: Save a down arrow into a
-//! tray, Load an up arrow out of a tray, Add a rectangle outline, Select
-//! a cursor arrow, Delete a trash can, Line two dots joined by a segment,
-//! Color an artist palette in the currently selected color (row 1:
-//! Minimize a short horizontal line, Fullscreen a screen outline, Close
-//! an ×).
+//! fns in `icons.rs`) — never a text label (shapes stay geometrically
+//! centered regardless of font metrics; the icon pictures are
+//! documented in `icons.rs`).
 
 use std::borrow::Cow;
 
@@ -448,36 +445,14 @@ pub enum IoAction {
 /// (which then calls `FileIo::save` / `load`) instead of performing the
 /// file I/O here — the buttons do not know the file I/O class's API.
 pub struct Buttons {
-    /// The active left-mouse tool over the image (selected with the
-    /// Add / Line / Color / Select / Delete buttons in row 2): `Select`
-    /// (the
-    /// default) makes a left press on a square move it (center) or resize
-    /// it (outline band) — grab-and-hold, see
-    /// `ImageView::update_square_drag`; `Add` makes a left click on the
-    /// image place a new square at the cursor position
-    /// (`ImageView::update_add`); `Delete` makes a left click on the
-    /// image remove the highlighted (frontmost) square under the cursor
-    /// — or a placed line in empty image space (the delete target is
-    /// highlighted on hover with the shared hover highlight — the
-    /// 50%-opaque `#808080` cue on top of the item: a rect for a square,
-    /// a transparent round-capped polyline following the line's routed
-    /// points for a line) (`ImageView::update_delete`); `Line` makes a
-    /// left click on a rectangle connect it with the pending rectangle
-    /// (the `routing` module's deterministic orthogonal route)
-    /// (`ImageView::update_line`); `Color` makes a left click on
-    /// a rectangle — or on a placed line in empty image space (the
-    /// recolor target is highlighted on hover, like the Delete tool's)
-    /// — recolor it to the currently selected color (one of
-    /// `COLOR_CHOICES`, picked on the Color button's dropdown — see
-    /// `color_menu` and `ImageView::update_color`). The active button
-    /// renders a distinct "selected" state (the `active` flag of
-    /// `round_button`).
+    /// The active left-mouse tool over the image (selected with the five
+    /// tool buttons in row 2; see [`Tool`] for what each does).
     tool: Tool,
     /// The color the **Color** tool applies: the swatch selected on the
     /// Color button's dropdown (one of [`COLOR_CHOICES`]), default
     /// [`DEFAULT_COLOR`] (Platinum).
     color: egui::Color32,
-    /// The Color button's 12-color dropdown is open (toggled by the
+    /// The Color button's 9-swatch dropdown is open (toggled by the
     /// Color button, closed by a swatch pick, by re-clicking the Color
     /// button, or by a press outside it — see `color_menu`).
     color_menu_open: bool,
@@ -504,7 +479,7 @@ impl Buttons {
         self.color
     }
 
-    /// The Color button's 12-color dropdown is open (the app shell
+    /// The Color button's 9-swatch dropdown is open (the app shell
     /// threads the menu rect into `update_color` while it is).
     pub fn color_menu_open(&self) -> bool {
         self.color_menu_open
@@ -513,127 +488,71 @@ impl Buttons {
     /// The Add / Line / Color / Select / Delete tool buttons (row 2,
     /// between Load and the row end): each selects its tool — the
     /// active one renders in the "selected" state (the `active` flag of
-    /// `round_button`). The Color button also toggles the 12-color
+    /// `round_button`). The Color button also toggles the 9-swatch
     /// dropdown (`color_menu`). `rows` is the two-row layout
     /// ([`ButtonRects`]) — this method uses the five tool rects (the
     /// other buttons take theirs in their own methods).
     pub fn tool_buttons(&mut self, ui: &mut egui::Ui, rows: ButtonRects, tips: &mut Tooltips) {
-        // "Add" tool button (row 2, between Load and Line): selects
-        // the Add tool — while it is the active tool (rendered in the
-        // "selected" state), a left click on the image places a new
-        // square at the cursor position (see `ImageView::update_add`).
-        // The rectangle icon is drawn in the selected color while the
-        // Add tool is active (the button previews the color the new
-        // squares get) and in the button foreground otherwise.
-        let add_color = self.color;
-        let add = round_button(
-            ui,
-            "add_button",
-            rows.add,
-            self.tool == Tool::Add,
-            |p, c, fg| {
-                add_icon(
+        // The five tool buttons in registration order (egui hit
+        // priority = registration order): the Add and Color icons
+        // preview the selected color while their tool is active, in
+        // the button foreground otherwise.
+        type Icon = fn(&egui::Painter, egui::Pos2, egui::Color32);
+        let tools: [(&str, egui::Rect, Tool, Icon, &str); 5] = [
+            ("add_button", rows.add, Tool::Add, add_icon, "Add a rectangle"),
+            (
+                "line_button",
+                rows.line,
+                Tool::Line,
+                line_icon,
+                "Connect two rectangles",
+            ),
+            (
+                "color_button",
+                rows.color,
+                Tool::Color,
+                color_icon,
+                "Recolor a rectangle",
+            ),
+            (
+                "select_button",
+                rows.select,
+                Tool::Select,
+                select_icon,
+                "Move or resize a rectangle",
+            ),
+            (
+                "delete_button",
+                rows.delete,
+                Tool::Delete,
+                delete_icon,
+                "Remove a rectangle or a line",
+            ),
+        ];
+        for (id, rect, tool, icon, tooltip) in tools {
+            let active = self.tool == tool;
+            let selected = self.color;
+            let response = round_button(ui, id, rect, active, |p, c, fg| {
+                icon(
                     p,
                     c,
-                    if self.tool == Tool::Add {
-                        add_color
-                    } else {
-                        fg
-                    },
-                )
-            },
-        );
-        if add.clicked() {
-            self.tool = Tool::Add;
-        }
-        tips.add(rows.add, "Add a rectangle");
-
-        // "Line" tool button (row 2, right of Add, left of Select):
-        // selects the Line tool — while it is the active tool, a left
-        // click on a rectangle sets or cancels the pending endpoint, a
-        // left click on a second rectangle connects the two rectangles
-        // (the `routing` module's deterministic orthogonal route), and
-        // a left click on empty image space cancels (see
-        // `ImageView::update_line`). The icon is two small circles (the
-        // two connected endpoints) joined by a segment — drawn as shapes,
-        // never a glyph (the same idiom as the Minimize, Fullscreen and
-        // Close icons).
-        let line = round_button(
-            ui,
-            "line_button",
-            rows.line,
-            self.tool == Tool::Line,
-            line_icon,
-        );
-        if line.clicked() {
-            self.tool = Tool::Line;
-        }
-        tips.add(rows.line, "Connect two rectangles");
-
-        // "Color" tool button (row 2, between Line and Select): selects
-        // the Color tool and toggles the 12-color dropdown (see
-        // `color_menu`) — the palette icon is drawn in the selected
-        // color while the Color tool is active (the button previews
-        // what a click will paint) and in the button foreground
-        // otherwise; while it is the active tool, a left click on a
-        // rectangle recolors it to that color (see
-        // `ImageView::update_color`).
-        let selected = self.color;
-        let color_button = round_button(
-            ui,
-            "color_button",
-            rows.color,
-            self.tool == Tool::Color,
-            |p, c, fg| {
-                color_icon(
-                    p,
-                    c,
-                    if self.tool == Tool::Color {
+                    if active && (tool == Tool::Add || tool == Tool::Color) {
                         selected
                     } else {
                         fg
                     },
                 )
-            },
-        );
-        if color_button.clicked() {
-            self.tool = Tool::Color;
-            self.color_menu_open = !self.color_menu_open;
+            });
+            if response.clicked() {
+                self.tool = tool;
+                if tool == Tool::Color {
+                    // A re-click closes the dropdown; a press outside
+                    // it closes it too (see `color_menu`).
+                    self.color_menu_open = !self.color_menu_open;
+                }
+            }
+            tips.add(rect, tooltip);
         }
-        tips.add(rows.color, "Recolor a rectangle");
-
-        // "Select" tool button (row 2, between Line and Delete): selects
-        // the Select tool — the default; while it is the active tool,
-        // a left press on a square moves it (center) or resizes it
-        // (outline band) — grab-and-hold (see `ImageView::update_square_drag`).
-        let select = round_button(
-            ui,
-            "select_button",
-            rows.select,
-            self.tool == Tool::Select,
-            select_icon,
-        );
-        if select.clicked() {
-            self.tool = Tool::Select;
-        }
-        tips.add(rows.select, "Move or resize a rectangle");
-
-        // "Delete" tool button (row 2, right of Select, at the row end):
-        // selects the Delete tool — while it is the active tool, the
-        // highlighted (frontmost) square under the cursor is removed by
-        // a left click, as is a placed line in empty image space (see
-        // `ImageView::update_delete`).
-        let delete = round_button(
-            ui,
-            "delete_button",
-            rows.delete,
-            self.tool == Tool::Delete,
-            delete_icon,
-        );
-        if delete.clicked() {
-            self.tool = Tool::Delete;
-        }
-        tips.add(rows.delete, "Remove a rectangle or a line");
     }
 
     /// The Color button's 9-swatch dropdown, drawn below the Color

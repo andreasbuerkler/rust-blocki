@@ -7,7 +7,6 @@
 //! reaches the module's private items.
 
 use super::*;
-use crate::model::Edges;
 use crate::model::tests::sample_rectangle;
 
 #[test]
@@ -1083,9 +1082,9 @@ fn the_save_build_never_carries_the_new_screen_aids() {
     // selection highlight, the marquee and the paste ghosts are
     // screen aids — never saved):
     let opts = BuildOptions::save(&[]);
-    assert!(opts.selection.is_empty());
-    assert!(opts.marquee.is_none());
-    assert!(opts.paste_ghost.is_none());
+    assert!(opts.aids.selection.is_empty());
+    assert!(opts.aids.marquee.is_none());
+    assert!(opts.aids.paste_ghost.is_none());
     // and a save build of a scene that would carry them on screen
     // emits none of them:
     let saved = crate::file_io::build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));

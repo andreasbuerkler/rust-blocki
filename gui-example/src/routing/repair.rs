@@ -7,7 +7,7 @@
 
 use eframe::egui;
 
-use super::canonical::{RectKey, line_key_cmp, rect_geom_key};
+use super::canonical::{NO_RECT_KEY, RectKey, line_key_cmp, rect_geom_key};
 use super::consts::STUB;
 use super::geometry::l1;
 use super::pipeline::{RouteBest, consider, route_pass};
@@ -16,6 +16,28 @@ use super::route::facing_pair;
 use super::rule15::rule15_departing_line_pairs;
 use super::spacing::{respread_uneven_edges, rule12_holds};
 use crate::model::{Line, Rectangle};
+
+/// One repair pair: the two line ids, the count of shared `(rectangle,
+/// edge)` endpoints (the sort key — dep pairs join with 0), and the
+/// pair's sorted endpoint-rect geometry keys.
+type RepairPair = (u32, u32, u32, (RectKey, RectKey), (RectKey, RectKey));
+
+/// The pair's geometry key ((from, to) endpoint rect of each line),
+/// sorted within the pair — the (ia, ib) id order can flip under a
+/// relabeling, the sorted key cannot (equal keys: either order reads
+/// the same).
+fn ordered_gk(
+    la: &Line,
+    lb: &Line,
+    line_gk: impl Fn(&Line) -> (RectKey, RectKey),
+) -> ((RectKey, RectKey), (RectKey, RectKey)) {
+    let (ka, kb) = (line_gk(la), line_gk(lb));
+    if line_key_cmp(&ka, &kb) == std::cmp::Ordering::Less {
+        (ka, kb)
+    } else {
+        (kb, ka)
+    }
+}
 
 /// The repair budget: the maximum number of candidate re-routings the
 /// [`repair_pass`] evaluates (a deterministic bound — the repair also
@@ -103,10 +125,10 @@ pub(crate) fn repair_pass(
         squares
             .iter()
             .find(|r| r.id == id)
-            .map_or((f32::MAX, f32::MAX, f32::MAX, f32::MAX), rect_geom_key)
+            .map_or(NO_RECT_KEY, rect_geom_key)
     };
     let line_gk = |l: &Line| (rect_gk(l.from), rect_gk(l.to));
-    let mut pairs: Vec<(u32, u32, u32, (RectKey, RectKey), (RectKey, RectKey))> = Vec::new();
+    let mut pairs: Vec<RepairPair> = Vec::new();
     if !dep_only {
         for (x, ca) in base.iter().enumerate() {
             for cb in &base[x + 1..] {
@@ -122,16 +144,9 @@ pub(crate) fn repair_pass(
                     .count() as u32;
                 if shared > 0 {
                     let (ia, ib) = (ca.line_id.min(cb.line_id), ca.line_id.max(cb.line_id));
-                    // The pair's geometry key, sorted within the pair — the
-                    // (ia, ib) id order can flip under a relabeling, the
-                    // sorted key cannot (equal keys: either order reads the
-                    // same):
-                    let (ka, kb) = (line_gk(la), line_gk(lb));
-                    let (g1, g2) = if line_key_cmp(&ka, &kb) == std::cmp::Ordering::Less {
-                        (ka, kb)
-                    } else {
-                        (kb, ka)
-                    };
+                    // The pair's geometry key, sorted within the pair (see
+                    // `ordered_gk`):
+                    let (g1, g2) = ordered_gk(la, lb, line_gk);
                     pairs.push((ia, ib, shared, g1, g2));
                 }
             }
@@ -164,12 +179,7 @@ pub(crate) fn repair_pass(
         ) else {
             continue;
         };
-        let (ka, kb) = (line_gk(la), line_gk(lb));
-        let (g1, g2) = if line_key_cmp(&ka, &kb) == std::cmp::Ordering::Less {
-            (ka, kb)
-        } else {
-            (kb, ka)
-        };
+        let (g1, g2) = ordered_gk(la, lb, line_gk);
         pairs.push((ia, ib, 0, g1, g2));
     }
     pairs.sort_by(|a, b| {
@@ -247,8 +257,8 @@ pub(crate) fn repair_pass(
         // the repair tries the re-pinnings closest to the greedy choice
         // first, so the early exit lands on a short route.
         let mut cands: Vec<(f32, usize, usize, usize)> = Vec::with_capacity(255);
-        for pa in 0..16usize {
-            for pb in 0..16usize {
+        for (pa, ka) in keys_a.iter().enumerate() {
+            for (pb, kb) in keys_b.iter().enumerate() {
                 if pa / 4 == ba.from_edge
                     && pa % 4 == ba.to_edge
                     && pb / 4 == bb.from_edge
@@ -256,12 +266,7 @@ pub(crate) fn repair_pass(
                 {
                     continue; // the base configuration itself
                 }
-                cands.push((
-                    keys_a[pa].0 + keys_b[pb].0,
-                    keys_a[pa].1 + keys_b[pb].1,
-                    pa,
-                    pb,
-                ));
+                cands.push((ka.0 + kb.0, ka.1 + kb.1, pa, pb));
             }
         }
         cands.sort_by(|x, y| {

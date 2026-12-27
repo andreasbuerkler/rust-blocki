@@ -100,27 +100,10 @@ impl eframe::App for App {
         let format_version = file_format_version_string();
 
         // The clipboard / paste-mode keys (**Ctrl-C** copy, **Ctrl-V**
-        // paste mode, **Escape** cancel — see
-        // `ImageView::copy_selection` / `paste_arm` / `cancel_paste`).
-        //
-        // **The egui-winit clipboard-shortcut gotcha** (the reason this
-        // is not a plain `key_pressed` check): egui-winit intercepts the
-        // Ctrl+C / Ctrl+V / Ctrl+X key *presses* and converts them into
-        // the platform events `Event::Copy` / `Event::Paste` /
-        // `Event::Cut` — the raw `Event::Key { pressed: true }` for C/V
-        // never reaches the app (only the key *release* arrives as a raw
-        // event), so `key_pressed(Key::C)` is **always false** here.
-        // And when the *system* clipboard is empty, egui-winit does not
-        // even push `Event::Paste` — the press produces no event at all.
-        // `clipboard_keys` therefore handles both layers: the platform
-        // events first, then the raw key state (the press — for the
-        // modifier-lag case where egui-winit did not intercept — and the
-        // release with the command modifier, which covers the
-        // empty-system-clipboard Ctrl+V). There are **no text widgets
-        // anywhere in the app** (the buttons are icon draws, the image
-        // is a texture), so handling these is safe — no egui text edit
-        // can ever see them (the system clipboard is not touched: the
-        // "clipboard" is the app's own `crate::document::Clipboard`).
+        // paste mode, **Escape** cancel → `copy_selection` / `paste_arm`
+        // / `cancel_paste`); `clipboard_keys` carries the egui-winit
+        // clipboard-shortcut gotcha that makes this more than a plain
+        // `key_pressed` check.
         let (copy_key, paste_key, escape_key) = ctx.input(clipboard_keys);
         if copy_key {
             self.image.copy_selection();
@@ -207,22 +190,15 @@ impl eframe::App for App {
                 };
                 self.image.show_svg(ui, img_rect, tool_frame);
 
-                // Two button rows (see `button_rows`): row 1 (y 10–38)
-                // holds the window controls in the top-right corner —
-                // Minimize 400–428, Fullscreen 435–463, Close 470–498 (fixed
-                // 7 px gaps); row 2 (y 48–76) holds the seven icon buttons
-                // Save, Load, Add, Line, Color, Select, Delete (48.67 px
-                // gaps at the default 508 px width, 44 px at the minimum
-                // width).
-                // The button tooltips: collected over the rows and drawn
-                // last, on top of everything (see `Tooltips`).
+                // The two button rows (see `button_rows`): row 1 the
+                // window controls, row 2 the seven icon buttons. The
+                // tooltips are collected over them and drawn last, on
+                // top of everything (see `Tooltips`).
                 let mut tips = Tooltips::new(panel.width());
                 self.buttons.tool_buttons(ui, rows, &mut tips);
-                // The Color button's 12-color dropdown (while open): the
-                // swatch claims register after the canvas claim, so a
-                // swatch over the image wins the click; a press outside
-                // the menu and the Color button closes it (see
-                // `color_menu`).
+                // The Color dropdown's swatch claims register after the
+                // canvas claim, so a swatch over the image wins the
+                // click (see `color_menu`).
                 self.buttons.color_menu(ui, rows.color);
                 // Save/Load: the buttons report the click, the shell routes
                 // it to the file I/O class.

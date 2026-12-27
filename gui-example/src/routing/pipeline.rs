@@ -7,7 +7,9 @@
 use eframe::egui;
 
 use super::RoutedLine;
-use super::canonical::{RectKey, canonical_orientations, key_cmp, line_key_cmp, quantize_squares, rect_geom_key};
+use super::canonical::{
+    NO_RECT_KEY, RectKey, canonical_orientations, key_cmp, line_key_cmp, quantize_squares, rect_geom_key,
+};
 use super::consts::EPS;
 use super::geometry::path_length;
 use super::obstacles::Obstacles;
@@ -84,7 +86,6 @@ pub(crate) const CONVERGENCE_ROUNDS: usize = 6;
 /// iteration is also capped at [`MAX_ROUTING_PASSES`], the rounds at
 /// [`CONVERGENCE_ROUNDS`], the repair at [`super::REPAIR_BUDGET`]
 /// (deterministic budgets).
-
 pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine> {
     // Quantize to the file format's grid precision first (see
     // [`quantize_squares`]): the display routes the scene the save file
@@ -223,7 +224,7 @@ pub(crate) fn line_components(squares: &[Rectangle], lines: &[Line]) -> Vec<Vec<
         squares
             .iter()
             .find(|r| r.id == id)
-            .map_or((f32::MAX, f32::MAX, f32::MAX, f32::MAX), rect_geom_key)
+            .map_or(NO_RECT_KEY, rect_geom_key)
     };
     let line_gk = |l: &Line| (rect_key(l.from), rect_key(l.to));
     let key_of = |comp: &Vec<usize>| -> (f32, (RectKey, RectKey), u32) {
@@ -232,8 +233,8 @@ pub(crate) fn line_components(squares: &[Rectangle], lines: &[Line]) -> Vec<Vec<
         let min_gk = ls
             .iter()
             .map(|l| line_gk(l))
-            .min_by(|a, b| line_key_cmp(a, b))
-            .unwrap_or(((f32::MAX, f32::MAX, f32::MAX, f32::MAX), (f32::MAX, f32::MAX, f32::MAX, f32::MAX)));
+            .min_by(line_key_cmp)
+            .unwrap_or((NO_RECT_KEY, NO_RECT_KEY));
         let min_id = ls.iter().map(|l| l.id).min().unwrap_or(u32::MAX);
         (min_dist, min_gk, min_id)
     };
@@ -633,19 +634,11 @@ pub(crate) fn consider(
         .map(|p| path_length(p))
         .sum();
     let splits = rule15_departures_of(routed, squares);
-    let rank = (
-        u8::from(!canonical),
-        if canonical { unroutable } else { 0 },
-        if canonical { splits } else { 0 },
-    );
+    let rank = rank_of(canonical, unroutable, splits);
     let better = match best.as_ref() {
         None => true,
         Some(b) => {
-            let brank = (
-                u8::from(!b.canonical),
-                if b.canonical { b.unroutable } else { 0 },
-                if b.canonical { b.splits } else { 0 },
-            );
+            let brank = rank_of(b.canonical, b.unroutable, b.splits);
             rank < brank || (rank == brank && length < b.length - EPS)
         }
     };
@@ -681,6 +674,17 @@ pub(crate) fn consider(
     // departures standing — or does not improve at all — leaves the
     // repair to keep trying within the budget).
     better
+}
+
+/// The acceptance rank of a candidate result (see [`consider`]):
+/// canonical first, then — among the canonical ones only — the dashed
+/// count and the departure count.
+fn rank_of(canonical: bool, unroutable: u32, splits: usize) -> (u8, u32, usize) {
+    (
+        u8::from(!canonical),
+        if canonical { unroutable } else { 0 },
+        if canonical { splits } else { 0 },
+    )
 }
 
 /// One full routing pass over the document with the given port layout
@@ -730,7 +734,7 @@ pub(crate) fn route_pass(
         by_id
             .binary_search_by(|r| r.id.cmp(&id))
             .map(|i| rect_geom_key(by_id[i]))
-            .unwrap_or((f32::MAX, f32::MAX, f32::MAX, f32::MAX))
+            .unwrap_or(NO_RECT_KEY)
     };
     let mut order: Vec<&Line> = lines
         .iter()

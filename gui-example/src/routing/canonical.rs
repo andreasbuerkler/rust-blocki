@@ -55,6 +55,10 @@ pub(crate) fn quantize_squares(squares: &[Rectangle]) -> Vec<Rectangle> {
 /// drawn segments, is invariant).
 pub(crate) type RectKey = (f32, f32, f32, f32);
 
+/// The maximal [`RectKey`] — the "no such rect" sentinel the tie-break
+/// keys fall back to for a line whose endpoint rect is missing.
+pub(crate) const NO_RECT_KEY: RectKey = (f32::MAX, f32::MAX, f32::MAX, f32::MAX);
+
 pub(crate) fn rect_geom_key(r: &Rectangle) -> RectKey {
     (r.center.y, r.center.x, r.size.y, r.size.x)
 }

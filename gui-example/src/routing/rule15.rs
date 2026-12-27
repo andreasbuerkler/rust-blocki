@@ -12,6 +12,12 @@ use super::geometry::l1;
 use super::obstacles::Obstacles;
 use crate::model::Rectangle;
 
+/// The rule-15 coupling table's entries: a `(rectangle, edge)` scope's
+/// id and its neighbour line-ports' along-edge coordinates (the same
+/// table [`Obstacles`] carries) — every bend's pair verdict reads its
+/// `(rectangle, edge)` scope's spacings from here.
+pub(crate) type EdgePort = ((u32, usize), Vec<f32>);
+
 /// The turn direction of a 90° bend: the sign of the cross product of the
 /// incoming unit axis `u` and the outgoing unit axis `v` (+1 one rotational
 /// way, −1 the other — screen coordinates, y growing downward). Two bends
@@ -155,6 +161,7 @@ pub(crate) fn rule15_bends_of(poly: &[egui::Pos2], squares: &[Rectangle]) -> Vec
         exit_of(poly[poly.len() - 1], squares).unwrap_or(NO_EXIT),
     ];
     let ports = [poly[0], poly[poly.len() - 1]];
+    let len = poly.windows(2).map(|w| l1(w[0], w[1])).sum::<f32>();
     let mut along = 0.0;
     let mut out: Vec<Rule15Bend> = Vec::new();
     for w in poly.windows(3) {
@@ -171,12 +178,8 @@ pub(crate) fn rule15_bends_of(poly: &[egui::Pos2], squares: &[Rectangle]) -> Vec
             din,
             dout,
             along,
-            len: 0.0, // filled below (the total length)
+            len,
         });
-    }
-    let len = poly.windows(2).map(|w| l1(w[0], w[1])).sum::<f32>();
-    for b in out.iter_mut() {
-        b.len = len;
     }
     out
 }
@@ -336,7 +339,7 @@ fn rule15_frame_of(b: &Rule15Bend, exit_at: usize) -> Rule15FrameBend {
 fn rule15_pair_spacings(
     q: &Rule15Bend,
     b: &Rule15Bend,
-    edge_ports: &[((u32, usize), Vec<f32>)],
+    edge_ports: &[EdgePort],
 ) -> Option<Vec<f32>> {
     // A pair of bends of the same line (or a degenerate twin on the
     // same ports): a lone line is no bundle — exempt.
@@ -544,7 +547,7 @@ fn rule15_frame_verdict(facing: f32, spacings: &[f32]) -> (bool, usize) {
 pub(crate) fn rule15_pair_verdict(
     q: &Rule15Bend,
     b: &Rule15Bend,
-    edge_ports: &[((u32, usize), Vec<f32>)],
+    edge_ports: &[EdgePort],
 ) -> Option<(bool, usize)> {
     let spacings = rule15_pair_spacings(q, b, edge_ports)?;
     let mut feasible = true;
@@ -606,7 +609,7 @@ pub(crate) fn rule15_pair_verdict(
 pub(crate) fn rule15_bend_verdict(
     q: &Rule15Bend,
     bends: &[Rule15Bend],
-    edge_ports: &[((u32, usize), Vec<f32>)],
+    edge_ports: &[EdgePort],
 ) -> (bool, usize) {
     let mut feasible = true;
     let mut splits = 0usize;
@@ -659,7 +662,7 @@ pub(crate) fn rule15_departures_of(routed: &[RoutedLine], squares: &[Rectangle])
 fn rule15_coupling_table(
     routed: &[RoutedLine],
     squares: &[Rectangle],
-) -> (Vec<(u32, Rule15Bend)>, Vec<((u32, usize), Vec<f32>)>) {
+) -> (Vec<(u32, Rule15Bend)>, Vec<EdgePort>) {
     // Every bend of every routed line, with its line's id.
     let mut all: Vec<(u32, Rule15Bend)> = Vec::new();
     for r in routed {
@@ -669,7 +672,7 @@ fn rule15_coupling_table(
     }
     // The routed lines' ports per (rectangle, edge) — the rule-15
     // neighbouring scope (the same table [`Obstacles`] builds).
-    let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
+    let mut edge_ports: Vec<EdgePort> = Vec::new();
     for r in routed.iter().filter_map(|r| r.path.as_ref().map(|p| (r.id, p))) {
         let (_, path) = r;
         for port in [path[0], path[path.len() - 1]] {
@@ -726,7 +729,7 @@ pub(crate) fn rule15_departing_line_pairs(routed: &[RoutedLine], squares: &[Rect
 pub(crate) fn rule15_bend_ok(
     q: &Rule15Bend,
     bends: &[Rule15Bend],
-    edge_ports: &[((u32, usize), Vec<f32>)],
+    edge_ports: &[EdgePort],
 ) -> bool {
     rule15_bend_verdict(q, bends, edge_ports).0
 }

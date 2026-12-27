@@ -30,6 +30,7 @@ use crate::model::{
     point_segment_distance, resize_square, screen_to_svg, select_in_rect, svg_to_screen,
 };
 use crate::routing::RoutedLine;
+use crate::svg::line_points;
 use crate::window::resize_dir_at;
 
 impl ImageView {
@@ -197,7 +198,7 @@ impl ImageView {
                             // `clamp` (which would panic when the rect
                             // is bigger than the view).
                             let view = self.doc.view;
-                            let half = egui::vec2(sq.size.x, sq.size.y) / 2.0_f32;
+                            let half = sq.size / 2.0_f32;
                             sq.center.x = sq
                                 .center
                                 .x
@@ -214,7 +215,6 @@ impl ImageView {
                         // selected rect — the group stays rigid.
                         self.move_group(&ids, delta);
                     }
-                    // The SVG content changed → re-rasterize on the next frame.
                     self.render.content_dirty = true;
                 }
                 // Resize: the shape anchored at the fixed side(s) extends
@@ -232,7 +232,6 @@ impl ImageView {
                     if let Some(sq) = self.doc.squares.iter_mut().find(|s| s.id == id) {
                         resize_square(sq, anchor, dir, edges, grab, self.doc.view);
                     }
-                    // The SVG content changed → re-rasterize on the next frame.
                     self.render.content_dirty = true;
                 }
                 _ => {}
@@ -442,19 +441,11 @@ impl ImageView {
             self.doc.add_square_at(center, color);
             self.render.content_dirty = true;
         }
-        // Is the primary button *really* held? A real hold hides the
-        // ghost (on the press frame the click commits — the ghost would
-        // sit on top of the fresh square). A *phantom* hold must not:
-        // after the native move/resize we started, the WM ate the
-        // terminating release, so `primary_down()` is stuck `true` until
-        // the next real click — treating that as a hold would keep the
-        // ghost dead until then. The `ghost_gate` gate (the pure
-        // `primary_really_held` state machine in the `input` module,
-        // unit-tested) applies the `Window`'s `GrabRelease` state (set
-        // by `Window::move_or_resize`, threaded in as `grab`) and
-        // clears it when the down state recovers or a fresh press lands
-        // over the image (a press that cannot have initiated the native
-        // op — `window_action_at` never fires over the image).
+        // Is the primary button *really* held — a real hold hides the
+        // ghost (the commit frame), the phantom hold left by the WM-eaten
+        // release after a native move/resize must not (the `ghost_gate`
+        // gate over the `Window`'s `GrabRelease` state; the pure state
+        // machine is `primary_really_held` in the `input` module).
         let pressed_over_image =
             frame.primary_pressed && frame.pos.is_some_and(|p| img_rect.contains(p));
         let held = grab.ghost_gate(frame.primary_down, pressed_over_image);
@@ -495,6 +486,58 @@ impl ImageView {
             self.interaction.line_hint = None;
             self.render.content_dirty = true;
         }
+    }
+
+    /// One frame of the **Delete- and Color-tool hover hints** — the
+    /// computation the two tools share (the only difference is `menu`:
+    /// the Color tool passes the open dropdown's rect, which excludes a
+    /// pointer over it from both hit tests — the swatch claims win
+    /// there, but these updates are claim-free, so the exclusion is
+    /// geometric):
+    ///
+    /// - the square hint: the frontmost square under the pointer
+    ///   ([`frontmost_hit`] — which only hits inside `img_rect`),
+    ///   always the **whole-rect** highlight (a delete/recolor acts on
+    ///   the square as a whole, never an edge);
+    /// - the line hint (`line_hint`, co-owned with the other tool — see
+    ///   [`Self::clear_line_hint`]): when no square is under the
+    ///   pointer (the square hint wins), the placed line within
+    ///   `LINE_HIT_PX` of the cursor ([`Self::hit_line`]), gated on
+    ///   `img_rect` like the square hint.
+    ///
+    /// Both are stored with the hover-hint idiom (the re-raster happens
+    /// only when a hint actually changes). Returns the stored square
+    /// hint and the routed lines (the route cache — one routing per
+    /// document geometry) for the caller's press path.
+    fn hover_hints(
+        &mut self,
+        frame: &PointerFrame,
+        img_rect: egui::Rect,
+        menu: Option<egui::Rect>,
+    ) -> (Option<RectangleHint>, Vec<RoutedLine>) {
+        let gated = frame
+            .pos
+            .filter(|pos| !menu.is_some_and(|r| r.contains(*pos)));
+        let hit = gated
+            .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect))
+            .map(|hint| hint.whole());
+        if hit != self.interaction.hint {
+            self.interaction.hint = hit;
+            self.render.content_dirty = true;
+        }
+        let routed = self.routed_lines();
+        let line_hint = if hit.is_some() {
+            None
+        } else {
+            gated
+                .filter(|pos| img_rect.contains(*pos))
+                .and_then(|pos| self.hit_line(pos, img_rect, &routed))
+        };
+        if line_hint != self.interaction.line_hint {
+            self.interaction.line_hint = line_hint;
+            self.render.content_dirty = true;
+        }
+        (hit, routed)
     }
 
     /// Interact with the image with the **left** mouse button while the
@@ -551,44 +594,10 @@ impl ImageView {
             return;
         }
         let frame = PointerFrame::snapshot(ui);
-        // The square under the pointer (frontmost first) and its edges —
-        // the shared hit test (see `frontmost_hit`), which only hits inside the
-        // image rect, so a square bigger than the current view cannot be
-        // highlighted or removed from over the button rows or the margins;
-        // only the id matters for a delete.
-        let hit = frame
-            .pos
-            .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect))
-            // A delete acts on the square as a whole (no resize), so
-            // the highlight is the whole-rect one wherever on the
-            // square the pointer sits (no edge bars):
-            .map(|hint| hint.whole());
-        if hit != self.interaction.hint {
-            self.interaction.hint = hit;
-            self.render.content_dirty = true;
-        }
-        // The line hover hint (screen aid, see `line_hint`): when no
-        // square is under the pointer (the square hint wins — squares
-        // are hit-tested first), the placed line within `LINE_HIT_PX`
-        // of the cursor (see `hit_line`) gets the same shared hover
-        // highlight (a transparent round-capped `#808080` `<line>`
-        // along it — 50% opacity, widened by the same 5-px margin per side), so the user
-        // sees which line a left
-        // click would remove. Gated on the image rect, like the square
-        // hint; the re-raster happens only when the hint actually
-        // changes (the hover-hint idiom).
-        let routed = self.routed_lines();
-        let line_hint = match hit {
-            Some(_) => None,
-            None => frame
-                .pos
-                .filter(|pos| img_rect.contains(*pos))
-                .and_then(|pos| self.hit_line(pos, img_rect, &routed)),
-        };
-        if line_hint != self.interaction.line_hint {
-            self.interaction.line_hint = line_hint;
-            self.render.content_dirty = true;
-        }
+        // The square/line hover hints (the shared Delete/Color
+        // computation — see `hover_hints`) and the routed lines for the
+        // press path below.
+        let (hit, routed) = self.hover_hints(&frame, img_rect, None);
         if frame.primary_pressed
             && let Some(pos) = frame.pos
             && img_rect.contains(pos)
@@ -876,46 +885,11 @@ impl ImageView {
             return;
         }
         let frame = PointerFrame::snapshot(ui);
-        // The rectangle under the pointer (frontmost first) — the
-        // shared hit test (see `frontmost_hit`), which only hits
-        // inside the image rect; a pointer over the open dropdown is
-        // excluded geometrically (see `color_tool.menu`).
-        let hit = frame
-            .pos
-            .filter(|pos| !color_tool.menu.is_some_and(|r| r.contains(*pos)))
-            .and_then(|pos| frontmost_hit(self.doc.view, &self.doc.squares, pos, img_rect))
-            // A recolor acts on the rectangle as a whole (no resize),
-            // so the highlight is the whole-rect one wherever on the
-            // rectangle the pointer sits (no edge bars):
-            .map(|hint| hint.whole());
-        if hit != self.interaction.hint {
-            self.interaction.hint = hit;
-            self.render.content_dirty = true;
-        }
-        // The line hover hint (screen aid, see `line_hint`): when no
-        // rectangle is under the pointer (the rectangle hint wins —
-        // rectangles are hit-tested first) and the pointer is not over
-        // the open dropdown, the placed line within `LINE_HIT_PX` of
-        // the cursor (see `hit_line`) gets the same shared hover
-        // highlight (a transparent round-capped `#808080` `<line>`
-        // along it — 50% opacity, widened by the same 5-px margin per side), so the user
-        // sees which line a left
-        // click would recolor. Gated on the image rect, like the
-        // rectangle hint; the re-raster happens only when the hint
-        // actually changes (the hover-hint idiom).
-        let routed = self.routed_lines();
-        let line_hint = match hit {
-            Some(_) => None,
-            None => frame
-                .pos
-                .filter(|pos| !color_tool.menu.is_some_and(|r| r.contains(*pos)))
-                .filter(|pos| img_rect.contains(*pos))
-                .and_then(|pos| self.hit_line(pos, img_rect, &routed)),
-        };
-        if line_hint != self.interaction.line_hint {
-            self.interaction.line_hint = line_hint;
-            self.render.content_dirty = true;
-        }
+        // The rectangle/line hover hints (the shared Delete/Color
+        // computation — see `hover_hints`; a pointer over the open
+        // dropdown is excluded) and the routed lines for the press path
+        // below.
+        let (hit, routed) = self.hover_hints(&frame, img_rect, color_tool.menu);
         if frame.primary_pressed
             && let Some(pos) = frame.pos
             && img_rect.contains(pos)
@@ -1178,7 +1152,6 @@ impl ImageView {
                     start: pos,
                     current: pos,
                 });
-                // The band appears → re-rasterize on the next frame.
                 self.render.content_dirty = true;
             }
         }
@@ -1216,18 +1189,12 @@ impl ImageView {
     }
 
     /// The selection a released marquee yields: [`select_in_rect`] over
-    /// the band's **SVG-units** rect (both screen corners mapped with
-    /// `screen_to_svg` at the current view — `select_in_rect`
-    /// normalizes the corner order) — the rectangles and lines lying
-    /// fully inside it. The line points are resolved exactly like
-    /// `hit_line` does (see [`Self::line_svg_points`]).
+    /// the band's SVG-units rect ([`Self::marquee_band`]) — the
+    /// rectangles and lines lying fully inside it, the line points
+    /// resolved exactly like `hit_line` does (see
+    /// [`Self::line_svg_points`]).
     fn marquee_selection(&mut self, drag: MarqueeDrag, img_rect: egui::Rect) -> Selection {
-        let band = egui::Rect::from_min_max(
-            screen_to_svg(self.doc.view, img_rect, drag.start),
-            screen_to_svg(self.doc.view, img_rect, drag.current),
-        );
-        // The routes come from the cache (one routing per document
-        // geometry — the same accessor `hit_line` uses).
+        let band = self.marquee_band(drag, img_rect);
         let routed = self.routed_lines();
         select_in_rect(band, &self.doc.squares, &self.doc.lines, |id| {
             self.line_svg_points(id, &routed)
@@ -1261,21 +1228,10 @@ impl ImageView {
             .iter()
             .zip(routed.iter())
             .find_map(|(line, routed)| {
-                // The line's points: the routed polyline — or the
-                // fallback segment (the two centers) for an unroutable
-                // line; a missing endpoint rectangle skips the line.
-                let points: Vec<egui::Pos2> = match &routed.path {
-                    Some(points) => points.clone(),
-                    None => {
-                        let (Some(from), Some(to)) = (
-                            self.doc.squares.iter().find(|s| s.id == line.from),
-                            self.doc.squares.iter().find(|s| s.id == line.to),
-                        ) else {
-                            return None;
-                        };
-                        vec![from.center, to.center]
-                    }
-                };
+                // The line's drawn geometry (the routed polyline — or the
+                // fallback segment for an unroutable line; a missing
+                // endpoint rectangle skips the line — see `line_points`).
+                let points = line_points(line, routed, &self.doc.squares)?;
                 let hit = points.windows(2).any(|w| {
                     let a = svg_to_screen(self.doc.view, img_rect, w[0]);
                     let b = svg_to_screen(self.doc.view, img_rect, w[1]);
@@ -1286,27 +1242,13 @@ impl ImageView {
     }
 
     /// The SVG-units points of the placed line `id` — the geometry
-    /// [`select_in_rect`] tests for "fully inside" the marquee. Resolved
-    /// **exactly like `hit_line`**: the routed polyline from the route
-    /// cache (aligned with `self.doc.lines` by position), or — for an
-    /// unroutable line — the fallback segment between the two endpoint
-    /// centers; a missing endpoint rectangle (or line) yields `None`, so
-    /// the line is skipped by the selection.
+    /// [`select_in_rect`] tests for "fully inside" the marquee: resolved
+    /// exactly like `hit_line` (see [`crate::svg::line_points`]); a
+    /// missing endpoint rectangle (or line) yields `None`, so the line
+    /// is skipped by the selection.
     fn line_svg_points(&self, id: u32, routed: &[RoutedLine]) -> Option<Vec<egui::Pos2>> {
         let idx = self.doc.lines.iter().position(|l| l.id == id)?;
-        let line = &self.doc.lines[idx];
-        match &routed.get(idx)?.path {
-            Some(points) => Some(points.clone()),
-            None => {
-                let (Some(from), Some(to)) = (
-                    self.doc.squares.iter().find(|s| s.id == line.from),
-                    self.doc.squares.iter().find(|s| s.id == line.to),
-                ) else {
-                    return None;
-                };
-                Some(vec![from.center, to.center])
-            }
-        }
+        line_points(&self.doc.lines[idx], routed.get(idx)?, &self.doc.squares)
     }
 
     /// Add- / Delete- / Line- / Color-tool cursor (a plain position test

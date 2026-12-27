@@ -303,12 +303,12 @@ fn the_rule_12_spacing_holds_across_random_scenes() {
         // deterministic) in those scenes. Sweep scene 5 is one: three
         // lines on one edge; canonicalising the group moves the ports
         // rule 15 pins, knocking the third line out.
-        if routed.iter().all(|r| r.path.is_some()) {
-            if let Some(problem) = port_spacing_problem(&routed, &lines, &squares) {
-                failures.push(format!(
-                    "scene {scene}: {problem}\n  rects={squares:?}\n  lines={lines:?}"
-                ));
-            }
+        if routed.iter().all(|r| r.path.is_some())
+            && let Some(problem) = port_spacing_problem(&routed, &lines, &squares)
+        {
+            failures.push(format!(
+                "scene {scene}: {problem}\n  rects={squares:?}\n  lines={lines:?}"
+            ));
         }
         if let Some(problem) = rule15_problem(&routed, &squares) {
             failures.push(format!(
@@ -548,7 +548,6 @@ fn segs_cross_and_on_segment() {
 // The router (route_all)
 // ---------------------------------------------------------------------------
 
-/// The routed path of the single line between `a` and `b`.
 // ─── rule 10: the picture is a pure function of the geometry ────────
 
 /// The multiset of the drawn segments, independent of the routes'
@@ -624,6 +623,30 @@ fn relabeled_scene(
     (squares, lines)
 }
 
+/// A named test scene: the display name (for the failure messages) and
+/// the rects + lines.
+type Scene = (&'static str, (Vec<Rectangle>, Vec<Line>));
+
+/// The "three rects" scene: three mutually overlapping rects and the six
+/// lines connecting them.
+fn three_rect_scene() -> (Vec<Rectangle>, Vec<Line>) {
+    (
+        vec![
+            rect_at(1, 63.0, 103.0, 16.0, 19.0),
+            rect_at(2, 132.0, 106.0, 18.0, 16.0),
+            rect_at(3, 133.0, 55.0, 19.0, 18.0),
+        ],
+        vec![
+            line(1, 3, 1),
+            line(2, 3, 2),
+            line(3, 2, 3),
+            line(4, 1, 2),
+            line(5, 1, 3),
+            line(6, 1, 2),
+        ],
+    )
+}
+
 /// Rule 10 (the pure-geometry invariant): the drawn picture is a pure
 /// function of the **geometry** — a relabeling of the line and rect ids
 /// leaves the multiset of drawn segments unchanged. (The relabeling may
@@ -633,27 +656,10 @@ fn relabeled_scene(
 /// against several relabelings.
 #[test]
 fn the_picture_is_invariant_under_id_relabeling() {
-    let scenes: [(&str, (Vec<Rectangle>, Vec<Line>)); 4] = [
+    let scenes: [Scene; 4] = [
         ("user scene", user_squares_svg_scene()),
         ("squares.svg", squares_svg_scene()),
-        (
-            "three rects",
-            (
-                vec![
-                    rect_at(1, 63.0, 103.0, 16.0, 19.0),
-                    rect_at(2, 132.0, 106.0, 18.0, 16.0),
-                    rect_at(3, 133.0, 55.0, 19.0, 18.0),
-                ],
-                vec![
-                    line(1, 3, 1),
-                    line(2, 3, 2),
-                    line(3, 2, 3),
-                    line(4, 1, 2),
-                    line(5, 1, 3),
-                    line(6, 1, 2),
-                ],
-            ),
-        ),
+        ("three rects", three_rect_scene()),
         (
             "two rects",
             (
@@ -683,27 +689,10 @@ fn the_picture_is_invariant_under_id_relabeling() {
 /// output follows the input order; the *picture* must be identical).
 #[test]
 fn the_picture_is_invariant_under_line_order() {
-    let scenes: [(&str, (Vec<Rectangle>, Vec<Line>)); 3] = [
+    let scenes: [Scene; 3] = [
         ("user scene", user_squares_svg_scene()),
         ("squares.svg", squares_svg_scene()),
-        (
-            "three rects",
-            (
-                vec![
-                    rect_at(1, 63.0, 103.0, 16.0, 19.0),
-                    rect_at(2, 132.0, 106.0, 18.0, 16.0),
-                    rect_at(3, 133.0, 55.0, 19.0, 18.0),
-                ],
-                vec![
-                    line(1, 3, 1),
-                    line(2, 3, 2),
-                    line(3, 2, 3),
-                    line(4, 1, 2),
-                    line(5, 1, 3),
-                    line(6, 1, 2),
-                ],
-            ),
-        ),
+        ("three rects", three_rect_scene()),
     ];
     for (name, (squares, lines)) in scenes {
         let base = route_all(&squares, &lines);
@@ -745,27 +734,10 @@ fn the_picture_is_invariant_under_line_order() {
 /// flip is checked.
 #[test]
 fn the_picture_is_invariant_under_line_direction() {
-    let scenes: [(&str, (Vec<Rectangle>, Vec<Line>)); 3] = [
+    let scenes: [Scene; 3] = [
         ("user scene", user_squares_svg_scene()),
         ("squares.svg", squares_svg_scene()),
-        (
-            "three rects",
-            (
-                vec![
-                    rect_at(1, 63.0, 103.0, 16.0, 19.0),
-                    rect_at(2, 132.0, 106.0, 18.0, 16.0),
-                    rect_at(3, 133.0, 55.0, 19.0, 18.0),
-                ],
-                vec![
-                    line(1, 3, 1),
-                    line(2, 3, 2),
-                    line(3, 2, 3),
-                    line(4, 1, 2),
-                    line(5, 1, 3),
-                    line(6, 1, 2),
-                ],
-            ),
-        ),
+        ("three rects", three_rect_scene()),
     ];
     for (name, (squares, lines)) in scenes {
         let base_routed = route_all(&squares, &lines);
@@ -799,7 +771,7 @@ fn the_picture_is_invariant_under_line_direction() {
 /// routing (the tie-breaks are geometry- and id-based only).
 #[test]
 fn the_picture_is_invariant_under_colors() {
-    let scenes: [(&str, (Vec<Rectangle>, Vec<Line>)); 2] = [
+    let scenes: [Scene; 2] = [
         ("user scene", user_squares_svg_scene()),
         ("squares.svg", squares_svg_scene()),
     ];
@@ -840,6 +812,7 @@ fn the_picture_is_invariant_under_colors() {
     }
 }
 
+/// The routed path of the single line between `a` and `b`.
 fn route_one(a: Rectangle, b: Rectangle) -> Option<Vec<egui::Pos2>> {
     let lines = [line(1, a.id, b.id)];
     let routed = route_all(&[a, b], &lines);
@@ -1741,7 +1714,6 @@ fn the_rule_12_spacing_survives_a_contested_edge() {
     assert_eq!(routed, routed2, "not deterministic");
 }
 
-
 // ---------------------------------------------------------------------------
 // Rule 15: the parallel spacing survives a same-direction bend
 // ---------------------------------------------------------------------------
@@ -1788,7 +1760,7 @@ fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String
     }
     // The routed ports per (rectangle, edge) — the neighbouring scope's
     // port set (the finished picture: every routed line's ports):
-    let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
+    let mut edge_ports: Vec<EdgePort> = Vec::new();
     for r in routed.iter().filter_map(|r| r.path.as_ref().map(|p| (r.id, p))) {
         let (_, poly) = r;
         for port in [poly[0], poly[poly.len() - 1]] {
@@ -2087,7 +2059,7 @@ fn band_bend_on(
 
 /// The edge-ports table of a synthetic shared `(rect_id, edge)` bundle
 /// whose two lines' ports sit at `coords` along the edge.
-fn bundle_ports(rect_id: u32, edge: usize, coords: [f32; 2]) -> Vec<((u32, usize), Vec<f32>)> {
+fn bundle_ports(rect_id: u32, edge: usize, coords: [f32; 2]) -> Vec<EdgePort> {
     vec![((rect_id, edge), coords.to_vec())]
 }
 
@@ -2320,14 +2292,16 @@ fn rule15_band_verdict_reads_the_earlier_after_run_against_the_later_incoming_ru
 /// [`rule15_pair_verdict`]) — `(line id, bend point, line id, bend
 /// point, feasible, splits)`. The walk-direction invariance test reads
 /// two pictures' verdict lists and compares them.
-fn rule15_verdict_list(routed: &[RoutedLine], squares: &[Rectangle]) -> Vec<(u32, f32, f32, u32, f32, f32, bool, usize)> {
+type VerdictRow = (u32, f32, f32, u32, f32, f32, bool, usize);
+
+fn rule15_verdict_list(routed: &[RoutedLine], squares: &[Rectangle]) -> Vec<VerdictRow> {
     let mut all: Vec<(u32, Rule15Bend)> = Vec::new();
     for r in routed {
         if let Some(path) = r.path.as_ref() {
             all.extend(rule15_bends_of(path, squares).into_iter().map(|b| (r.id, b)));
         }
     }
-    let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
+    let mut edge_ports: Vec<EdgePort> = Vec::new();
     for r in routed.iter().filter_map(|r| r.path.as_ref().map(|p| (r.id, p))) {
         let (_, path) = r;
         for port in [path[0], path[path.len() - 1]] {
@@ -2603,9 +2577,6 @@ fn parallel_lines_step_around_an_obstacle_and_keep_the_rule_15_spacing() {
     assert_eq!(rule15_problem(&routed, &squares), None, "the steps keep the spacing");
 }
 
-
-
-
 /// The user's `squares.svg` scene: three rectangles in a triangle and
 /// six lines (two per pair) — the scene whose convergence-step outcome
 /// (lines 3 and 6 dashed) the router fix addresses.
@@ -2695,6 +2666,21 @@ fn the_squares_svg_scene_routes_every_line_canonically() {
 // The user's squares.svg scene: the work budget and the golden routes
 // ---------------------------------------------------------------------------
 
+/// The eight lines shared by the squares.svg variant scenes (the two
+/// twin pairs `3→1`/`1→3` and `6→5`/`5→6` included).
+fn eight_lines() -> Vec<Line> {
+    vec![
+        line(1, 3, 1),
+        line(2, 6, 5),
+        line(3, 4, 5),
+        line(4, 3, 2),
+        line(5, 1, 2),
+        line(6, 4, 6),
+        line(7, 5, 6),
+        line(8, 1, 3),
+    ]
+}
+
 /// The user's `squares.svg` document (an earlier placement — before the
 /// user moved rect 2/4; the file as it is now is
 /// [`saved_squares_svg_scene`]): six rectangles and eight
@@ -2710,16 +2696,7 @@ fn user_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
         rect_at(5, 178.51, 58.11, 16.0, 16.0),
         rect_at(6, 142.235, 7.895, 16.03, 16.03),
     ];
-    let lines = vec![
-        line(1, 3, 1),
-        line(2, 6, 5),
-        line(3, 4, 5),
-        line(4, 3, 2),
-        line(5, 1, 2),
-        line(6, 4, 6),
-        line(7, 5, 6),
-        line(8, 1, 3),
-    ];
+    let lines = eight_lines();
     (squares, lines)
 }
 
@@ -2828,16 +2805,7 @@ fn pinned_column_scene() -> (Vec<Rectangle>, Vec<Line>) {
         rect_at(5, 178.51, 58.11, 16.0, 16.0),
         rect_at(6, 142.235, 7.895, 16.03, 16.03),
     ];
-    let lines = vec![
-        line(1, 3, 1),
-        line(2, 6, 5),
-        line(3, 4, 5),
-        line(4, 3, 2),
-        line(5, 1, 2),
-        line(6, 4, 6),
-        line(7, 5, 6),
-        line(8, 1, 3),
-    ];
+    let lines = eight_lines();
     (squares, lines)
 }
 
@@ -2893,16 +2861,7 @@ fn squares_svg_staircase_scene() -> (Vec<Rectangle>, Vec<Line>) {
         rect_at(5, 178.51, 58.11, 16.0, 16.0),
         rect_at(6, 142.235, 7.895, 16.03, 16.03),
     ];
-    let lines = vec![
-        line(1, 3, 1),
-        line(2, 6, 5),
-        line(3, 4, 5),
-        line(4, 3, 2),
-        line(5, 1, 2),
-        line(6, 4, 6),
-        line(7, 5, 6),
-        line(8, 1, 3),
-    ];
+    let lines = eight_lines();
     (squares, lines)
 }
 
@@ -3028,7 +2987,6 @@ fn the_saved_staircase_step_is_a_rule_15_violation() {
     assert!(path_rule15_ok(&corner, &obs), "the pinned corner must stay legal");
 }
 
-
 // ---------------------------------------------------------------------------
 // The user's current squares.svg: the saved scene, the quantization and
 // the sub-grid jitter invariance (the move/reload inconsistency fix)
@@ -3055,16 +3013,7 @@ fn saved_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
         rect_at(5, 178.51, 58.11, 16.0, 16.0),
         rect_at(6, 142.235, 7.895, 16.03, 16.03),
     ];
-    let lines = vec![
-        line(1, 3, 1),
-        line(2, 6, 5),
-        line(3, 4, 5),
-        line(4, 3, 2),
-        line(5, 1, 2),
-        line(6, 4, 6),
-        line(7, 5, 6),
-        line(8, 1, 3),
-    ];
+    let lines = eight_lines();
     (squares, lines)
 }
 
@@ -3261,16 +3210,7 @@ fn disk_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
         rect_at(5, 170.51 + 16.0 / 2.0, 50.11 + 16.0 / 2.0, 16.0, 16.0),
         rect_at(6, 134.22 + 16.03 / 2.0, -0.12 + 16.03 / 2.0, 16.03, 16.03),
     ];
-    let lines = vec![
-        line(1, 3, 1),
-        line(2, 6, 5),
-        line(3, 4, 5),
-        line(4, 3, 2),
-        line(5, 1, 2),
-        line(6, 4, 6),
-        line(7, 5, 6),
-        line(8, 1, 3),
-    ];
+    let lines = eight_lines();
     (squares, lines)
 }
 
@@ -3313,7 +3253,7 @@ fn the_disk_squares_svg_scene_routes_every_line() {
             all.extend(rule15_bends_of(path, &squares).into_iter().map(|b| (r.id, b)));
         }
     }
-    let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
+    let mut edge_ports: Vec<EdgePort> = Vec::new();
     for r in routed.iter().filter_map(|r| r.path.as_ref().map(|p| (r.id, p))) {
         let (_, path) = r;
         for port in [path[0], path[path.len() - 1]] {
@@ -3442,7 +3382,7 @@ fn the_old_disk_picture_fails_the_strengthened_rule_15_read() {
     assert_eq!(bends4.len(), 1);
     assert_eq!(bends8.len(), 2);
     // The old picture's edge-ports table (the neighbouring scope):
-    let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
+    let mut edge_ports: Vec<EdgePort> = Vec::new();
     for r in &old {
         let path = r.path.as_ref().unwrap();
         for port in [path[0], path[path.len() - 1]] {
@@ -3540,16 +3480,7 @@ fn the_updated_disk_squares_scene() -> (Vec<Rectangle>, Vec<Line>) {
         rect_at(5, 170.51 + 16.0 / 2.0, 50.11 + 16.0 / 2.0, 16.0, 16.0),
         rect_at(6, 134.22 + 16.03 / 2.0, -0.12 + 16.03 / 2.0, 16.03, 16.03),
     ];
-    let lines = vec![
-        line(1, 3, 1),
-        line(2, 6, 5),
-        line(3, 4, 5),
-        line(4, 3, 2),
-        line(5, 1, 2),
-        line(6, 4, 6),
-        line(7, 5, 6),
-        line(8, 1, 3),
-    ];
+    let lines = eight_lines();
     (squares, lines)
 }
 
@@ -3654,16 +3585,7 @@ fn the_corner_placement_scene() -> (Vec<Rectangle>, Vec<Line>) {
         rect_at(5, 178.51, 58.11, 16.0, 16.0),
         rect_at(6, 142.235, 7.895, 16.03, 16.03),
     ];
-    let lines = vec![
-        line(1, 3, 1),
-        line(2, 6, 5),
-        line(3, 4, 5),
-        line(4, 3, 2),
-        line(5, 1, 2),
-        line(6, 4, 6),
-        line(7, 5, 6),
-        line(8, 1, 3),
-    ];
+    let lines = eight_lines();
     (squares, lines)
 }
 
@@ -3977,7 +3899,7 @@ fn the_two_phase_route_line_keeps_first_and_falls_back_only_when_keeping_fails()
         by_id
             .binary_search_by(|r| r.id.cmp(&id))
             .map(|i| rect_geom_key(by_id[i]))
-            .unwrap_or((f32::MAX, f32::MAX, f32::MAX, f32::MAX))
+            .unwrap_or(NO_RECT_KEY)
     };
     let mut order: Vec<&Line> = blue.iter().collect();
     order.sort_by(|a, b| {
@@ -4033,27 +3955,27 @@ fn the_two_phase_route_line_keeps_first_and_falls_back_only_when_keeping_fails()
             for be in 0..4usize {
                 let f1 = route_combos(line, ports, &obs, Some((ae, be)), &[], true);
                 let f2 = route_combos(line, ports, &obs, Some((ae, be)), &[], false);
-                if f1.is_none() {
-                    if let Some(f2) = &f2 {
-                        let rl = route_line(line, ports, &obs, Some((ae, be)), &[]);
-                        assert!(
-                            rl.is_some(),
-                            "line {} pinned ({ae},{be}): the fallback dashed the line",
-                            line.id
-                        );
-                        assert_eq!(
-                            rl.unwrap().0,
-                            f2.0,
-                            "line {} pinned ({ae},{be}): the fallback is not the weighted phase's route",
-                            line.id
-                        );
-                        assert!(
-                            rule15_splits_of(&f2.0, &obs) > 0,
-                            "line {} pinned ({ae},{be}): the fallback route does not depart",
-                            line.id
-                        );
-                        fallback_found = true;
-                    }
+                if f1.is_none()
+                    && let Some(f2) = &f2
+                {
+                    let rl = route_line(line, ports, &obs, Some((ae, be)), &[]);
+                    assert!(
+                        rl.is_some(),
+                        "line {} pinned ({ae},{be}): the fallback dashed the line",
+                        line.id
+                    );
+                    assert_eq!(
+                        rl.unwrap().0,
+                        f2.0,
+                        "line {} pinned ({ae},{be}): the fallback is not the weighted phase's route",
+                        line.id
+                    );
+                    assert!(
+                        rule15_splits_of(&f2.0, &obs) > 0,
+                        "line {} pinned ({ae},{be}): the fallback route does not depart",
+                        line.id
+                    );
+                    fallback_found = true;
                 }
             }
         }

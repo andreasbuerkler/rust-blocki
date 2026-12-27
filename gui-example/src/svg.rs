@@ -35,21 +35,18 @@ pub(crate) const STROKE_WIDTH: f32 = 0.8_f32;
 pub(crate) const PREVIEW_OPACITY: f32 = 0.5_f32;
 
 /// Stroke width of a placed line (SVG units): the same width as a
-/// square's outline (`STROKE_WIDTH`).
-pub(crate) const LINE_WIDTH: f32 = 0.8_f32;
+/// square's outline.
+pub(crate) const LINE_WIDTH: f32 = STROKE_WIDTH;
 
-/// The one hover cue all hover cases share — the square hover (center
-/// → around the square, edge → one bar per selected edge) and the
-/// Delete/Color tools' line hover (along the segment) — the `hint` /
-/// `line_hint` screen aids (on-screen builds only, see `build_svg`): a
-/// 50%-opaque `#808080` cue drawn on top of the hovered part, so the
-/// user sees exactly what a left press will act on. For a square it is
-/// a rect expanded by `HOVER_HIGHLIGHT_MARGIN_PX` in all directions
-/// (corner radius `HOVER_HIGHLIGHT_RADIUS_PX`); for a line it is a
-/// transparent `<line>` following the segment itself, widened by the
-/// **same** margin on each side with round caps — the same stadium the
-/// edge bars are (`HOVER_HIGHLIGHT_RADIUS_PX` equals the margin, so
-/// their rounded ends have the same radius as the line's caps).
+/// The one hover cue all hover cases share — the square hover and the
+/// Delete/Color tools' line hover (the `hint` / `line_hint` screen
+/// aids, on-screen builds only): a 50%-opaque `#808080` cue drawn on
+/// top of the hovered part, so the user sees exactly what a left press
+/// will act on — for a square a rect expanded by
+/// `HOVER_HIGHLIGHT_MARGIN_PX` (corner radius `HOVER_HIGHLIGHT_RADIUS_PX`),
+/// for a line a transparent round-capped `<line>` along the segment,
+/// widened by the same margin on each side (the same stadium the edge
+/// bars are).
 pub(crate) const HOVER_HIGHLIGHT: (u8, u8, u8) = (128, 128, 128); // #808080
 
 /// Opacity of the hover highlight (see `HOVER_HIGHLIGHT`): 50% — the
@@ -67,7 +64,7 @@ pub(crate) const HOVER_HIGHLIGHT_MARGIN_PX: f32 = 5.0_f32;
 /// (the same unit and conversion as `HOVER_HIGHLIGHT_MARGIN_PX`) —
 /// the highlight's rounded corners. Equal to the margin, so the edge
 /// bars (and the line highlight's round caps) are full stadiums.
-pub(crate) const HOVER_HIGHLIGHT_RADIUS_PX: f32 = 5.0_f32;
+pub(crate) const HOVER_HIGHLIGHT_RADIUS_PX: f32 = HOVER_HIGHLIGHT_MARGIN_PX;
 
 /// Length of one dash of the marquee (the Select tool's rubber band,
 /// the `marquee` screen aid), in **screen pixels** — converted to SVG
@@ -90,8 +87,17 @@ pub(crate) fn hex_color(c: egui::Color32) -> String {
 }
 
 /// `#rrggbb` from an `(r, g, b)` tuple.
-pub(crate) fn hex_rgb(rgb: (u8, u8, u8)) -> String {
+fn hex_rgb(rgb: (u8, u8, u8)) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2)
+}
+
+/// The SVG `points` attribute value: one `x,y` pair per point, 2 decimals.
+fn points_attr(points: &[egui::Pos2]) -> String {
+    points
+        .iter()
+        .map(|p| format!("{:.2},{:.2}", p.x, p.y))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// One routed line as an SVG `<polyline>` through its points — the
@@ -99,13 +105,9 @@ pub(crate) fn hex_rgb(rgb: (u8, u8, u8)) -> String {
 /// (a dashed straight center-to-center `<line>`) and the previews carry
 /// their own formats below.
 fn routed_polyline(points: &[egui::Pos2], stroke: &str, width: f32) -> String {
-    let pts: Vec<String> = points
-        .iter()
-        .map(|p| format!("{:.2},{:.2}", p.x, p.y))
-        .collect();
     format!(
         r##"<polyline points="{}" fill="none" stroke="{}" stroke-width="{:.1}"/>"##,
-        pts.join(" "),
+        points_attr(points),
         stroke,
         width
     )
@@ -201,13 +203,9 @@ pub(crate) fn grid_line_d(view: egui::Rect, step: f32) -> String {
 /// clippy's argument limit; the save path never passes any of them
 /// (see [`BuildOptions::save`]). All empty = a plain image (no aids).
 ///
-/// **Not `Copy`** (was `Copy` before the group-selection aids): the
-/// `selection` field holds a [`Selection`] with two `Vec`s, which is
-/// only `Clone`. The single construction site (`ImageView`'s
-/// `reraster_if_needed`) builds the bundle and moves it into
-/// [`build_screen_svg`] once per re-raster, and every test constructs
-/// it inline — nothing copies or reuses one, so dropping `Copy` costs
-/// nothing and avoids cloning the selection's vectors per frame.
+/// Not `Copy`: the `selection` field holds a [`Selection`] with two
+/// `Vec`s (only `Clone`) — nothing copies or reuses a bundle, so
+/// dropping `Copy` costs nothing.
 #[derive(Clone, Default)]
 pub(crate) struct ScreenAids {
     /// The hovered square + the edges the pointer is near
@@ -255,23 +253,9 @@ pub(crate) struct ScreenAids {
     pub(crate) paste_ghost: Option<Vec<Rectangle>>,
 }
 
-/// Build the on-screen SVG: the grid background (a screen aid), the
-/// placed lines (below the squares), one `<rect>` per square, with the
-/// current `view` as `viewBox` and `pixel_size` as the raster size (see
-/// [`build_svg`]). `aids` carries the optional press cues (see
-/// [`ScreenAids`]): `hint` and `line_hint` are drawn with the shared
-/// hover highlight (see `HOVER_HIGHLIGHT`); a `pending` square is
-/// highlighted with the pending-endpoint fill; `preview` (the
-/// Add tool's placement ghost) is drawn as a 50%-opacity dashed
-/// `<rect>` after the squares (on top); `preview_line` (the Line
-/// tool's live preview — the two square ids, the candidate routed
-/// against `squares` here) is drawn as a 50%-opacity dashed
-/// `<polyline>` (or the dashed center-to-center `<line>` fallback when
-/// unroutable) after the preview; then the group-selection aids, in
-/// order: `selection` (the shared hover highlight on every selected
-/// square and line), `paste_ghost` (the paste-mode ghost squares),
-/// and `marquee` last (the dashed rubber band, on top of everything).
-/// No metadata — the on-screen build never carries it.
+/// Build the on-screen SVG: the grid background and the `aids` screen
+/// aids (see [`ScreenAids`]) on top of the placed image — no metadata
+/// (the on-screen build never carries it).
 pub(crate) fn build_screen_svg(
     squares: &[Rectangle],
     lines: &[Line],
@@ -302,34 +286,10 @@ pub(crate) struct BuildOptions<'a> {
     /// both build flavors carry them, and the saved file's metadata
     /// records them (see the `file_io` module's `svg_metadata`).
     lines: &'a [Line],
-    /// The hover highlight: hovered square + edges (a screen aid — on-screen builds only).
-    hint: Option<RectangleHint>,
-    /// The hovered line (a screen aid — on-screen builds only).
-    line_hint: Option<u32>,
-    /// The Add tool's placement ghost (a screen aid — on-screen builds only).
-    preview: Option<Rectangle>,
-    /// The Line tool's first-selected square (filled with the
-    /// pending-endpoint highlight, `FILL_PENDING` — a screen aid —
-    /// on-screen builds only).
-    pending: Option<u32>,
-    /// The Line tool's live preview: the two square ids the dashed
-    /// preview connects (the candidate's routed points — a screen aid —
-    /// on-screen builds only), and the color the committed line will
-    /// get.
-    preview_line: Option<(u32, u32, egui::Color32)>,
-    /// The current group selection (the selected rectangle and line
-    /// ids — a screen aid — on-screen builds only; empty = nothing
-    /// selected): every selected square and line gets the shared hover
-    /// highlight on top of the image.
-    selection: Selection,
-    /// The Select tool's marquee (rubber band) in SVG units (a screen
-    /// aid — on-screen builds only): the dashed 50%-opacity
-    /// `#808080` stroke rect of the left-drag on empty image space.
-    marquee: Option<egui::Rect>,
-    /// The paste-mode ghost squares at their final positions (a screen
-    /// aid — on-screen builds only): each drawn as a 50%-opacity rect
-    /// in its own color, after the placed squares.
-    paste_ghost: Option<Vec<Rectangle>>,
+    /// The screen aids (hover/line hints, the Add ghost, the Line
+    /// pending/preview, the selection highlight, the marquee and the
+    /// paste ghosts — see [`ScreenAids`]); the save build carries none.
+    aids: ScreenAids,
     /// The placed lines' routes: `None` routes them here (the tests and
     /// the save path); the screen path passes the `ImageView`'s cached
     /// [`crate::routing::route_all`] result — one routing per document
@@ -350,89 +310,24 @@ impl<'a> BuildOptions<'a> {
             with_grid: true,
             with_metadata: false,
             lines,
-            hint: aids.hint,
-            line_hint: aids.line_hint,
-            preview: aids.preview,
-            pending: aids.pending,
-            preview_line: aids.preview_line,
-            selection: aids.selection,
-            marquee: aids.marquee,
-            paste_ghost: aids.paste_ghost,
+            aids,
             routed,
         }
     }
 
-    /// The saved-file flavor: no grid, no screen aids, with metadata.
+    /// The saved-file flavor: no grid, no screen aids (the default
+    /// `ScreenAids` — a save build can never carry them), with metadata.
     pub(crate) fn save(lines: &'a [Line]) -> Self {
         Self {
             with_grid: false,
             with_metadata: true,
             lines,
-            hint: None,
-            line_hint: None,
-            preview: None,
-            pending: None,
-            preview_line: None,
-            // S2: the selection highlight, the marquee and the paste
-            // ghosts are screen aids — the save constructor zeroes
-            // them, so a save build can never carry them.
-            selection: Selection::default(),
-            marquee: None,
-            paste_ghost: None,
+            aids: ScreenAids::default(),
             routed: None,
         }
     }
 }
 
-/// The single SVG builder behind [`build_screen_svg`] and the
-/// `file_io` module's `build_save_svg`: the optional grid background,
-/// the placed lines (below the squares), and one `<rect>` per square,
-/// with a custom `viewBox` (the region to rasterize) and raster size.
-///
-/// The grid (when `with_grid`) spans the full `view` (see [`grid_line_d`]),
-/// so it stays visible while the view pans; it has no base fill, so the
-/// panel shows through. The saved file is built with `with_grid = false`
-/// — just the squares on a transparent background — and with
-/// `with_metadata = true`: a `<metadata>` element carrying the JSON
-/// reconstruction data (see the `file_io` module's `svg_metadata`). The
-/// on-screen build never carries the metadata.
-///
-/// Every square carries an outline 30% darker than its own fill
-/// (`outline_color`). `hint` (the hovered square + edges, a screen aid —
-/// never passed by the save path) is drawn *inside the SVG* with the one
-/// shared hover highlight (see `HOVER_HIGHLIGHT`): a `#808080` rect at
-/// 50% opacity, on top of the hovered part and expanded by
-/// `HOVER_HIGHLIGHT_MARGIN_PX` (screen pixels — converted to SVG units
-/// with the current scale) in all directions (corner radius
-/// `HOVER_HIGHLIGHT_RADIUS_PX`): around the square (center hover) or one
-/// bar per selected edge (edge/corner hover — a press would resize
-/// them). `line_hint` (the hovered placed line, a screen aid — never
-/// passed by the save path) gets the same cue *along* the segment: a
-/// transparent round-capped `<line>` following the line itself, widened
-/// by the same `HOVER_HIGHLIGHT_MARGIN_PX` margin on each side (see
-/// `line_hover_highlight`), drawn after (on top of) the squares, since
-/// the lines render below them. `pending` (the Line tool's first
-/// endpoint, a screen aid — never passed by the save path) is filled
-/// with the pending-endpoint highlight (`FILL_PENDING`). `preview` (the
-/// Add tool's placement
-/// ghost, a screen aid — never passed by the save path) is drawn *after*
-/// the squares (on top): a 50%-opacity (`PREVIEW_OPACITY`) dashed
-/// `<rect>` in the color the click will place, guiding where the square
-/// will land before the click.
-///
-/// The group-selection aids (all screen aids — never passed by the
-/// save path, in draw order): `selection` highlights every selected
-/// square with the shared hover highlight around the whole square and
-/// every selected line along its routed points (the unroutable
-/// fallback geometry included, missing endpoints skipped — the same
-/// resolution as `line_hint`); `paste_ghost` draws one translucent
-/// rect per paste-mode ghost square (its own fill and derived outline
-/// at `PREVIEW_OPACITY`, after the squares); `marquee` draws the
-/// Select tool's rubber band last, on top of everything: a dashed,
-/// no-fill `HOVER_HIGHLIGHT` rect at `HOVER_HIGHLIGHT_OPACITY`, its
-/// dash/gap/width the `MARQUEE_*_PX` consts converted to SVG units
-/// (normalized defensively — the drag's two corners may come swapped).
-///
 /// The shared hover highlight (see the `HOVER_HIGHLIGHT*` consts):
 /// `r` expanded by `margin` in all directions — a `#808080` fill at
 /// 50% opacity, corner radius `radius`, no stroke.
@@ -458,27 +353,24 @@ fn hover_highlight(r: egui::Rect, margin: f32, radius: f32) -> String {
 /// `2 × margin`) with round caps and joins — the same full stadium the
 /// square's edge bars have.
 fn polyline_hover_highlight(points: &[egui::Pos2], margin: f32) -> String {
-    let pts: Vec<String> = points
-        .iter()
-        .map(|p| format!("{:.2},{:.2}", p.x, p.y))
-        .collect();
     format!(
         r##"<polyline points="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-linecap="round" stroke-linejoin="round"/>"##,
-        pts.join(" "),
+        points_attr(points),
         hex_rgb(HOVER_HIGHLIGHT),
         HOVER_HIGHLIGHT_OPACITY,
         2.0 * margin
     )
 }
 
-/// The points a line's shared hover highlight follows (the
-/// `line_hint` and the selection line aids): the routed polyline's
-/// points, or — for an **unroutable** line — the fallback geometry the
-/// line itself renders with, the straight segment between the two
-/// rectangle centers. `None` when an endpoint rectangle is missing
-/// from `squares` (there is no center to draw the fallback to — the
-/// line is skipped, like its own render).
-fn highlight_points(
+/// The SVG-units points of a placed line's drawn geometry: the routed
+/// polyline's points, or — for an **unroutable** line — the fallback
+/// geometry the line itself renders with, the straight segment between
+/// the two rectangle centers. `None` when an endpoint rectangle is
+/// missing from `squares` (there is no center to draw the fallback to —
+/// the line is skipped, like its own render). Shared by the hover
+/// highlight and the selection aid here, the line hit test and the
+/// marquee selection in `image_view::tools`.
+pub(crate) fn line_points(
     line: &Line,
     routed: &RoutedLine,
     squares: &[Rectangle],
@@ -497,33 +389,31 @@ fn highlight_points(
 /// straddles the edge (`margin` inside and out) and extends `margin`
 /// beyond both endpoints.
 fn edge_bars(svg: &mut String, r: egui::Rect, e: Edges, margin: f32, radius: f32) {
-    if e.top {
-        svg.push_str(&hover_highlight(
-            egui::Rect::from_min_max(egui::pos2(r.min.x, r.min.y), egui::pos2(r.max.x, r.min.y)),
+    let horiz = |y: f32| {
+        hover_highlight(
+            egui::Rect::from_min_max(egui::pos2(r.min.x, y), egui::pos2(r.max.x, y)),
             margin,
             radius,
-        ));
+        )
+    };
+    let vert = |x: f32| {
+        hover_highlight(
+            egui::Rect::from_min_max(egui::pos2(x, r.min.y), egui::pos2(x, r.max.y)),
+            margin,
+            radius,
+        )
+    };
+    if e.top {
+        svg.push_str(&horiz(r.min.y));
     }
     if e.bottom {
-        svg.push_str(&hover_highlight(
-            egui::Rect::from_min_max(egui::pos2(r.min.x, r.max.y), egui::pos2(r.max.x, r.max.y)),
-            margin,
-            radius,
-        ));
+        svg.push_str(&horiz(r.max.y));
     }
     if e.left {
-        svg.push_str(&hover_highlight(
-            egui::Rect::from_min_max(egui::pos2(r.min.x, r.min.y), egui::pos2(r.min.x, r.max.y)),
-            margin,
-            radius,
-        ));
+        svg.push_str(&vert(r.min.x));
     }
     if e.right {
-        svg.push_str(&hover_highlight(
-            egui::Rect::from_min_max(egui::pos2(r.max.x, r.min.y), egui::pos2(r.max.x, r.max.y)),
-            margin,
-            radius,
-        ));
+        svg.push_str(&vert(r.max.x));
     }
 }
 
@@ -549,17 +439,20 @@ fn marquee_rect(m: egui::Rect, dash: f32, gap: f32, width: f32) -> String {
     )
 }
 
-/// One paste-mode ghost square (the `paste_ghost` screen aid): the
-/// square's own fill and its fill-derived outline (`outline_color`,
-/// R2), both at `PREVIEW_OPACITY` — a clearly translucent preview of
-/// what the paste will place at this spot. The stroke is **solid**,
-/// not dashed like the Add tool's ghost: the ghost shows the exact
-/// final look of the pasted square (the marquee is the dashed cue),
-/// and `rx`/`stroke-width` match a real square's.
-fn paste_ghost_rect(sq: &Rectangle) -> String {
+/// One translucent ghost square — the Add tool's placement preview
+/// (`dashed` true, the dashed cue of a *future* placement) or a
+/// paste-mode ghost (`dashed` false): the square's own fill and its
+/// fill-derived outline (`outline_color`, R2), both at
+/// `PREVIEW_OPACITY`, with a real square's `rx`/`stroke-width`.
+fn ghost_rect(sq: &Rectangle, dashed: bool) -> String {
+    let dash = if dashed {
+        r##" stroke-dasharray="4 3""##
+    } else {
+        ""
+    };
     let r = sq.rect();
     format!(
-        r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" fill-opacity="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}"/>"##,
+        r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" fill-opacity="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}"{dash}/>"##,
         r.min.x,
         r.min.y,
         r.width(),
@@ -573,8 +466,14 @@ fn paste_ghost_rect(sq: &Rectangle) -> String {
     )
 }
 
-/// The squares are plain SVG elements — the app draws nothing itself; the
-/// only pixels come from this string being rasterized by resvg.
+/// The single SVG builder behind [`build_screen_svg`] and the
+/// `file_io` module's `build_save_svg`: the optional grid background,
+/// the placed lines (below the squares), one `<rect>` per square and
+/// the `aids` screen aids on top (draw order: hints → Add ghost → Line
+/// preview → selection → paste ghosts → marquee), with a custom
+/// `viewBox` (the region to rasterize) and raster size. The app draws
+/// nothing itself — the only pixels come from this string being
+/// rasterized by resvg.
 pub(crate) fn build_svg(
     squares: &[Rectangle],
     view: egui::Rect,
@@ -585,14 +484,7 @@ pub(crate) fn build_svg(
         with_grid,
         with_metadata,
         lines,
-        hint,
-        line_hint,
-        preview,
-        pending,
-        preview_line,
-        selection,
-        marquee,
-        paste_ghost,
+        aids,
         routed,
     } = opts;
     // The routes: the caller's cached result when it has one (the screen
@@ -607,22 +499,16 @@ pub(crate) fn build_svg(
         }
     };
     let routed = routed.as_ref();
-    // The hover highlight's margin and corner radius in SVG units:
-    // `HOVER_HIGHLIGHT_MARGIN_PX` / `HOVER_HIGHLIGHT_RADIUS_PX` are
-    // distances in screen pixels, and since the raster is
-    // `RASTER_OVERSAMPLE`× the display size, the display scale
-    // (screen px per SVG unit) is
-    // `pixel_size.x / RASTER_OVERSAMPLE / view.width()` — the pixel
-    // distance in SVG units is the pixel distance divided by that
-    // scale:
-    let hover_margin = HOVER_HIGHLIGHT_MARGIN_PX * RASTER_OVERSAMPLE * view.width() / pixel_size.x;
-    let hover_radius = HOVER_HIGHLIGHT_RADIUS_PX * RASTER_OVERSAMPLE * view.width() / pixel_size.x;
-    // The marquee's dash, gap and stroke width in SVG units — the same
-    // screen-pixel conversion as the hover highlight above, so the
-    // rubber band keeps its look at any zoom:
-    let marquee_dash = MARQUEE_DASH_PX * RASTER_OVERSAMPLE * view.width() / pixel_size.x;
-    let marquee_gap = MARQUEE_GAP_PX * RASTER_OVERSAMPLE * view.width() / pixel_size.x;
-    let marquee_width = MARQUEE_WIDTH_PX * RASTER_OVERSAMPLE * view.width() / pixel_size.x;
+    // The screen-pixel sizes in SVG units: the display scale (screen px
+    // per SVG unit) is `pixel_size.x / RASTER_OVERSAMPLE / view.width()`,
+    // so a pixel distance divides by it — the same conversion for the
+    // hover highlight and the marquee, so both keep their look at any zoom:
+    let to_svg_units = |px: f32| px * RASTER_OVERSAMPLE * view.width() / pixel_size.x;
+    let hover_margin = to_svg_units(HOVER_HIGHLIGHT_MARGIN_PX);
+    let hover_radius = to_svg_units(HOVER_HIGHLIGHT_RADIUS_PX);
+    let marquee_dash = to_svg_units(MARQUEE_DASH_PX);
+    let marquee_gap = to_svg_units(MARQUEE_GAP_PX);
+    let marquee_width = to_svg_units(MARQUEE_WIDTH_PX);
     let mut svg = String::with_capacity(1024 + 112 * squares.len());
     svg.push_str(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.0}" height="{:.0}" viewBox="{:.2} {:.2} {:.2} {:.2}">"#,
@@ -637,13 +523,11 @@ pub(crate) fn build_svg(
         svg.push_str("</metadata>");
     }
     if with_grid {
-        // Grid background (graph paper) — the "empty" canvas at startup:
-        // minor lines every 10 units, major every 50. No base fill rect:
-        // the transparent background lets the panel show through.
-        //
-        // The color literals contain a `"#` sequence, so they must stay
-        // `r##"..."##` raw strings (a plain `"..."` or `r#"..."#` would
-        // terminate early at the first `"#`).
+        // Grid background (graph paper): minor lines every 10 units,
+        // major every 50; no base fill (the transparent background lets
+        // the panel show through). The color literals contain a `"#`
+        // sequence, so they must stay `r##"..."##` raw strings (a `"#`
+        // would terminate early).
         svg.push_str(&format!(
             r##"<path d="{}" fill="none" stroke="#334155" stroke-width="0.35"/>"##,
             grid_line_d(view, 10.0_f32)
@@ -653,49 +537,32 @@ pub(crate) fn build_svg(
             grid_line_d(view, 50.0_f32)
         ));
     }
-    // The placed lines (part of the image — both build flavors): one
-    // routed orthogonal `<polyline>` per line (the `routing` module's
-    // deterministic router: perpendicular exits, 90° bends, the
-    // clearances — 5 units to the rectangle edges, 1 unit between
-    // lines — see that module), drawn before (below) the squares —
-    // a line never covers its endpoints. A line whose endpoint square is
-    // missing (e.g. removed out-of-band) is skipped. An **unroutable**
-    // line (no feasible path — the router found none for any edge pair)
-    // is drawn as the dashed fallback: a straight `<line>` between the
-    // two rectangle centers, below the rectangles — only the part
-    // between the borders shows.
-    // One routing pass for the whole build (every line below is then a
-    // lookup, not a re-route) — or the caller's cached routes:
-    // `let routed = routing::route_all(squares, lines);` when none was
-    // passed (the shadowing `routed` above).
+    // The placed lines (part of the image — both build flavors), drawn
+    // below the squares — a line never covers its endpoints: one routed
+    // `<polyline>` per line (see `routed_line`), the dashed
+    // center-to-center fallback when unroutable, skipped when an
+    // endpoint square is missing.
     for (line, routed) in lines.iter().zip(routed.iter()) {
-        match routed_line(line, routed, squares) {
-            Some(fragment) => svg.push_str(&fragment),
-            None => continue, // a missing endpoint square skips the line
+        if let Some(fragment) = routed_line(line, routed, squares) {
+            svg.push_str(&fragment);
         }
     }
-    // One <rect> per square (later squares paint over earlier ones — SVG
-    // document order). The hovered square (the `hint`) gets the shared
-    // hover highlight — a 50%-opaque `#808080` rect expanded by
-    // `hover_margin` (corner radius `hover_radius`), drawn right after
-    // the square's `<rect>`, i.e. on top: around the square when the
-    // pointer is on its center, one bar per selected edge when it is
-    // near an edge (a press would resize) — so the user sees what a
-    // left press will act on. The Line
-    // tool's pending square (the `pending` option — the first endpoint
-    // of the line the user is placing) is filled with `FILL_PENDING`
-    // instead: a state marker, not a hover case:
+    // One <rect> per square (later squares paint over earlier ones —
+    // SVG document order). The hovered square (see `ScreenAids::hint`)
+    // gets the shared hover highlight right after its `<rect>` (on
+    // top): around the whole square, or one bar per selected edge; the
+    // Line tool's pending square is filled with `FILL_PENDING` instead
+    // (a state marker, not a hover case):
     for sq in squares {
         let r = sq.rect();
-        let hinted = hint.filter(|h| h.id == sq.id);
-        let fill = if pending == Some(sq.id) {
+        let hinted = aids.hint.filter(|h| h.id == sq.id);
+        let fill = if aids.pending == Some(sq.id) {
             hex_rgb(FILL_PENDING)
         } else {
             hex_color(sq.color)
         };
-        // The rect's outline is 30% darker than its own fill (see
-        // `outline_color`) — the hover cue is drawn on top, never a
-        // restyled stroke:
+        // The outline is 30% darker than the fill (see `outline_color`)
+        // — the hover cue is drawn on top, never a restyled stroke:
         svg.push_str(&format!(
             r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" stroke="{}" stroke-width="{:.1}"/>"##,
             r.min.x,
@@ -718,53 +585,27 @@ pub(crate) fn build_svg(
             }
         }
     }
-    // The hovered line (the `line_hint` screen aid — never passed by the
-    // save path): the shared hover highlight *along* the routed line — a
-    // transparent gray `<polyline>` following the line's own points
-    // (see `polyline_hover_highlight`), drawn after the squares — the
-    // lines render below them, so the highlight must come after them to
-    // be visible:
-    let hovered = line_hint.and_then(|hinted_id| lines.iter().position(|l| l.id == hinted_id));
-    if let Some(idx) = hovered {
-        // The highlight follows the routed points — or the fallback
-        // segment (the two centers) for an unroutable line (see
-        // `highlight_points`); a missing endpoint skips it.
-        if let Some(points) = highlight_points(&lines[idx], &routed[idx], squares) {
-            svg.push_str(&polyline_hover_highlight(&points, hover_margin));
-        }
+    // The hovered line's highlight (see `ScreenAids::line_hint`), drawn
+    // after the squares — the lines render below them, so the highlight
+    // must come after them to be visible (the routed points, or the
+    // fallback segment for an unroutable line — see `line_points`):
+    let hovered = aids.line_hint.and_then(|hinted_id| lines.iter().position(|l| l.id == hinted_id));
+    if let Some(idx) = hovered
+        && let Some(points) = line_points(&lines[idx], &routed[idx], squares)
+    {
+        svg.push_str(&polyline_hover_highlight(&points, hover_margin));
     }
-    // Add-tool placement preview (a screen aid — never saved): drawn
-    // after the squares, i.e. on top — a 50%-opacity dashed ghost in the
-    // color the click will place.
-    if let Some(sq) = preview {
-        let r = sq.rect();
-        let fill = hex_color(sq.color);
-        // The ghost shows exactly what a click will place: the fill
-        // plus its derived outline (both at 50% opacity):
-        let stroke = hex_color(outline_color(sq.color));
-        svg.push_str(&format!(
-            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.0}" fill="{}" fill-opacity="{:.2}" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
-            r.min.x,
-            r.min.y,
-            r.width(),
-            r.height(),
-            RX,
-            fill,
-            PREVIEW_OPACITY,
-            stroke,
-            PREVIEW_OPACITY,
-            STROKE_WIDTH
-        ));
+    // The Add tool's placement ghost (see `ScreenAids::preview`): on
+    // top of the squares — exactly what a click will place.
+    if let Some(sq) = aids.preview {
+        svg.push_str(&ghost_rect(&sq, true));
     }
-    // Line-tool preview (a screen aid — never saved): the dashed
-    // preview of the line the next click would commit — the candidate
-    // routed through the same deterministic router against the placed
-    // lines and squares (it shows the route the line will have once
-    // placed), drawn after everything (on top) — the same 50%-opacity
-    // dashed idiom as the Add tool's ghost. A candidate that would be
-    // unroutable previews as the dashed center-to-center fallback. A
-    // missing endpoint rectangle skips the preview.
-    if let Some((from_id, to_id, color)) = preview_line {
+    // The Line tool's preview (see `ScreenAids::preview_line`): the
+    // candidate routed through the same router against the placed lines
+    // and squares (the route it will have once placed), on top, at 50%
+    // opacity — an unroutable candidate previews as the dashed fallback,
+    // a missing endpoint rectangle skips it.
+    if let Some((from_id, to_id, color)) = aids.preview_line {
         // `u32::MAX` as the id: line ids count up from 1
         // (`AddState::next_line_id`), so the candidate cannot collide
         // with a placed line's id in the sort order.
@@ -781,13 +622,9 @@ pub(crate) fn build_svg(
             let color = hex_color(color);
             match &candidate.path {
                 Some(points) => {
-                    let pts: Vec<String> = points
-                        .iter()
-                        .map(|p| format!("{:.2},{:.2}", p.x, p.y))
-                        .collect();
                     svg.push_str(&format!(
                         r##"<polyline points="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
-                        pts.join(" "),
+                        points_attr(points),
                         color,
                         PREVIEW_OPACITY,
                         LINE_WIDTH
@@ -810,43 +647,35 @@ pub(crate) fn build_svg(
             }
         }
     }
-    // The group-selection highlights (a screen aid — never saved): the
-    // same shared hover cue as `hint`/`line_hint`, drawn on top of
-    // everything selected — a rect expanded around the **whole**
-    // selected square (`hover_highlight`, the same margin/radius as
-    // the hint path), a round-capped polyline along the routed points
-    // of each selected line (`polyline_hover_highlight`, the same
-    // routed-points resolution as the line hint — including the
-    // unroutable fallback geometry, and skipping lines with a missing
-    // endpoint). A square that is both hovered and selected simply
-    // gets the same cue twice — harmless, no dedup.
+    // The group-selection highlights (see `ScreenAids::selection`): the
+    // shared hover cue on every selected square (around the **whole**
+    // square) and every selected line (along its routed points — the
+    // same resolution as the line hint). A square that is both hovered
+    // and selected gets the cue twice — harmless, no dedup.
     for sq in squares {
-        if selection.has_rect(sq.id) {
+        if aids.selection.has_rect(sq.id) {
             svg.push_str(&hover_highlight(sq.rect(), hover_margin, hover_radius));
         }
     }
     for (line, routed) in lines.iter().zip(routed.iter()) {
-        if selection.has_line(line.id) {
-            if let Some(points) = highlight_points(line, routed, squares) {
-                svg.push_str(&polyline_hover_highlight(&points, hover_margin));
-            }
+        if aids.selection.has_line(line.id)
+            && let Some(points) = line_points(line, routed, squares)
+        {
+            svg.push_str(&polyline_hover_highlight(&points, hover_margin));
         }
     }
-    // The paste-mode ghosts (a screen aid — never saved): one
-    // translucent rect per copied square at its final position, drawn
-    // after the placed squares (on top) — the group follows the
-    // cursor until the left click commits.
-    if let Some(ghosts) = &paste_ghost {
+    // The paste-mode ghosts (see `ScreenAids::paste_ghost`): one
+    // translucent rect per copied square, on top — the group follows
+    // the cursor until the left click commits.
+    if let Some(ghosts) = &aids.paste_ghost {
         for sq in ghosts {
-            svg.push_str(&paste_ghost_rect(sq));
+            svg.push_str(&ghost_rect(sq, false));
         }
     }
-    // The marquee (rubber band, a screen aid — never saved): drawn
-    // last, on top of everything — the drag's own cue must never hide
-    // under a ghost or a highlight. The two corners come from the raw
-    // drag (press point → current point) and may be in any order (an
-    // up-left drag has them swapped): normalized defensively.
-    if let Some(m) = marquee {
+    // The marquee (rubber band — see `ScreenAids::marquee`): last, on
+    // top of everything. The drag's two corners may come in any order
+    // (an up-left drag has them swapped): normalized defensively.
+    if let Some(m) = aids.marquee {
         let m = egui::Rect::from_two_pos(
             egui::pos2(m.min.x, m.min.y),
             egui::pos2(m.max.x, m.max.y),

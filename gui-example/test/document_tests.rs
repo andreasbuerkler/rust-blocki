@@ -75,12 +75,7 @@ fn add_square_at_places_the_pre_rolled_side_and_rolls_the_next() {
 fn doc_with_three_rects() -> Document {
     let mut doc = Document::new(42);
     for id in 1..=3 {
-        doc.squares.push(Rectangle {
-            id,
-            center: egui::pos2(80.0, 80.0),
-            size: egui::vec2(20.0, 20.0),
-            color: egui::Color32::from_rgb(255, 122, 89),
-        });
+        doc.squares.push(sample_rectangle(id));
     }
     doc
 }
@@ -464,7 +459,7 @@ fn the_clipboard_bbox_center_is_the_shared_paste_anchor() {
     // A single-rect clipboard anchors on the rect's center; a
     // lines-only (rect-less) clipboard has no anchor:
     let single = Clipboard {
-        rects: vec![clip.rects[0].clone()],
+        rects: vec![clip.rects[0]],
         lines: vec![],
     };
     assert_eq!(single.bbox_center(), Some(egui::pos2(0.0, 0.0)));

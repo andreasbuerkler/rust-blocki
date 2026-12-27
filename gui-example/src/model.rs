@@ -21,24 +21,21 @@ pub(crate) const WORLD_MIN: f32 = IMG_SIZE / 2.0 - MAX_VIEW / 2.0; // -240
 
 pub(crate) const WORLD_MAX: f32 = IMG_SIZE / 2.0 + MAX_VIEW / 2.0; // 400
 
-/// A square drawn as a `<rect>` inside the dynamically generated SVG image.
+/// A square drawn as a `<rect>` inside the dynamically generated SVG
+/// image — **not** an egui widget and not drawn with the egui painter:
+/// it only exists in the SVG string (see `build_screen_svg`), and its
+/// pixels come from that string being rasterized (resvg) into the
+/// shared texture. The app only hit-tests the square's screen rect
+/// (no egui claim): a left press on the center moves it, one near an
+/// edge resizes that edge (a corner, both of its edges — see
+/// [`hit_edges`]).
 ///
 /// New squares are added as true squares (equal width and height); an
 /// edge/corner drag can then stretch them into a rectangle — `size`
-/// carries independent width and height.
-///
-/// The square is **not** an egui widget and **not** drawn with the egui
-/// painter: it only exists in the SVG string (see `build_screen_svg`), and its
-/// pixels come from that string being rasterized (resvg) into the shared
-/// texture. The app only hit-tests the square's screen rect against which
-/// edges (or the center) (no egui interaction claim, no pixels, no layout
-/// space) so — with the Select tool active — a left press on the center
-/// moves it and a left press near an edge resizes that edge (a corner,
-/// both of its edges — see [`hit_edges`]).
-///
-/// `PartialEq` is derived so the Add tool's placement preview (a ghost
-/// `Rectangle` in `App::preview`) can be change-detected against the stored
-/// one — the same idiom as `RectangleHint`.
+/// carries independent width and height. `PartialEq` is derived so the
+/// Add tool's placement preview (the ghost `Rectangle`, id `0`) can be
+/// change-detected against the stored one — the same idiom as
+/// `RectangleHint`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Rectangle {
     /// Stable id (identifies the square while it is being dragged).
@@ -225,34 +222,20 @@ impl Selection {
 /// behave the same in every tool.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tool {
-    /// Select & manipulate squares: left-drag the center (move) or the
-    /// outline band (resize).
+    /// Select & manipulate squares: move (center drag) or resize
+    /// (outline-band drag).
     Select,
-    /// Place new squares: a left click on the image adds a square at the
-    /// cursor position in the **Color** tool's selected color (one of
-    /// [`COLOR_CHOICES`]).
+    /// Place new squares at the cursor, in the **Color** tool's
+    /// selected color.
     Add,
-    /// Remove squares and lines: a left click on the image deletes the
-    /// square under the cursor, or a placed line in empty image space —
-    /// the delete target is highlighted on hover with the shared hover
-    /// highlight (a 50%-opaque `#808080` cue on top of the item — a rect
-    /// for a square, a transparent round-capped line following the line
-    /// itself for a line).
+    /// Remove the hovered square or a placed line in empty image space
+    /// (see `ImageView::update_delete`).
     Delete,
-    /// Draw lines between rectangles (add-only — removing a line is the
-    /// Delete tool's job): a left click on one rectangle starts the line,
-    /// a second click on another rectangle connects them with the
-    /// `routing` module's deterministic orthogonal route (a dashed
-    /// center-to-center fallback when no feasible route exists), a click
-    /// on the first rectangle or on empty image space cancels.
+    /// Connect two rectangles with a routed line (see
+    /// `ImageView::update_line`).
     Line,
-    /// Recolor rectangles and lines: a left click on a rectangle or on
-    /// a placed line in empty image space sets it to the currently
-    /// selected color (one of [`COLOR_CHOICES`], picked on the Color
-    /// button's dropdown — see `Buttons::color_menu`); the target (the
-    /// frontmost rectangle under the cursor, or the line under it while
-    /// no rectangle is) is highlighted the same way the Delete tool
-    /// highlights its target (see `ImageView::update_color`).
+    /// Recolor the hovered rectangle — or a placed line in empty image
+    /// space — to the selected color (see `ImageView::update_color`).
     Color,
 }
 

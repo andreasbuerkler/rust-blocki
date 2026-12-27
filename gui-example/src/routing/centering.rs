@@ -91,7 +91,7 @@ pub(crate) fn center_bends(
         // the halfway point is its midpoint, centered by definition.
         return (path.to_vec(), true);
     }
-    let segs: Vec<f32> = (0..n - 1).map(|i| l1(path[i], path[i + 1])).collect();
+    let segs: Vec<f32> = path.windows(2).map(|w| l1(w[0], w[1])).collect();
     let total: f32 = segs.iter().sum();
     let half = total / 2.0_f32;
     if is_centered(path, half) {

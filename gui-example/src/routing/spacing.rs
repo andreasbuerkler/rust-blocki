@@ -81,17 +81,24 @@ pub(crate) fn rule12_holds(
             j += 1;
         }
         let group = &entries[i..j];
-        let n = group.len();
-        let even = group
-            .iter()
-            .enumerate()
-            .all(|(rank, entry)| (entry.3 - (rank + 1) as f32 / (n + 1) as f32).abs() < EPS);
-        if !even {
+        if !group_is_even(group) {
             return false;
         }
         i = j;
     }
     true
+}
+
+/// Is the edge group already on the canonical even spacing? Every rank
+/// sits at the `(rank + 1) / (n + 1)` fraction along the edge (within
+/// [`EPS`]) — equal gaps **and** equal end margins, so a lone connected
+/// line (n = 1) sits at the edge midpoint.
+fn group_is_even(group: &[(u32, usize, u32, f32)]) -> bool {
+    let n = group.len();
+    group
+        .iter()
+        .enumerate()
+        .all(|(rank, entry)| (entry.3 - (rank + 1) as f32 / (n + 1) as f32).abs() < EPS)
 }
 
 /// The rule-12 pass: the lines **connected** to one rectangle edge must
@@ -125,21 +132,14 @@ pub(crate) fn respread_uneven_edges(
             j += 1;
         }
         let group = &entries[i..j];
-        // On the canonical fractions already? Every rank sits at
-        // (rank + 1) / (n + 1) (within [`EPS`]) — a lone connected
-        // line (n = 1) at the edge midpoint.
-        let n = group.len();
-        let even = group
-            .iter()
-            .enumerate()
-            .all(|(rank, entry)| (entry.3 - (rank + 1) as f32 / (n + 1) as f32).abs() < EPS);
-        if !even {
+        // On the canonical fractions already? (see `group_is_even`)
+        if !group_is_even(group) {
             let rect = *rects
                 .iter()
                 .find(|r| r.id == rect_id)
                 .expect("the group key came from the rects");
             for (rank, entry) in group.iter().enumerate() {
-                let fraction = (rank + 1) as f32 / (n + 1) as f32;
+                let fraction = (rank + 1) as f32 / (group.len() + 1) as f32;
                 move_port(layout, lines, rect, edge, entry.2, fraction);
                 changed = true;
             }

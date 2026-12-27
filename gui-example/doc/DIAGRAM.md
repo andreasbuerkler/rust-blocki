@@ -9,6 +9,7 @@ classDiagram
         +update_square_hint(frame: &PointerFrame, img_rect: Rect) void
         +update_add(ui: Ui, img_rect: Rect, tool: Tool, grab: &mut GrabRelease, color: Color32) void
         +clear_line_hint() void
+        +hover_hints(frame: &PointerFrame, img_rect: Rect, menu: Option~egui::Rect~) (Option~RectangleHint>, Vec<RoutedLine~
         +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
         +delete_selected_group() void
         +drop_from_selection(rect_ids: &[u32], line_ids: &[u32]) void
@@ -71,6 +72,7 @@ classDiagram
         +fit_view(img: Rect) f32
         +reraster_if_needed(ui: Ui, raster: Vec2, img_rect: Rect) void
         +marquee_svg_rect(img_rect: Rect) Option~egui::Rect~
+        +marquee_band(m: MarqueeDrag, img_rect: Rect) Rect
         +show_texture(ui: Ui, texture: TextureHandle, img: Rect, aspect: f32, tool_frame: image_view_ToolFrame~'_~) void
         +update_zoom(ui: Ui, canvas: Response, img_rect: Rect, aspect: f32) void
         +reset_view_on_double_click(canvas: Response, aspect: f32, tool: Tool) void
@@ -172,7 +174,7 @@ classDiagram
         -rects: &'a [Rectangle]
         -routed: &'a [(u32, Vec~egui::Pos2~
         -bends: &'a [Rule15Bend]
-        -edge_ports: Vec~((u32, usize), Vec<f32>)~
+        -edge_ports: Vec~EdgePort~
         -segs: Vec~routing_RoutedSeg~
         -frozen: usize
         +new(rects: &'a [Rectangle], routed: &'a [(u32, Vec~egui::Pos2~, bends: &'a [Rule15Bend], frozen: usize) Self
@@ -202,14 +204,7 @@ classDiagram
         -with_grid: bool
         -with_metadata: bool
         -lines: &'a [Line]
-        -hint: Option~RectangleHint~
-        -line_hint: Option~u32~
-        -preview: Option~Rectangle~
-        -pending: Option~u32~
-        -preview_line: Option~(u32, u32, egui::Color32)~
-        -selection: Selection
-        -marquee: Option~egui::Rect~
-        -paste_ghost: Option~Vec<Rectangle>~
+        -aids: ScreenAids
         -routed: Option~&'a [RoutedLine]~
         +screen(aids: ScreenAids, lines: &'a [Line], routed: Option~&'a [RoutedLine]~) Self
         +save(lines: &'a [Line]) Self
@@ -429,9 +424,7 @@ classDiagram
     ScreenAids --> RectangleHint
     ScreenAids --> Rectangle
     ScreenAids --> Selection
-    BuildOptions --> RectangleHint
-    BuildOptions --> Rectangle
-    BuildOptions --> Selection
+    BuildOptions --> ScreenAids
     RectangleHint --> Edges
     DragState ..> RectangleHint
     App --> Window

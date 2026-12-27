@@ -32,9 +32,14 @@ use super::*;
 /// `ModifiersChanged` and `InputState` mirrors).
 fn keys_for(events: Vec<egui::Event>, command: bool) -> (bool, bool, bool) {
     let ctx = egui::Context::default();
-    let mut input = egui::RawInput::default();
-    input.events = events;
-    input.modifiers.command = command;
+    let input = egui::RawInput {
+        events,
+        modifiers: egui::Modifiers {
+            command,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let mut out = (false, false, false);
     let _ = ctx.run(input, |ctx| {
         out = ctx.input(clipboard_keys);

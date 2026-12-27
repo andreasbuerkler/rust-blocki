@@ -456,10 +456,7 @@ impl ImageView {
                 None => {
                     ui.colored_label(
                         egui::Color32::RED,
-                        format!(
-                            "SVG error: {}",
-                            self.render.svg_error.clone().unwrap_or_default()
-                        ),
+                        format!("SVG error: {}", self.render.svg_error.as_deref().unwrap_or_default()),
                     );
                 }
             },
@@ -554,19 +551,26 @@ impl ImageView {
     }
 
     /// The held marquee as an **SVG-units** rect (the [`ScreenAids`]
-    /// marquee), or `None` when no drag is in progress: both screen
-    /// corners are mapped with [`screen_to_svg`] at the current view —
-    /// the drag is stored in screen coordinates (see [`MarqueeDrag`]),
-    /// so a view change mid-drag keeps the band under the pointer. The
-    /// two corners may come in any order (a drag may run in any
-    /// direction); the build normalizes defensively.
+    /// marquee), or `None` when no drag is in progress (see
+    /// [`Self::marquee_band`]).
     fn marquee_svg_rect(&self, img_rect: egui::Rect) -> Option<egui::Rect> {
-        self.interaction.marquee.map(|m| {
-            egui::Rect::from_min_max(
-                screen_to_svg(self.doc.view, img_rect, m.start),
-                screen_to_svg(self.doc.view, img_rect, m.current),
-            )
-        })
+        self.interaction
+            .marquee
+            .map(|m| self.marquee_band(m, img_rect))
+    }
+
+    /// The marquee band as an **SVG-units** rect: both screen corners
+    /// mapped with [`screen_to_svg`] at the current view (the drag is
+    /// stored in screen coordinates, so a view change mid-drag keeps the
+    /// band under the pointer); `Rect::from_min_max` normalizes the
+    /// corner order (a drag may run in any direction). Shared by the
+    /// screen aid ([`Self::marquee_svg_rect`]) and the release selection
+    /// (`update_marquee` in `tools`).
+    fn marquee_band(&self, m: MarqueeDrag, img_rect: egui::Rect) -> egui::Rect {
+        egui::Rect::from_min_max(
+            screen_to_svg(self.doc.view, img_rect, m.start),
+            screen_to_svg(self.doc.view, img_rect, m.current),
+        )
     }
 
     /// Show the rasterized texture at the image size (rectangular,
@@ -596,8 +600,6 @@ impl ImageView {
         let v1 = (self.doc.view.max.y - self.render.rendered.min.y) / self.render.rendered.height();
         let uv_rect = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
 
-        // Show the texture at the image size (rectangular, following the
-        // window's shape — see `image_rect`), cropped to the current view.
         let img_response = ui.add(
             egui::Image::new(&texture)
                 .fit_to_exact_size(img.size())

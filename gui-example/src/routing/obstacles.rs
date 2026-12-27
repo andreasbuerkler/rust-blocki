@@ -8,7 +8,7 @@ use eframe::egui;
 use super::consts::{EPS, LINE_CLEARANCE, RECT_CLEARANCE};
 use super::geometry::{seg_near_rect, seg_seg_distance};
 use super::ports::Port;
-use super::rule15::{Rule15Bend, exit_of, port_coord_on};
+use super::rule15::{EdgePort, Rule15Bend, exit_of, port_coord_on};
 use crate::model::Rectangle;
 
 /// The obstacle set one line is routed against: every rectangle (rule 6:
@@ -47,7 +47,7 @@ pub(crate) struct Obstacles<'a> {
     /// pair only; the distances of non-neighbouring members follow from the
     /// equal neighbouring gaps, rule 12). Built once here (the routed list
     /// only grows), the candidate line's own port is checked against it.
-    pub(crate) edge_ports: Vec<((u32, usize), Vec<f32>)>,
+    pub(crate) edge_ports: Vec<EdgePort>,
     /// The routed polylines flattened into their segments, each with
     /// its AABB — the [`seg_clear`] pre-filter (see there).
     segs: Vec<RoutedSeg>,
@@ -92,7 +92,7 @@ impl<'a> Obstacles<'a> {
         frozen: usize,
     ) -> Self {
         let mut segs = Vec::new();
-        let mut edge_ports: Vec<((u32, usize), Vec<f32>)> = Vec::new();
+        let mut edge_ports: Vec<EdgePort> = Vec::new();
         for (_, poly) in routed {
             for w in poly.windows(2) {
                 let (a, b) = (w[0], w[1]);
