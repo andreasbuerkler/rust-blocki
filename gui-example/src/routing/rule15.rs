@@ -7,7 +7,7 @@
 use eframe::egui;
 
 use super::RoutedLine;
-use super::consts::{EPS, LINE_CLEARANCE};
+use super::consts::EPS;
 use super::geometry::l1;
 use super::obstacles::Obstacles;
 use crate::model::Rectangle;
@@ -555,15 +555,19 @@ fn rule15_frame_verdict(facing: f32, spacings: &[f32]) -> (bool, usize) {
 /// many frames couple).
 ///
 /// The degenerate guard is read **in the frame**: the two bends' frame
-/// incoming runs closer than [`super::LINE_CLEARANCE`] apart stay exempt — the
-/// decision that survives scrutiny: such runs are not parallel bundle
-/// runs at a bundle spacing but staggered, non-bundled segments (only
-/// those can sit that close), and the collinear case (distance zero)
-/// would make "keeping" the spacing force the two bends to coincide —
-/// which the line clearances already forbid. Read in the frame (not the
-/// stored walk), the guard is direction-invariant like everything else —
-/// and it no longer hides a compression: the saved picture's 0.63 pair
-/// (lines 4/1 at rect 3's top) has its frame incoming runs a full
+/// incoming runs **essentially coincident** (same orientation, offsets
+/// within [`super::EPS`]) stay exempt — "keeping" the spacing would then
+/// force the two bends to coincide, an unsatisfiable reading. The
+/// threshold is the coincidence epsilon, **not** the line clearance:
+/// under the clarified rule 5 (the minimum applies only between lines
+/// that do not belong to the same bundle), same-bundle lines may sit
+/// arbitrarily close — their spacing is rule 15's bundle spacing — so
+/// "closer than the line clearance" no longer characterizes staggered,
+/// non-bundled segments; a clearance-sized threshold would exempt
+/// exactly the dense bundles this rule governs. Read in the frame (not
+/// the stored walk), the guard is direction-invariant like everything
+/// else — and it no longer hides a compression: the saved picture's 0.63
+/// pair (lines 4/1 at rect 3's top) has its frame incoming runs a full
 /// spacing apart, so the guard passes and the 0.63 facing is judged
 /// (illegal — the stored-walk read had the guard firing on the 0.63
 /// incoming-run separation and exempting the pair).
@@ -603,9 +607,11 @@ pub(crate) fn rule15_pair_verdict(
         }
         let (qa, ba) = (rule15_frame_of(q, i), rule15_frame_of(b, j));
         // The degenerate guard, read in the frame: the two bends' frame
-        // incoming runs closer than the line clearance — exempt.
+        // incoming runs essentially coincident — exempt (see the
+        // function docs: the threshold is the coincidence epsilon, not
+        // the line clearance — same-bundle lines may sit that close).
         if qa.in_horiz == ba.in_horiz
-            && (qa.in_offset - ba.in_offset).abs() < LINE_CLEARANCE - EPS
+            && (qa.in_offset - ba.in_offset).abs() < EPS
         {
             continue;
         }

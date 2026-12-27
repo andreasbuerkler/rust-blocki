@@ -59,8 +59,9 @@ pub(crate) struct Grid {
     /// the intersection — not inside any rectangle and at least
     /// [`super::RECT_CLEARANCE`] from every rectangle edge (the
     /// Euclidean-distance read, rules 6/14) and at least
-    /// [`super::LINE_CLEARANCE`] from every routed polyline
-    /// ([`super::Obstacles::point_clear`]).
+    /// [`super::LINE_CLEARANCE`] from every routed polyline — the
+    /// candidate's same-bundle lines keeping [`super::clearance_to`]'s
+    /// clearance instead ([`super::Obstacles::point_clear`]).
     pub(crate) passable: Vec<bool>,
 }
 
@@ -68,8 +69,15 @@ impl Grid {
     /// Build the grid for the run between the two stub tips: `required`
     /// carries the tip (and port) coordinates that must survive the
     /// filtering, `obs` the obstacles whose ± clearance coordinates join
-    /// the candidates.
-    pub(crate) fn new(tips: [(egui::Pos2, egui::Pos2); 2], obs: &Obstacles<'_>) -> Self {
+    /// the candidates, `exempt` the candidate's same-bundle routed line
+    /// ids ([`super::Obstacles::bundle_mates`]) — their segments keep
+    /// [`super::clearance_to`]'s clearance in the per-node passability
+    /// read instead of the rule-5 minimum.
+    pub(crate) fn new(
+        tips: [(egui::Pos2, egui::Pos2); 2],
+        obs: &Obstacles<'_>,
+        exempt: &[u32],
+    ) -> Self {
         // The candidate + required coordinates.
         let mut xs: Vec<(f32, bool)> = Vec::new();
         let mut ys: Vec<(f32, bool)> = Vec::new();
@@ -188,7 +196,7 @@ impl Grid {
         for (yi, &y) in ys.iter().enumerate() {
             for (xi, &x) in xs.iter().enumerate() {
                 let p = egui::pos2(x, y);
-                passable[yi * xs.len() + xi] = obs.point_clear(p);
+                passable[yi * xs.len() + xi] = obs.point_clear(p, exempt);
             }
         }
         Self { xs, ys, passable }

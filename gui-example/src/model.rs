@@ -61,10 +61,12 @@ impl Rectangle {
 /// of the rectangles with ids `from` and `to`, resolved at render time
 /// by the [`crate::routing`] module — a deterministic orthogonal route
 /// (perpendicular exits, 90° bends, 5-unit clearances to rectangle
-/// edges and 1-unit clearances between lines; several lines sharing an
-/// edge leave through evenly spaced slots). Moving or deleting an endpoint rectangle moves
-/// or removes the line (the route is derived from the geometry, never
-/// stored). The line is drawn inside the SVG (below the rectangles) in
+/// edges and between lines that do **not** belong to the same bundle —
+/// same-bundle mates keep rule 15's bundle spacing; several lines
+/// sharing an edge leave through evenly spaced slots). Moving or
+/// deleting an endpoint rectangle moves or removes the line (the route
+/// is derived from the geometry, never stored). The line is drawn
+/// inside the SVG (below the rectangles) in
 /// its own color ([`color`]), is never an egui widget, and is saved with
 /// the document (the `<metadata>` JSON carries the two endpoint ids and
 /// the color, see `file_io::svg_metadata`).

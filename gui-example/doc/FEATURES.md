@@ -642,8 +642,11 @@ a button.
   5-unit clearances to rectangle edges — and no bend within 5 units of
   any rectangle edge — the path **simple** (rule 16: a route never
   crosses or touches itself, its own stubs included — the hard
-  constraint the A* search and every validator enforce), 1-unit
-  clearances between lines, the lines
+  constraint the A* search and every validator enforce), 5-unit
+  clearances between lines that do not belong to the same bundle
+  (rule 5's same-bundle exemption: mates sharing a `(rectangle,
+  edge)` exit keep rule 15's bundle spacing and rule 4's
+  no-touching floor only), the lines
   connected to one edge evenly spaced on it (rule 12 — a hard rule, the
   dashed fallback of rule 11 on an edge whose canonical placement rule
   15 blocks), the returned arrangement the best the router finds —
@@ -710,8 +713,11 @@ a button.
   route did not have. The exemptions are read per facing, not
   blanket: non-parallel after-runs (rules 5/6 govern their distance)
   and the frame degeneracy guard (the two bends' frame incoming runs
-  closer than the line clearance — staggered, non-bundled segments;
-  read in the frame, the guard no longer hides a compression) leave
+  essentially coincident — within the coincidence epsilon, a
+  degenerate frame rather than a readable facing; the threshold used
+  to be the line clearance, but same-bundle lines may sit that close
+  — rule 5 exempts them and rule 15's spacing governs; read in the
+  frame, the guard no longer hides a compression) leave
   the pair alone. The departure count (`rule15_departures_of`) counts
   the outcome-2 **and** the illegal pairs — a conservative signal, so
   a picture the strengthened rule rejects never reads as dep-free —

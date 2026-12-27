@@ -157,7 +157,7 @@ classDiagram
         -xs: Vec~f32~
         -ys: Vec~f32~
         -passable: Vec~bool~
-        +new(tips: Pos2); 2], obs: &Obstacles~'_~) Self
+        +new(tips: Pos2); 2], obs: &Obstacles~'_~, exempt: &[u32]) Self
         +node_at(p: Pos2) Option~usize~
         +point_of(id: usize) Pos2
     }
@@ -184,12 +184,14 @@ classDiagram
         -segs: Vec~routing_RoutedSeg~
         -frozen: usize
         +new(rects: &'a [Rectangle], routed: &'a [(u32, Vec~egui::Pos2~, bends: &'a [Rule15Bend], frozen: usize) Self
-        +seg_clear(p: Pos2, q: Pos2) bool
-        +point_clear(p: Pos2) bool
-        +stub_clear(port: &Port, exit_rect: u32) bool
+        +bundle_mates(exits: &[(u32, usize); 2]) Vec~u32~
+        +seg_clear(p: Pos2, q: Pos2, exempt: &[u32]) bool
+        +point_clear(p: Pos2, exempt: &[u32]) bool
+        +stub_clear(port: &Port, exit_rect: u32, exempt: &[u32]) bool
         +rect(id: u32) Option~&Rectangle~
     }
     class routing_RoutedSeg {
+        -id: u32
         -a: Pos2
         -b: Pos2
         -x0: f32

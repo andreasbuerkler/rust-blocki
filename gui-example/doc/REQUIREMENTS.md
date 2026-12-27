@@ -181,12 +181,17 @@ its own rule 5. The numbering of the rules is unchanged, so every
   to fulfill it — the constraint only breaks ties between routes of
   equal length **and** equal bend count (rule 13).
 - **Rule 4** — Lines shall not cross each other.
-- **Rule 5** — Lines shall keep a minimum distance of 1 unit between
-  any two **routed** lines (Euclidean segment-to-segment distance).
-  Unroutable dashed lines (rule 11) are exempt on both sides; within
-  a bundle, rule 15's spacing governs the members' mutual distance.
-  If the minimum distance is violated, the line shall fall back to
-  unroutable — it is drawn as rule 11's dashed line.
+- **Rule 5** — Lines shall keep a minimum distance of 5 units between
+  any two **routed** lines that do **not** belong to the same bundle
+  (Euclidean segment-to-segment distance). The same-bundle exemption
+  (the user's clarification): lines belonging to the same bundle —
+  sharing at least one `(rectangle, edge)` exit, rule 15's bundle
+  definition — need no minimum spacing, because their spacing is
+  defined by rule 15's bundle spacing; only rule 4's no-crossing /
+  no-touching floor still binds them. Unroutable dashed lines (rule
+  11) are exempt on both sides. If the minimum distance is violated,
+  the line shall fall back to unroutable — it is drawn as rule 11's
+  dashed line.
 - **Rule 6** — Lines shall not cross rectangle edges and shall keep a
   minimum distance of 5 units to rectangle edges. The one exception is
   the connecting stub: the line shall touch its own rectangle's edge
@@ -283,8 +288,9 @@ its own rule 5. The numbering of the rules is unchanged, so every
   no bundle), independent of which end is `from` (rule 10): the bundle
   and every distance below are read off the finished shape, never off
   the walk direction. Lines within a bundle are routed parallel with
-  equal distance as long as rules 4/5/6 (no crossing, line clearance,
-  rectangle clearance) allow — rule 15 has priority over rule 7: the
+  equal distance as long as rules 4/6 (no crossing, rectangle
+  clearance) allow — rule 5's minimum does not bind same-bundle lines
+  (the exemption) — rule 15 has priority over rule 7: the
   equal parallel spacing is never relaxed to shorten a route; if one
   line of the bundle bends in a different direction, the **other**
   lines keep the parallel routing

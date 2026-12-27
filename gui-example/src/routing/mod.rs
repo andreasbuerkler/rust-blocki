@@ -68,8 +68,11 @@
 //!    The fixed expansion order with a total tie-break makes the whole
 //!    routing deterministic (no greedy fallback, no randomness).
 //!    Already-routed lines and the rectangles are obstacles: a path may
-//!    not come within [`LINE_CLEARANCE`] of any other line (rule 5) or
-//!    within [`RECT_CLEARANCE`] of any rectangle edge (rule 6 — the
+//!    not come within [`LINE_CLEARANCE`] of any other line (rule 5 — the
+//!    minimum applies only between lines that do **not** belong to the
+//!    same bundle: same-bundle mates keep rule 15's bundle spacing and
+//!    rule 4's no-crossing/no-touching only) or within
+//!    [`RECT_CLEARANCE`] of any rectangle edge (rule 6 — the
 //!    connecting stub is exempt from its *own* rectangle's clearance
 //!    zone, rule 1), and may never cross one; no bend sits within
 //!    [`RECT_CLEARANCE`]
@@ -237,7 +240,7 @@ pub(crate) use geometry::{
     unit_axis,
 };
 pub(crate) use grid::{Grid, Key};
-pub(crate) use obstacles::{Obstacles, seg_poly_clear};
+pub(crate) use obstacles::{Obstacles, clearance_to, seg_poly_clear};
 pub(crate) use ports::{LinePorts, Port, PortChoice, PortLayout, edge_normal, fraction_along};
 pub(crate) use pipeline::{
     CONVERGENCE_ROUNDS, MAX_ROUTING_PASSES, RouteBest, consider, find_center, line_components,

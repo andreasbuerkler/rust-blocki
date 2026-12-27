@@ -258,6 +258,12 @@ fn astar_search(
         walks,
     } = sc;
     let mut heap = std::collections::BinaryHeap::new();
+    // The candidate's same-bundle routed lines — rule 5's exemption: the
+    // rule-5 minimum applies only between lines that do not belong to
+    // the same bundle (their spacing is rule 15's bundle spacing, they
+    // keep rule 4 only: no crossing, no touching). Computed once per
+    // search; every hop's obstacle read passes it.
+    let mates = obs.bundle_mates(q_exits);
     // Rule 16 (the search half): the simplicity test of the candidate
     // hops — the two stubs (port → tip) as segments and the cached
     // walk-segment lists of the closed states (filled at the pop, the
@@ -459,7 +465,7 @@ fn astar_search(
             // empty hop, always clear.)
             let m = if k == 0 {
                 0
-            } else if obs.seg_clear(p, grid.point_of(node_at(k).unwrap())) {
+            } else if obs.seg_clear(p, grid.point_of(node_at(k).unwrap()), &mates) {
                 k
             } else {
                 // Binary search the last clear step of the monotone
@@ -467,7 +473,7 @@ fn astar_search(
                 let (mut lo, mut hi) = (0_i64, k);
                 while lo < hi {
                     let mid = (lo + hi + 1) / 2;
-                    if obs.seg_clear(p, grid.point_of(node_at(mid).unwrap())) {
+                    if obs.seg_clear(p, grid.point_of(node_at(mid).unwrap()), &mates) {
                         lo = mid;
                     } else {
                         hi = mid - 1;

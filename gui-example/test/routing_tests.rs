@@ -882,6 +882,52 @@ fn assert_all_simple(routed: &[RoutedLine]) {
     }
 }
 
+/// Do the two paths' ports share a `(rectangle, edge)` — the
+/// same-bundle test of [`crate::routing::Obstacles::bundle_mates`]'s
+/// scope (a shared exit makes the two lines bundle members: rule 15's
+/// bundle spacing governs their mutual distance, rule 5's minimum is
+/// waived for them — the user's clarification).
+fn paths_share_exit(pi: &[egui::Pos2], pj: &[egui::Pos2], squares: &[Rectangle]) -> bool {
+    let exits_of = |p: &[egui::Pos2]| -> Vec<(u32, usize)> {
+        [p[0], p[p.len() - 1]]
+            .iter()
+            .filter_map(|q| exit_of(*q, squares))
+            .collect()
+    };
+    let (ei, ej) = (exits_of(pi), exits_of(pj));
+    ei.iter().any(|e| ej.contains(e))
+}
+
+/// The rule-5 pairwise clearance between two routed paths: every pair of
+/// segments at least [`LINE_CLEARANCE`] apart between lines of
+/// **different** bundles — and rule 4's no-crossing/no-touching floor
+/// (distance ≥ [`EPS`]) between **same-bundle** lines (the pairs whose
+/// ports share a `(rectangle, edge)`: rule 5's minimum is waived for
+/// them, their spacing is rule 15's bundle spacing). `None` when the
+/// pair is clear, a description of the first violation otherwise.
+fn pairwise_clearance(
+    pi: &[egui::Pos2],
+    pj: &[egui::Pos2],
+    squares: &[Rectangle],
+) -> Option<String> {
+    let mates = paths_share_exit(pi, pj, squares);
+    let need = if mates { EPS } else { LINE_CLEARANCE - EPS };
+    for w1 in pi.windows(2) {
+        for w2 in pj.windows(2) {
+            let d = seg_seg_distance(w1[0], w1[1], w2[0], w2[1]);
+            if d < need {
+                return Some(format!(
+                    "segments {:?} / {:?} at distance {d:.3} < {need}{}",
+                    (w1[0], w1[1]),
+                    (w2[0], w2[1]),
+                    if mates { " (same-bundle mates: rule 4's floor)" } else { "" }
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// The path's first point lies on one of `r`'s edges and the first
 /// segment leaves perpendicular to it (along the edge's outward normal).
 fn assert_exits_perpendicular(path: &[egui::Pos2], r: &Rectangle) {
@@ -1159,22 +1205,18 @@ fn parallel_lines_keep_the_clearance_and_equal_port_spacing() {
             path[0].y
         );
     }
-    // Pairwise clearance between the routed paths:
+    // Pairwise clearance between the routed paths (rule 5 — these three
+    // lines are all same-bundle mates, sharing both endpoint rects'
+    // edges, so rule 4's no-touching floor binds instead of the 5-unit
+    // minimum):
     for i in 0..routed.len() {
         for j in (i + 1)..routed.len() {
             let (pi, pj) = (
                 routed[i].path.as_ref().unwrap(),
                 routed[j].path.as_ref().unwrap(),
             );
-            for wi in pi.windows(2) {
-                for wj in pj.windows(2) {
-                    assert!(
-                        seg_seg_distance(wi[0], wi[1], wj[0], wj[1]) >= LINE_CLEARANCE - EPS,
-                        "lines {} and {} come closer than the clearance",
-                        routed[i].id,
-                        routed[j].id
-                    );
-                }
+            if let Some(v) = pairwise_clearance(pi, pj, &[a, b]) {
+                panic!("lines {} and {}: {v}", routed[i].id, routed[j].id);
             }
         }
     }
@@ -1526,15 +1568,15 @@ fn a_crossing_line_detours_around_the_first_routed_line() {
     // A-B detours around it — longer than the straight 140:
     assert!(path_length(p1) > 140.0, "A-B should detour: {:?}", p1);
     // No two segments of the two lines cross, and they keep the
-    // clearance:
+    // clearance (rule 5 — the lines share no `(rectangle, edge)`, so
+    // they are no same-bundle mates and the 5-unit minimum binds):
     for w1 in p1.windows(2) {
         for w2 in p2.windows(2) {
             assert!(!segs_cross(w1[0], w1[1], w2[0], w2[1]), "the lines cross");
-            assert!(
-                seg_seg_distance(w1[0], w1[1], w2[0], w2[1]) >= LINE_CLEARANCE - EPS,
-                "the lines come closer than the clearance"
-            );
         }
+    }
+    if let Some(v) = pairwise_clearance(p1, p2, &squares) {
+        panic!("{v}");
     }
 }
 
@@ -1590,8 +1632,25 @@ fn the_dense_squares_svg_scene_routes_every_line_well_formed() {
     // length-optimal route for that placement: the port-to-port
     // Manhattan plus the stubs), and lines 2/3 shift their bend columns
     // a hair; the picture stays canonical, dep-free (`rule15_problem`
-    // clean, `rule15_departures_of` 0) and every line stays routable:
-    let caps = [50.1, 36.0, 54.0, 58.1, 42.6, 83.4];
+    // clean, `rule15_departures_of` 0) and every line stays routable.
+    // The recorded change (v0.3.29 — rule 5's minimum 1 → 5 units, the
+    // same-bundle exemption): the 5-unit line clearance and the stubs'
+    // formula (`STUB = RECT_CLEARANCE + LINE_CLEARANCE` → 10, the tips
+    // 4 units further out) re-shaped the picture — the caps re-recorded
+    // to the new near-optimal lengths (measured 51.27 / 35.80 / 55.15 /
+    // 57.95 / 42.47 / 55.16): line 1's corridor widens past the old
+    // cap, line 6 leaves rect a's bottom edge (the v0.3.18 picture) and
+    // returns to the a-right → c-left corridor — 55.16 against the old
+    // 83.20. The exemption carries the picture: rect a's right and
+    // rect c's left edges each host three ports (lines 1/3/6 and
+    // 2/3/6) at rule 12's canonical 4.01 spacing — **below** rule 5's
+    // 5-unit minimum, legal only because the same-bundle mates keep
+    // rule 15's spacing (the cluster {1,2,3,6}: b-top ties 1/2, a-right
+    // ties 1/3/6, c-left ties 2/3/6; the twins 3/6 share both ends'
+    // edges) — while lines 4/5 stand alone on their edges (b-left/
+    // a-bottom, b-right/c-bottom) and keep the 5 units against
+    // everyone:
+    let caps = [52.5, 36.8, 56.5, 59.5, 43.5, 56.5];
     for (i, (r, cap)) in routed.iter().zip(caps).enumerate() {
         let len = path_length(r.path.as_ref().unwrap());
         assert!(len <= cap, "line {} too long: {len:.2} > {cap}", i + 1);
@@ -1615,17 +1674,16 @@ fn the_dense_squares_svg_scene_routes_every_line_well_formed() {
         let path = r.path.as_ref().unwrap();
         assert_ends_perpendicular(path, from, to);
     }
-    // No two lines cross or come closer than the clearance:
+    // No two lines come closer than the rule-5 clearance — except the
+    // same-bundle mates (the cluster {1,2,3,6} — a-right/c-left carry
+    // three ports at rule 12's canonical 4.01 spacing, below rule 5's
+    // minimum: rule 15's spacing governs the mates, rule 4's
+    // no-touching floor binds; lines 4/5 are no mates and keep the 5
+    // units against everyone):
     for i in 0..paths.len() {
         for j in (i + 1)..paths.len() {
-            for w1 in paths[i].windows(2) {
-                for w2 in paths[j].windows(2) {
-                    let d = seg_seg_distance(w1[0], w1[1], w2[0], w2[1]);
-                    assert!(
-                        d >= LINE_CLEARANCE - EPS,
-                        "lines {i} and {j} come closer than the clearance: {d:.3}"
-                    );
-                }
+            if let Some(v) = pairwise_clearance(paths[i], paths[j], &squares) {
+                panic!("lines {i} and {j}: {v}");
             }
         }
     }
@@ -1747,9 +1805,9 @@ fn the_rule_12_spacing_survives_a_contested_edge() {
 /// same-line or degenerate pair, the pair not neighbouring on any shared
 /// edge, no facing read in a frame (non-parallel runs, the twins bending
 /// together, non-overlapping band pairs), and the degenerate guard read
-/// **in the frame** (the two bends' frame incoming runs closer than
-/// [`LINE_CLEARANCE`]). Returns a description of the first violation
-/// found, if any.
+/// **in the frame** (the two bends' frame incoming runs essentially
+/// coincident — within [`EPS`], the mirror of the source guard). Returns
+/// a description of the first violation found, if any.
 fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String> {
     // The bends of every routed line, tagged with the line id:
     let mut all: Vec<(u32, Rule15Bend)> = Vec::new();
@@ -1828,11 +1886,12 @@ fn rule15_problem(routed: &[RoutedLine], squares: &[Rectangle]) -> Option<String
                 let qa = mirror_frame_of(q, ii);
                 let ba = mirror_frame_of(b, jj);
                 // The degenerate guard, read in the frame: the two
-                // bends' frame incoming runs closer than the line
-                // clearance — exempt (staggered, non-bundled segments).
-                if qa.in_horiz == ba.in_horiz
-                    && (qa.in_offset - ba.in_offset).abs() < LINE_CLEARANCE - EPS
-                {
+                // bends' frame incoming runs essentially coincident —
+                // exempt (the mirror of the source guard: the threshold
+                // is the coincidence epsilon, not the line clearance —
+                // same-bundle lines may sit that close, their spacing
+                // is rule 15's bundle spacing).
+                if qa.in_horiz == ba.in_horiz && (qa.in_offset - ba.in_offset).abs() < EPS {
                     continue;
                 }
                 // The facing — exempt when neither read applies:
@@ -2647,16 +2706,12 @@ fn the_squares_svg_scene_routes_every_line_canonically() {
     }
     for i in 0..paths.len() {
         for j in (i + 1)..paths.len() {
-            for w1 in paths[i].windows(2) {
-                for w2 in paths[j].windows(2) {
-                    let d = seg_seg_distance(w1[0], w1[1], w2[0], w2[1]);
-                    assert!(
-                        d >= LINE_CLEARANCE - EPS,
-                        "lines {} and {} come closer than the clearance: {d:.3}",
-                        lines[i].id,
-                        lines[j].id
-                    );
-                }
+            // Rule 5 — except the same-bundle mates (the pairs whose
+            // ports share a `(rectangle, edge)` exit — computed per
+            // pair from the paths: rule 15's spacing governs their
+            // distance, rule 4's no-touching floor binds):
+            if let Some(v) = pairwise_clearance(paths[i], paths[j], &squares) {
+                panic!("lines {} and {}: {v}", lines[i].id, lines[j].id);
             }
         }
     }
@@ -2910,7 +2965,19 @@ fn the_squares_svg_staircase_scene_keeps_the_rule_15_spacing() {
     // 98.47 right-side route (rect-6-right → rect-5-right) instead of
     // the 150.47 over-the-top one. Every route is simple; the picture
     // stays rule-12-clean, `rule15_problem` None and dep-free.
-    const GOLDEN: &str = "1:-5.21,16.22 -5.21,56.14 20.60,56.14|2:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -10.55,42.35 -10.55,61.49 20.60,61.49|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:0.15,8.18 28.62,8.18 28.62,50.80";
+    //
+    // The v0.3.29 recorded change (rule 5's minimum 1 → 5 units — the
+    // user's clarification: the minimum applies only between lines that
+    // do **not** belong to the same bundle; same-bundle mates keep rule
+    // 15's spacing and rule 4's no-touching floor only — and `STUB =
+    // RECT_CLEARANCE + LINE_CLEARANCE` follows to 10, the stub tips 4
+    // units further out): the stub tips and the grid's hug coordinates
+    // moved, so line 2's right-side Z bends at the new column 196.51
+    // (was 192.51) and line 6 gains the stub-tip jog (the 124.22
+    // column) the old 6-unit stub never produced. Lines 1/3/4/5/7/8
+    // keep their routes; the picture stays rule-12-clean,
+    // `rule15_problem` None, every route simple and dep-free.
+    const GOLDEN: &str = "1:-5.21,16.22 -5.21,56.14 20.60,56.14|2:150.25,7.90 196.51,7.90 196.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -10.55,42.35 -10.55,61.49 20.60,61.49|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 124.22,7.90 124.22,13.66 127.54,13.66 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:0.15,8.18 28.62,8.18 28.62,50.80";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3084,7 +3151,23 @@ fn the_saved_squares_svg_scene_routes_canonically() {
     // 98.47 right-side route (rect-6-right → rect-5-right), and every
     // route is simple. Lines 1/3/4/5/6/7/8 are unchanged; the scene
     // stays dep-free and rule-12/15-clean.
-    const GOLDEN: &str = "1:0.15,8.18 23.38,8.18 23.38,15.66|2:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:23.38,31.69 23.38,37.69 -5.23,37.69 -5.23,42.35 -23.98,42.35|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-5.21,16.22 -5.21,23.67 15.36,23.67";
+    //
+    // The v0.3.29 recorded change (rule 5's minimum 1 → 5 units — the
+    // same-bundle exemption — and `STUB = RECT_CLEARANCE + LINE_CLEARANCE`
+    // → 10, the stub tips 4 units further out): the blue component
+    // re-forms. Line 1's old 2-bend Z (the 23.38 column) no longer
+    // regenerates — it runs the 4-bend staircase via the 15.50 column
+    // and the 5.66 row. Line 5 left rect 1's top edge (where it bundled
+    // with line 8 at 5.36 spacing) for rect 1's **left** edge and rect
+    // 2's **bottom**, so line 8 stands alone on rect 1's top (its port
+    // respreads to the middle, −7.89) and line 4 alone on rect 2's
+    // right (port respread to 39.67); line 4 re-shapes around the new
+    // corridor (the 3.69 column, the 39.67 row) and line 8 gains the
+    // 26.22 row. Line 2's stub-tip column moves 192.51 → 196.51 and
+    // line 6 gains the stub-tip jog (the 124.22 column, the 13.66 row).
+    // Lines 3/7 unchanged; the scene stays dep-free, rule-12/15-clean,
+    // every route simple.
+    const GOLDEN: &str = "1:0.15,8.18 15.50,8.18 15.50,5.66 23.38,5.66 23.38,15.66|2:150.25,7.90 196.51,7.90 196.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:23.38,31.69 23.38,41.69 3.69,41.69 3.69,39.67 -23.98,39.67|5:-15.93,8.18 -31.99,8.18 -31.99,31.66|6:134.22,7.90 124.22,7.90 124.22,13.66 127.54,13.66 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-7.89,16.22 -7.89,26.22 0.01,26.22 0.01,23.67 15.36,23.67";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3308,7 +3391,21 @@ fn the_disk_squares_svg_scene_routes_every_line() {
     // 98.47 right-side route (rect-6-right → rect-5-right) instead of
     // the 150.47 over-the-top one. Every route is simple; the no-
     // departure pin above still holds.
-    const GOLDEN: &str = "1:0.15,8.18 6.15,8.18 6.15,73.54 -1.20,73.54|2:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -9.21,42.35 -9.21,65.53|5:-7.89,16.22 -7.89,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-15.93,8.18 -45.01,8.18 -45.01,73.54 -17.23,73.54";
+    //
+    // The v0.3.29 recorded change (rule 5's minimum 1 → 5 units — the
+    // same-bundle exemption — and `STUB = RECT_CLEARANCE + LINE_CLEARANCE`
+    // → 10, the stub tips 4 units further out): the search settles on a
+    // different edge assignment for the twins 1/8 — line 1 now leaves
+    // rect 1's **top** edge (bundling with line 5 at 5.36 spacing) and
+    // arrives on rect 3's **bottom** (mates with line 4 at 5.35), while
+    // line 8 takes the old rect-1-right → rect-3-right pair (its column
+    // is the 10.15 stub tip; its rect-1 port stands where line 1's used
+    // to). Line 5's rect-1-top port respreads (−10.57) and line 4's
+    // rect-3-bottom arrival respreads (−11.89). Line 2's stub-tip column
+    // moves 192.51 → 196.51 and line 6 gains the stub-tip jog (the
+    // 124.22 column, the 13.66 row). Lines 3/7 unchanged; the scene
+    // stays dep-free, rule-12/15-clean, every route simple.
+    const GOLDEN: &str = "1:-5.21,16.22 -5.21,42.36 -6.54,42.36 -6.54,65.53|2:150.25,7.90 196.51,7.90 196.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -11.89,42.35 -11.89,65.53|5:-10.57,16.22 -10.57,37.00 -23.98,37.00|6:134.22,7.90 124.22,7.90 124.22,13.66 127.54,13.66 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:0.15,8.18 10.15,8.18 10.15,73.54 -1.20,73.54";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3546,7 +3643,20 @@ fn the_error_class_staircase_scene_keeps_its_bundles() {
     // red-component shift (the saved scene's note). The sheared baseline
     // staircase stays gone; the scene is dep-free (the pin above),
     // rule-15-clean and every route simple.
-    const GOLDEN: &str = "1:0.15,8.18 6.15,8.18 6.15,53.70 -18.35,53.70|2:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-40.01,39.67 -46.01,39.67 -46.01,53.70 -34.38,53.70|5:-7.89,16.22 -7.89,39.67 -23.98,39.67|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-15.93,8.18 -47.01,8.18 -47.01,67.72 -26.37,67.72 -26.37,61.72";
+    //
+    // The v0.3.29 recorded change (rule 5's minimum 1 → 5 units — the
+    // same-bundle exemption — and `STUB = RECT_CLEARANCE + LINE_CLEARANCE`
+    // → 10, the stub tips 4 units further out): the west escape
+    // re-forms. Lines 1/4 keep their routes but their columns move out
+    // to the new stub tips (6.15 → 10.15; −46.01 → −50.01). Line 8's
+    // column stands exactly 5 units west of line 4's new column
+    // (−47.01 → −55.01 — the pair shares no `(rect, edge)`, so rule 5
+    // governs) and its arrival row becomes the stub-tip row (67.72 →
+    // 71.72). Line 2's stub-tip column moves 192.51 → 196.51 and line 6
+    // gains the stub-tip jog (the 124.22 column, the 13.66 row). Lines
+    // 3/5/7 unchanged; the scene stays dep-free, rule-12/15-clean, every
+    // route simple.
+    const GOLDEN: &str = "1:0.15,8.18 10.15,8.18 10.15,53.70 -18.35,53.70|2:150.25,7.90 196.51,7.90 196.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-40.01,39.67 -50.01,39.67 -50.01,53.70 -34.38,53.70|5:-7.89,16.22 -7.89,39.67 -23.98,39.67|6:134.22,7.90 124.22,7.90 124.22,13.66 127.54,13.66 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:-15.93,8.18 -55.01,8.18 -55.01,71.72 -26.37,71.72 -26.37,61.72";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3646,7 +3756,22 @@ fn the_corner_placement_scene_routes_canonically() {
     // bundle). Line 2 follows the red-component shift (the saved
     // scene's note). The scene is dep-free, rule-12/15-clean, and every
     // route is simple.
-    const GOLDEN: &str = "1:16.54,32.49 16.54,69.01 10.53,69.01|2:150.25,7.90 192.51,7.90 192.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -0.16,42.35 -0.16,60.99|5:8.50,21.77 -2.86,21.77 -2.86,37.00 -23.98,37.00|6:134.22,7.90 127.54,7.90 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:8.50,27.13 2.50,27.13 2.50,37.00 5.19,37.00 5.19,60.99";
+    //
+    // The v0.3.29 recorded change (rule 5's minimum 1 → 5 units — the
+    // same-bundle exemption — and `STUB = RECT_CLEARANCE + LINE_CLEARANCE`
+    // → 10, the stub tips 4 units further out): the twins 1/8 swap edge
+    // assignments — line 1 keeps rect 1's top edge but now arrives on
+    // rect 3's **bottom** (the left staircase 16.54 → 5.19 → 60.99,
+    // mates with line 4 at 5.35 spacing), and line 8 leaves rect 1's
+    // left edge for the **right** and rect 3's bottom for the **right**
+    // (the over-the-top route 24.58 → 34.58 → 69.01 → 10.53 — its
+    // column is the 34.58 stub tip). Line 5 stands alone on rect 1's
+    // left edge now, so its port respreads to the edge's middle (24.45,
+    // the −1.46 column; was 21.77/−2.86 sharing the edge with line 8).
+    // Lines 2/6 take the stub-tip moves (the 196.51 column; the
+    // 124.22/13.66 jog). Lines 3/4/7 unchanged; the scene stays
+    // dep-free, rule-12/15-clean, every route simple.
+    const GOLDEN: &str = "1:16.54,32.49 16.54,52.42 5.19,52.42 5.19,60.99|2:150.25,7.90 196.51,7.90 196.51,58.11 186.51,58.11|3:135.57,34.14 175.84,34.14 175.84,50.11|4:-23.98,42.35 -0.16,42.35 -0.16,60.99|5:8.50,24.45 -1.46,24.45 -1.46,37.00 -23.98,37.00|6:134.22,7.90 124.22,7.90 124.22,13.66 127.54,13.66 127.54,26.11|7:142.24,15.91 142.24,28.81 181.18,28.81 181.18,50.11|8:24.58,24.45 34.58,24.45 34.58,69.01 10.53,69.01";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,
@@ -3664,8 +3789,9 @@ fn the_corner_placement_scene_routes_canonically() {
 /// (16.54,11.41). Rule 16 (the simple path) is now a hard constraint of
 /// the A\* search and every validator: this scene routes fully and
 /// simply — line 5 takes the 2-bend Z (rect-1-left → rect-2-right) the
-/// looped route was hiding, and lines 5/8 keep their rect-1-left bundle
-/// (ports 21.77/27.13).
+/// looped route was hiding. (The v0.3.29 picture re-shaped lines 1/8's
+/// edge choice — line 8 left rect 1's left edge, so line 5 stands alone
+/// on it; see the golden's note.)
 #[test]
 fn the_old_looping_subset_routes_simply() {
     let (sq, lines) = the_corner_placement_scene();
@@ -3686,7 +3812,20 @@ fn the_old_looping_subset_routes_simply() {
     }
     assert_eq!(rule15_problem(&routed, &squares), None, "rule 15 violated");
     // The golden: the fixed picture (recorded from the rule-16 router).
-    const GOLDEN: &str = "1:16.54,32.49 16.54,69.01 10.53,69.01|4:-23.98,42.35 -0.16,42.35 -0.16,60.99|5:8.50,21.77 -2.86,21.77 -2.86,37.00 -23.98,37.00|8:8.50,27.13 2.50,27.13 2.50,37.00 5.19,37.00 5.19,60.99";
+    //
+    // The v0.3.29 recorded change (rule 5's minimum 1 → 5 units — the
+    // same-bundle exemption — and `STUB` 6 → 10): lines 1/8's edge
+    // choices swap — line 1 keeps rect 1's top edge but now reaches
+    // rect 3's **bottom** (the left staircase 16.54 → 5.19 → 60.99),
+    // and line 8 leaves rect 1's left edge for the **right** and rect
+    // 3's bottom for the **right** (the over-the-top route 24.58 →
+    // 34.58 → 69.01 → 10.53). Line 5 stands alone on rect 1's left
+    // edge now, so its port respreads to the edge's middle (24.45,
+    // the −1.46 column; was 21.77/−2.86 sharing the edge with line 8).
+    // Line 4 keeps its route. The picture stays rule-15-clean (lines
+    // 1/4 are mates on rect 3's bottom at 5.35 spacing, lines 4/5 on
+    // rect 2's right) and every route is simple.
+    const GOLDEN: &str = "1:16.54,32.49 16.54,52.42 5.19,52.42 5.19,60.99|4:-23.98,42.35 -0.16,42.35 -0.16,60.99|5:8.50,24.45 -1.46,24.45 -1.46,37.00 -23.98,37.00|8:24.58,24.45 34.58,24.45 34.58,69.01 10.53,69.01";
     assert_eq!(
         routes_golden(&routed),
         GOLDEN,

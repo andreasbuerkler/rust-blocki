@@ -8,7 +8,7 @@ use eframe::egui;
 use super::consts::{EPS, LINE_CLEARANCE, RECT_CLEARANCE};
 use super::geometry::{seg_near_rect, seg_seg_distance};
 use super::ports::Port;
-use super::rule15::{EdgePort, Rule15Bend};
+use super::rule15::{EdgePort, NO_EXIT, Rule15Bend, exit_of};
 use crate::model::Rectangle;
 
 /// The obstacle set one line is routed against: every rectangle (rule 6:
@@ -16,8 +16,10 @@ use crate::model::Rectangle;
 /// edge — the rect read as a **Euclidean distance**, [`super::seg_near_rect`],
 /// not as an inflated box) and the polylines of the already-routed lines
 /// (rule 5: a line may not come within [`super::LINE_CLEARANCE`] of another
-/// line, and may never cross or overlap one). Unroutable lines are
-/// **not** obstacles.
+/// line, and may never cross or overlap one — the minimum is waived for
+/// the **same-bundle** lines, [`Obstacles::bundle_mates`]: their spacing
+/// is rule 15's bundle spacing, they keep rule 4 only — no crossing, no
+/// touching). Unroutable lines are **not** obstacles.
 ///
 /// The obstacle geometry is **precomputed once per construction** (the
 /// per-node ray scan of the A\* runs it thousands of times per route):
@@ -65,8 +67,12 @@ pub(crate) struct Obstacles<'a> {
 }
 
 /// One flattened routed segment with its axis-aligned bounding box —
-/// the [`Obstacles::seg_clear`] pre-filter's pair.
+/// the [`Obstacles::seg_clear`] pre-filter's pair — and the id of the
+/// routed line it belongs to (the rule-5 bundle exemption reads it:
+/// [`Obstacles::bundle_mates`]).
 struct RoutedSeg {
+    /// The id of the routed line the segment belongs to.
+    id: u32,
     /// The segment's endpoints.
     a: egui::Pos2,
     /// The segment's other endpoint.
@@ -92,10 +98,11 @@ impl<'a> Obstacles<'a> {
         frozen: usize,
     ) -> Self {
         let mut segs = Vec::new();
-        for (_, poly) in routed {
+        for (id, poly) in routed {
             for w in poly.windows(2) {
                 let (a, b) = (w[0], w[1]);
                 segs.push(RoutedSeg {
+                    id: *id,
                     a,
                     b,
                     x0: a.x.min(b.x),
@@ -117,11 +124,42 @@ impl<'a> Obstacles<'a> {
         }
     }
 
+    /// The ids of the routed lines that share one of the candidate
+    /// line's `(rectangle, edge)` exits with it — the **same-bundle**
+    /// lines (rule 15: "lines that exit or arrive at ports on the same
+    /// edge of the same rectangle always form a bundle"). Their mutual
+    /// distance is rule 15's bundle spacing, **exempt from rule 5's
+    /// minimum** (the user's clarification: rule 5 is valid only for
+    /// lines that do not belong to the same bundle) — they keep rule 4
+    /// only: no crossing, no touching. `exits` are the candidate's two
+    /// `(rectangle, edge)` exits ([`super::exit_of`] of its ports); the
+    /// [`NO_EXIT`] sentinel never matches (a degenerate line is no
+    /// bundle's member). The frozen carryovers share no `(rectangle,
+    /// edge)` with this component's lines (the components are
+    /// line-disconnected), so they never come out as mates.
+    pub(crate) fn bundle_mates(&self, exits: &[(u32, usize); 2]) -> Vec<u32> {
+        self.routed
+            .iter()
+            .filter(|(_, poly)| {
+                let theirs = [
+                    exit_of(poly[0], self.rects).unwrap_or(NO_EXIT),
+                    exit_of(poly[poly.len() - 1], self.rects).unwrap_or(NO_EXIT),
+                ];
+                exits
+                    .iter()
+                    .any(|e| *e != NO_EXIT && theirs.contains(e))
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// True when the segment `p`–`q` may carry routed line: at least
     /// [`super::RECT_CLEARANCE`] from every rectangle — the Euclidean-distance
-    /// read [`super::seg_near_rect`] — and at least [`super::LINE_CLEARANCE`] away
-    /// from every routed polyline.
-    pub(crate) fn seg_clear(&self, p: egui::Pos2, q: egui::Pos2) -> bool {
+    /// read [`super::seg_near_rect`] — and at least [`super::LINE_CLEARANCE`]
+    /// away from every routed polyline, except the **same-bundle** lines
+    /// `exempt` ([`Obstacles::bundle_mates`]), which keep [`clearance_to`]
+    /// instead (rule 5 waived, rule 4's no-crossing/no-touching binding).
+    pub(crate) fn seg_clear(&self, p: egui::Pos2, q: egui::Pos2, exempt: &[u32]) -> bool {
         // The rectangles: the separating-axis prefilter first — a gap
         // of at least the clearance between the hop's AABB and the rect
         // on either axis proves the Euclidean distance ≥ the clearance
@@ -147,24 +185,27 @@ impl<'a> Obstacles<'a> {
         self.segs.iter().all(|s| {
             let gap_x = (s.x0 - hx1).max(hx0 - s.x1);
             let gap_y = (s.y0 - hy1).max(hy0 - s.y1);
-            gap_x.max(gap_y) >= LINE_CLEARANCE - EPS
-                || seg_seg_distance(p, q, s.a, s.b) >= LINE_CLEARANCE - EPS
+            let clearance = clearance_to(s.id, exempt);
+            gap_x.max(gap_y) >= clearance - EPS
+                || seg_seg_distance(p, q, s.a, s.b) >= clearance - EPS
         })
     }
 
     /// True when the point `p` may stand as a grid node: at least
     /// [`super::RECT_CLEARANCE`] from every rectangle — the Euclidean-distance
     /// clamp read [`super::point_near_rect`] — and at least
-    /// [`super::LINE_CLEARANCE`] from every routed polyline segment. The
-    /// segments are the ones [`Obstacles::new`] already flattened (the
-    /// frozen carryovers included — they bind their passability like any
-    /// routed line), tested behind the separating-axis prefilter of
+    /// [`super::LINE_CLEARANCE`] from every routed polyline segment, except
+    /// the **same-bundle** lines `exempt` ([`Obstacles::bundle_mates`]),
+    /// which keep [`clearance_to`] instead. The segments are the ones
+    /// [`Obstacles::new`] already flattened (the frozen carryovers
+    /// included — they bind their passability like any routed line),
+    /// tested behind the separating-axis prefilter of
     /// [`Obstacles::seg_clear`]'s kind: a gap of at least the clearance
     /// between the point and a segment's AABB on either axis proves the
     /// distance (every point of the segment sits within the AABB's span on
     /// both axes), so the exact distance test only runs on the pairs that
     /// can matter — the result is unchanged.
-    pub(crate) fn point_clear(&self, p: egui::Pos2) -> bool {
+    pub(crate) fn point_clear(&self, p: egui::Pos2, exempt: &[u32]) -> bool {
         if self
             .rects
             .iter()
@@ -172,14 +213,13 @@ impl<'a> Obstacles<'a> {
         {
             return false;
         }
-        self.segs
-            .iter()
-            .all(|s| {
-                let gap_x = (s.x0 - p.x).max(p.x - s.x1);
-                let gap_y = (s.y0 - p.y).max(p.y - s.y1);
-                gap_x.max(gap_y) >= LINE_CLEARANCE - EPS
-                    || crate::model::point_segment_distance(p, s.a, s.b) >= LINE_CLEARANCE - EPS
-            })
+        self.segs.iter().all(|s| {
+            let gap_x = (s.x0 - p.x).max(p.x - s.x1);
+            let gap_y = (s.y0 - p.y).max(p.y - s.y1);
+            let clearance = clearance_to(s.id, exempt);
+            gap_x.max(gap_y) >= clearance - EPS
+                || crate::model::point_segment_distance(p, s.a, s.b) >= clearance - EPS
+        })
     }
 
     /// True when the **stub** of the port `port` (the fixed segment from
@@ -187,8 +227,10 @@ impl<'a> Obstacles<'a> {
     /// exempt from the clearance of the rectangle it exits (`exit_rect`
     /// — the connection itself lives inside that rectangle's clearance
     /// zone) but must stay clear of every other rectangle and of every
-    /// routed polyline.
-    pub(crate) fn stub_clear(&self, port: &Port, exit_rect: u32) -> bool {
+    /// routed polyline — the same-bundle lines `exempt`
+    /// ([`Obstacles::bundle_mates`]) keeping [`clearance_to`] instead of
+    /// the rule-5 minimum.
+    pub(crate) fn stub_clear(&self, port: &Port, exit_rect: u32, exempt: &[u32]) -> bool {
         let (p, q) = (port.point, port.tip);
         !self
             .rects
@@ -198,7 +240,7 @@ impl<'a> Obstacles<'a> {
             && self
                 .routed
                 .iter()
-                .all(|(_, poly)| seg_poly_clear(p, q, poly, LINE_CLEARANCE))
+                .all(|(id, poly)| seg_poly_clear(p, q, poly, clearance_to(*id, exempt)))
     }
 
     /// The rectangle with `id`, or `None` when it is missing.
@@ -212,4 +254,23 @@ impl<'a> Obstacles<'a> {
 pub(crate) fn seg_poly_clear(p: egui::Pos2, q: egui::Pos2, poly: &[egui::Pos2], clearance: f32) -> bool {
     poly.windows(2)
         .all(|w| seg_seg_distance(p, q, w[0], w[1]) >= clearance - EPS)
+}
+
+/// The clearance a hop keeps to the routed line `id`: [`LINE_CLEARANCE`]
+/// between lines of **different** bundles (rule 5 — the user's
+/// clarification: rule 5 is valid only for lines that do not belong to
+/// the same bundle) and [`EPS`] to **same-bundle mates** (the
+/// `exempt` list): rule 5's minimum is waived for them — their spacing
+/// is rule 15's bundle spacing — but rule 4 still forbids crossing or
+/// touching (a crossing or a touch sits at distance 0, while legitimate
+/// bundle geometry stays at the port spacing, ≥ the file format's
+/// 0.01 precision). The `2 * EPS` rides [`seg_poly_clear`]'s and the
+/// prefilter comparisons' `- EPS` float slack, landing the exact
+/// threshold at `EPS`.
+pub(crate) fn clearance_to(id: u32, exempt: &[u32]) -> f32 {
+    if exempt.contains(&id) {
+        2.0 * EPS
+    } else {
+        LINE_CLEARANCE
+    }
 }

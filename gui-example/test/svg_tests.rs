@@ -297,18 +297,20 @@ fn lines_sharing_a_square_edge_render_spaced_along_it() {
         None,
     );
     // The ports on sq1's right edge stay at the even slots (76.67 /
-    // 83.33 — not stacked on the midpoint 80); the routes then bend
-    // toward the facing edges of sq2/sq3. Every tied 26.67-unit Z route
-    // has the same two bends, so rule 13 cannot choose between them;
-    // the deterministic tie resolution (rule 10: the canonical
-    // orientation — line 1 flipped to 2→1, since sq2 sits higher —)
-    // lands the bends at x 103.33, and the centering pass keeps each
-    // path's halfway point on a bend (6.67 along the walk):
+    // 83.33 — not stacked on the midpoint 80; the 6.67 spacing keeps
+    // the pair clear under rule 5's 5-unit minimum anyway); the routes
+    // then bend toward the facing edges of sq2/sq3. The recorded change
+    // (v0.3.29 — rule 5's minimum 1 → 5 units: `STUB = RECT_CLEARANCE +
+    // LINE_CLEARANCE` follows to 10, the stub tips 4 units further out):
+    // both stub tips now sit at x 100 (90 + 10 and 110 − 10), so the Z
+    // routes' two bends land at x 100.00 and the centering pass keeps
+    // each path's halfway point on the middle segment's midpoint
+    // (13.33 along the 26.67 walk):
     assert!(svg.contains(
-        r##"<polyline points="110.00,70.00 103.33,70.00 103.33,76.67 90.00,76.67" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<polyline points="110.00,70.00 100.00,70.00 100.00,76.67 90.00,76.67" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
     assert!(svg.contains(
-        r##"<polyline points="90.00,83.33 103.33,83.33 103.33,90.00 110.00,90.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
+        r##"<polyline points="90.00,83.33 100.00,83.33 100.00,90.00 110.00,90.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
 }
 

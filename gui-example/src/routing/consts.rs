@@ -5,8 +5,12 @@
 
 /// The minimum clearance a routed line keeps to every **other line**
 /// (rule 5, SVG units): a path may not come closer than this to any
-/// already-routed line, and may never cross or overlap one.
-pub(crate) const LINE_CLEARANCE: f32 = 1.0;
+/// already-routed line, and may never cross or overlap one. The minimum
+/// applies only between lines that do **not** belong to the same bundle
+/// (the user's clarification): same-bundle mates keep rule 15's bundle
+/// spacing — and rule 4's no-crossing/no-touching only
+/// ([`super::clearance_to`]).
+pub(crate) const LINE_CLEARANCE: f32 = 5.0;
 
 /// The minimum clearance a routed line keeps to every **rectangle
 /// edge** (rule 6, SVG units): a path may not come closer than this to

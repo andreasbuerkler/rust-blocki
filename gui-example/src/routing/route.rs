@@ -9,10 +9,10 @@ use eframe::egui;
 
 use super::astar::astar;
 use super::centering::center_bends;
-use super::consts::{EPS, LINE_CLEARANCE, MIN_BEND_DIST, STUB};
+use super::consts::{EPS, MIN_BEND_DIST, STUB};
 use super::geometry::{dir_of, l1, path_length, path_self_clear, point_near_rect_edge, seg_near_rect, unit_axis};
 use super::grid::Grid;
-use super::obstacles::{Obstacles, seg_poly_clear};
+use super::obstacles::{Obstacles, clearance_to, seg_poly_clear};
 use super::ports::{LinePorts, Port};
 use super::rule15::{NO_EXIT, exit_of, path_rule15_ok, rule15_splits_of};
 use crate::model::{Line, Rectangle};
@@ -278,20 +278,26 @@ pub(crate) fn route_combo(
     no_splits: bool,
 ) -> Option<Vec<egui::Pos2>> {
     let (pa, pb) = (ports.from[ae], ports.to[be]);
-    // The stubs must be clear (they are exempt from their own exit
-    // rectangle's clearance zone, but not from anything else).
-    if !obs.stub_clear(&pa, line.from) || !obs.stub_clear(&pb, line.to) {
-        return None;
-    }
     // The line's two (rectangle, edge) exits — the rule-15 bundle scope:
     // a bend of another line is only compared when that line shares one
     // of these (rectangles, edges) (the user's re-scope) — and its two
     // ports, the bundle spacings' anchor: a compared pair's legal
     // after-bend distances are its port spacings on the shared
-    // (rectangle, edge)s (and anything farther).
+    // (rectangle, edge)s (and anything farther). They also carry the
+    // rule-5 bundle exemption's scope: the routed lines sharing one of
+    // the two exits are the candidate's same-bundle mates
+    // ([`super::Obstacles::bundle_mates`]) — rule 5's minimum applies
+    // only between lines that do not belong to the same bundle.
     let exits = [exit_of(pa.point, obs.rects).unwrap_or(NO_EXIT), exit_of(pb.point, obs.rects).unwrap_or(NO_EXIT)];
+    let mates = obs.bundle_mates(&exits);
+    // The stubs must be clear (they are exempt from their own exit
+    // rectangle's clearance zone, but not from anything else — the
+    // same-bundle mates keeping [`super::clearance_to`]'s clearance).
+    if !obs.stub_clear(&pa, line.from, &mates) || !obs.stub_clear(&pb, line.to, &mates) {
+        return None;
+    }
     let q_ports = [pa.point, pb.point];
-    let grid = Grid::new([(pa.tip, pa.point), (pb.tip, pb.point)], obs);
+    let grid = Grid::new([(pa.tip, pa.point), (pb.tip, pb.point)], obs, &mates);
     let start = grid.node_at(pa.tip)?;
     let goal = grid.node_at(pb.tip)?;
     // The stub directions: the first grid hop must not spike back along
@@ -348,11 +354,14 @@ fn push_unique(path: &mut Vec<egui::Pos2>, p: egui::Pos2) {
 /// stub tips and the grid bends) — at least [`super::RECT_CLEARANCE`] from
 /// every rectangle edge (rule 14), and the whole path a **simple** path
 /// (rule 16 — [`super::path_self_clear`]: it never crosses or touches itself,
-/// its own stubs included). The first and last segments are the
+/// its own stubs included. The first and last segments are the
 /// **stubs** (the rectangle connections): each is exempt from the
 /// clearance of its *own* exit rectangle — the connection itself lives
 /// inside that rectangle's clearance zone — but must still stay clear of
-/// every other rectangle and of every routed polyline; every middle
+/// every other rectangle and of every routed polyline — the same-bundle
+/// mates keeping [`clearance_to`]'s clearance instead of the rule-5
+/// minimum (rule 5's exemption: their spacing is rule 15's bundle
+/// spacing, rule 4's no-crossing/no-touching binding); every middle
 /// (grid) segment must be clear of everything. The bend distance (rule
 /// 3) is soft (rule 7): segments shorter than [`super::MIN_BEND_DIST`] are
 /// **not** rejected — the shortest path wins. Taking the endpoint ids
@@ -363,6 +372,17 @@ pub(crate) fn path_valid(path: &[egui::Pos2], obs: &Obstacles<'_>, from_id: u32,
     if n < 2 {
         return false;
     }
+    // The rule-5 bundle exemption's scope: the path's endpoints are the
+    // ports (the assembled path starts and ends at them; the centering
+    // pass's slides move the middle points only) — the two exits and the
+    // routed lines sharing them are the same-bundle mates
+    // ([`super::Obstacles::bundle_mates`]) that [`clearance_to`] exempts
+    // from the rule-5 minimum (rule 4's no-crossing/no-touching binding).
+    let exits = [
+        exit_of(path[0], obs.rects).unwrap_or(NO_EXIT),
+        exit_of(path[n - 1], obs.rects).unwrap_or(NO_EXIT),
+    ];
+    let mates = obs.bundle_mates(&exits);
     let last = n - 2; // the index of the final segment
     for i in 0..n - 1 {
         let (p, q) = (path[i], path[i + 1]);
@@ -383,7 +403,7 @@ pub(crate) fn path_valid(path: &[egui::Pos2], obs: &Obstacles<'_>, from_id: u32,
         }) && obs
             .routed
             .iter()
-            .all(|(_, poly)| seg_poly_clear(p, q, poly, LINE_CLEARANCE));
+            .all(|(id, poly)| seg_poly_clear(p, q, poly, clearance_to(*id, &mates)));
         if !clear {
             return false;
         }
