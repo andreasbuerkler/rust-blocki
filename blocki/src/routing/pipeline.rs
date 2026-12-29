@@ -7,6 +7,7 @@
 use eframe::egui;
 
 use super::RoutedLine;
+use super::cache::{ComponentEntry, ComponentRouteCache};
 use super::canonical::{
     NO_RECT_KEY, RectKey, canonical_orientations, key_cmp, line_key_cmp, quantize_squares, rect_geom_key,
 };
@@ -81,12 +82,47 @@ pub(crate) const CONVERGENCE_ROUNDS: usize = 6;
 /// results the dashed-line count beats the length; among the rest the
 /// total path length ascending decides. When the best is still
 /// imperfect — fully routed but non-canonical, or canonical but
-/// dashing lines — the bounded [`super::repair_pass`] tries to surface the
-/// fully-routed canonical arrangement the greedy passes missed. The
+/// dashing lines — the bounded [`super::repair_pass`] tries to surface
+/// the fully-routed canonical arrangement the greedy passes missed. The
 /// iteration is also capped at [`MAX_ROUTING_PASSES`], the rounds at
 /// [`CONVERGENCE_ROUNDS`], the repair at [`super::REPAIR_BUDGET`]
 /// (deterministic budgets).
 pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine> {
+    route_all_impl(squares, lines, None)
+}
+
+/// [`route_all`] with the per-component route cache
+/// ([`ComponentRouteCache`]): a component whose **effective inputs** —
+/// the quantized scene rects (every rect binds its clearance zone for
+/// every route), the component's own lines and the frozen routes of the
+/// components routed before it — are bit-identical to a cached entry
+/// reuses its routes with **zero router work**; every other component
+/// runs exactly as in [`route_all`]. The result is bit-identical either
+/// way: `route_component` is a pure function of its inputs, and the
+/// cached and the plain paths share **one implementation**
+/// ([`route_all_impl`] — the component split, the frozen-obstacle
+/// semantics and the ordering logic exist only there). The cache is
+/// rebuilt per run (one entry per current component — an entry that
+/// matched nothing is dropped, so it never grows with the drag history).
+pub(crate) fn route_all_cached(
+    squares: &[Rectangle],
+    lines: &[Line],
+    cache: &mut ComponentRouteCache,
+) -> Vec<RoutedLine> {
+    route_all_impl(squares, lines, Some(cache))
+}
+
+/// The shared implementation of [`route_all`] (cache `None` — every
+/// component routes, no reuse) and [`route_all_cached`] (cache `Some` —
+/// see there). The body below is the whole document pass: the
+/// quantization, the canonicalization, the component split and the
+/// per-component pipeline with the frozen-obstacle semantics — the one
+/// copy both paths run.
+fn route_all_impl(
+    squares: &[Rectangle],
+    lines: &[Line],
+    mut cache: Option<&mut ComponentRouteCache>,
+) -> Vec<RoutedLine> {
     // Quantize to the file format's grid precision first (see
     // [`quantize_squares`]): the display routes the scene the save file
     // describes, and a drag's sub-precision f32 accumulation can never
@@ -121,19 +157,57 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
     // of the components routed after them (an unroutable line has no
     // path and stays no obstacle — rule 11).
     let mut frozen: Vec<(u32, Vec<egui::Pos2>)> = Vec::new();
+    // The component cache's pool: the previous run's entries (the cached
+    // path — the plain [`route_all`] passes no cache and starts empty).
+    // Each component claims its entry below; the pool is rebuilt per run
+    // and handed back (see [`route_all_cached`]).
+    let mut pool: Vec<ComponentEntry> = Vec::new();
+    if let Some(cache) = cache.as_deref_mut() {
+        pool = std::mem::take(&mut cache.entries);
+    }
+    // The entries of this run — one per component, reused or fresh.
+    let mut rebuilt: Vec<ComponentEntry> = Vec::new();
     for comp in line_components(squares, lines) {
         let comp_lines: Vec<Line> = comp.iter().map(|&i| lines[i]).collect();
-        let routed = route_component(squares, &comp_lines, &frozen);
-        // `route_component` returns its lines in input order — the
+        // The cache lookup: the component's effective inputs — the full
+        // quantized scene rects, the component's own lines and the
+        // frozen routes of the components routed before it —
+        // bit-identical to a cached entry's? [`route_component`] is a
+        // pure function of them, so the cached routes are exact (the
+        // whole result stays bit-identical to a fresh [`route_all`]) and
+        // the component costs zero router work. A miss (any input
+        // changed — e.g. a rect moved across the quantization grid,
+        // which renumbers the grid coordinates of **every** component's
+        // search) runs the component and records a fresh entry.
+        let entry = match pool
+            .iter()
+            .position(|e| e.matches(squares, &comp_lines, &frozen))
+        {
+            Some(pos) => pool.swap_remove(pos),
+            None => ComponentEntry::new(
+                squares,
+                &comp_lines,
+                &frozen,
+                route_component(squares, &comp_lines, &frozen),
+            ),
+        };
+        // `entry.routes` are in the component's input order — the
         // scatter back to the global input order is positional.
         for (pos, &gi) in comp.iter().enumerate() {
-            out[gi] = Some(routed[pos].clone());
+            out[gi] = Some(entry.routes[pos].clone());
         }
-        for r in &routed {
+        // The frozen contribution: the component's routable routes bind
+        // the clearance of the components routed after it (the reuse and
+        // the fresh path extend it identically — from the routes).
+        for r in &entry.routes {
             if let Some(path) = &r.path {
                 frozen.push((r.id, path.clone()));
             }
         }
+        rebuilt.push(entry);
+    }
+    if let Some(cache) = cache {
+        cache.entries = rebuilt;
     }
     out.into_iter()
         .map(|r| r.expect("every line is routed by its component"))
@@ -296,6 +370,16 @@ pub(crate) fn route_component(
         // promoted set only grows). The result with the fewest dashed
         // lines stands; ties keep the earlier pass (the geometry, not an
         // input, picked the promoted lines — rule 10).
+        //
+        // A retry that adds **no new id** to the promoted front is
+        // skipped: [`route_pass`] is a pure function of its inputs and
+        // the promote vector is its only changing one, so the re-run
+        // would be bit-identical to the retry before it — the cascade
+        // has converged onto a dashed set it cannot shrink (a stubborn
+        // line whose dashed status survives every promotion), and the
+        // remaining iterations would burn full passes for nothing (the
+        // on-disk squares.svg scene's cascade spent ~10 identical
+        // passes per main pass this way).
         let (routed, choices) = {
             let dashed_of = |rs: &[RoutedLine]| -> Vec<u32> {
                 rs.iter()
@@ -312,10 +396,20 @@ pub(crate) fn route_component(
                 if dashed.is_empty() || best_dashed == 0 {
                     break;
                 }
-                for id in dashed {
-                    if !promote.contains(&id) {
-                        promote.push(id);
+                let grown = {
+                    let before = promote.len();
+                    for id in dashed {
+                        if !promote.contains(&id) {
+                            promote.push(id);
+                        }
                     }
+                    promote.len() != before
+                };
+                if !grown {
+                    // The dashed set is a subset of the promoted front:
+                    // the previous retry ran with this exact promote
+                    // vector, so this one would repeat it identically.
+                    break;
                 }
                 let (retry, retry_choices) =
                     route_pass(&layout, squares, lines, None, &[], &promote, frozen);
@@ -418,8 +512,8 @@ pub(crate) fn route_component(
     //    this search). The repair explores while any departure remains and
     //    stops at the first dep-free best (or the budget's end). Its pair
     //    set covers the departing lines themselves, not just the
-    //    endpoint-sharing groups — a departure couples lines that may
-    //    share **no** (rectangle, edge) in the base (the saved scene's
+    //    endpoint-sharing groups — a departure couples lines that may share
+    //    **no** (rectangle, edge) in the base (the saved scene's
     //    twins 1/8 couple on rect 3's bends while standing on different
     //    edges of it), and re-pinning only shared groups could never
     //    re-pin them away.
@@ -600,7 +694,7 @@ pub(crate) struct RouteBest {
 ///    route (the keeping-first router's picture: a bundle-keeping route
 ///    that is longer or bend-heavier than a departing one beats it —
 ///    rule 15 outranks rule 7/13 at the acceptance, mirroring the
-///    within-line keeping-first phases of [`super::route_line`]). The key sits
+///    keeping-first phases of [`super::route_line`]). The key sits
 ///    behind the canonical ones (a non-canonical result's departures
 ///    never rank — it is already the last resort) and is read on the
 ///    true count ([`super::rule15_departures_of`]), which the dep-aware repair
@@ -608,9 +702,9 @@ pub(crate) struct RouteBest {
 /// 4. **Among the rest, the total length** — the deterministic last
 ///    resort (within the [`super::EPS`] tie band).
 ///
-/// `routed_best` takes the fully-routed candidates ranked by length
-/// alone — the first repair pass's base: its edge choices cover **every**
-/// line (a complete assignment to re-pin from), even when `best` is a
+/// `routed_best` takes the fully-routed candidates ranked by length alone
+/// — the first repair pass's base: its edge choices cover **every** line
+/// (a complete assignment to re-pin from), even when `best` is a
 /// canonical result that dashed some of them. Ranking `routed_best` by
 /// length alone is deliberate: it is a working configuration, not an
 /// output picture — its departures are none of its business (the
@@ -810,7 +904,7 @@ pub(crate) fn route_pass(
 }
 
 /// The center of the rectangle with `id` in the sorted `by_id`, or
-/// `None` when it is missing.
+/// `None` if it is missing.
 pub(crate) fn find_center(by_id: &[&Rectangle], id: u32) -> Option<egui::Pos2> {
     by_id.iter().find(|r| r.id == id).map(|r| r.center)
 }

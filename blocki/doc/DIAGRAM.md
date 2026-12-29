@@ -43,9 +43,9 @@ classDiagram
         -content_dirty: bool
     }
     class image_view_RouteCache {
-        -squares: Vec~Rectangle~
-        -lines: Vec~Line~
+        -key: Option~routing_RouteKey~
         -routed: Vec~routing_RoutedLine~
+        -components: routing_ComponentRouteCache
     }
     class image_view_InteractionState {
         -panning: bool
@@ -198,6 +198,22 @@ classDiagram
         -y0: f32
         -x1: f32
         -y1: f32
+    }
+    class routing_RouteKey {
+        -rects: Vec~(u32, egui::Pos2, egui::Vec2)~
+        -lines: Vec~(u32, u32, u32)~
+    }
+    class routing_ComponentRouteCache {
+        -entries: Vec~routing_ComponentEntry~
+        +new() Self
+    }
+    class routing_ComponentEntry {
+        -rects: Vec~(u32, egui::Pos2, egui::Vec2)~
+        -lines: Vec~(u32, u32, u32)~
+        -frozen: Vec~(u32, Vec<egui::Pos2>)~
+        -routes: Vec~routing_RoutedLine~
+        +new(rects: &[Rectangle], lines: &[Line], frozen: &[(u32, Vec~egui::Pos2~, routes: Vec~routing_RoutedLine~) Self
+        +matches(rects: &[Rectangle], lines: &[Line], frozen: &[(u32, Vec~egui::Pos2~) bool
     }
     class ScreenAids {
         -hint: Option~RectangleHint~
@@ -411,9 +427,9 @@ classDiagram
     }
     image_view_ImageView ..> Selection
     image_view_ToolFrame --> image_view_ColorTool
-    image_view_RouteCache --> Rectangle
-    image_view_RouteCache --> Line
+    image_view_RouteCache --> routing_RouteKey
     image_view_RouteCache --> routing_RoutedLine
+    image_view_RouteCache --> routing_ComponentRouteCache
     image_view_InteractionState --> DragState
     image_view_InteractionState --> Selection
     image_view_InteractionState --> MarqueeDrag
@@ -430,6 +446,8 @@ classDiagram
     routing_RouteBest --> routing_RoutedLine
     routing_RouteBest --> routing_PortChoice
     routing_Obstacles --> routing_RoutedSeg
+    routing_ComponentRouteCache --> routing_ComponentEntry
+    routing_ComponentEntry --> routing_RoutedLine
     ScreenAids --> RectangleHint
     ScreenAids --> Rectangle
     ScreenAids --> Selection

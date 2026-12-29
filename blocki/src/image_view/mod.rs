@@ -29,7 +29,7 @@ use crate::layout::{BOTTOM_MARGIN, IMAGE_TOP, MARGIN};
 use crate::model::{
     DragState, Line, MarqueeDrag, Rectangle, RectangleHint, Selection, Tool, screen_to_svg,
 };
-use crate::routing::RoutedLine;
+use crate::routing::{ComponentRouteCache, RouteKey, RoutedLine};
 use crate::svg::{ScreenAids, build_screen_svg};
 use crate::view::{
     RASTER_OVERSAMPLE, clamp_view, clampf, fit_view_aspect, needs_rebuild, needs_refit, reset_view,
@@ -125,21 +125,38 @@ struct RenderState {
 }
 
 /// The route cache: the last [`crate::routing::route_all`] result
-/// together with the **exact** document geometry it was computed for
-/// (the squares and the lines, compared field-by-field). The routing is
-/// a pure function of the geometry, so a cache hit is exact — the hover
-/// hit tests and the re-raster reuse one routing per document geometry
-/// instead of re-routing per frame (the router is the expensive part of
-/// a frame on dense documents). Any geometry change (a drag move, an
-/// add, a delete, a resize, a load, a recolor) fails the equality and
-/// re-routes once; a pure view change (pan, zoom, hover) keeps the hit.
+/// together with the **quantized geometry** key it was computed for
+/// ([`RouteKey`] — the rects' quantized geometry and the lines'
+/// (id, from, to) endpoint pairs; the colors are never read — rule 10).
+/// The routing is a pure function of that geometry, so a cache hit is
+/// exact — the hover hit tests and the re-raster reuse one routing per
+/// document geometry instead of re-routing per frame (the router is the
+/// expensive part of a frame on dense documents). A pure recolor keeps
+/// the hit (the routing never reads the colors — the user-approved
+/// behavior change), and a drag's sub-quantization move keeps it too
+/// (the key is the **quantized** geometry — `route_all` quantizes its
+/// input the same way, so the routes a re-route would produce are the
+/// cached ones). A quantized-geometry change (a drag move across the
+/// 0.01 grid, an add, a delete, a resize, a load) fails the key equality
+/// and re-routes — incrementally: the [`ComponentRouteCache`] hands the
+/// routing driver the components whose effective inputs (the quantized
+/// scene rects, the component's own lines, the frozen routes of the
+/// components routed before it) are bit-identical to the last run, so a
+/// change localized to one component's lines re-runs that component
+/// alone; a pure view change (pan, zoom, hover) keeps the hit.
 struct RouteCache {
-    /// The squares the cached routes were computed for.
-    squares: Vec<Rectangle>,
-    /// The lines the cached routes were computed for.
-    lines: Vec<Line>,
-    /// The cached routes (one per `lines` entry, in its order).
+    /// The quantized-geometry key the cached routes were computed for
+    /// (`None` before the first routing).
+    key: Option<RouteKey>,
+    /// The cached routes (one per document line, in its order).
     routed: Vec<RoutedLine>,
+    /// The per-component cache the routing driver reuses on a key miss
+    /// (see [`crate::routing::route_all_cached`]): one entry per
+    /// line-connected component of the last run — its effective inputs
+    /// plus the routes they produced. The routing module fills it (the
+    /// driver and the plain `route_all` share one implementation); this
+    /// struct only owns the instance.
+    components: ComponentRouteCache,
 }
 
 /// The interaction state: the live pointer state — an in-flight pan,
@@ -335,24 +352,34 @@ impl ImageView {
                 paste_ghost: None,
             },
             routes: RouteCache {
-                squares: Vec::new(),
-                lines: Vec::new(),
+                key: None,
                 routed: Vec::new(),
+                components: ComponentRouteCache::new(),
             },
         }
     }
 
     /// The placed lines' routes — the [`crate::routing::route_all`]
     /// result for the current geometry, cached (see [`RouteCache`]): a
-    /// frame whose document geometry did not change reuses the last
-    /// routing without touching the router. The owned clone keeps the
-    /// callers free of borrow entanglement (the vectors are small — a
-    /// handful of lines with a few points each).
+    /// frame whose **quantized** document geometry did not change
+    /// reuses the last routing without touching the router — a pure
+    /// recolor (rule 10: the routing never reads the colors) and a
+    /// sub-quantization drag move (the key quantizes the geometry the
+    /// way `route_all` does) both keep the hit. The owned clone keeps
+    /// the callers free of borrow entanglement (the vectors are small —
+    /// a handful of lines with a few points each).
     pub(crate) fn routed_lines(&mut self) -> Vec<RoutedLine> {
-        if self.routes.squares != self.doc.squares || self.routes.lines != self.doc.lines {
-            self.routes.routed = crate::routing::route_all(&self.doc.squares, &self.doc.lines);
-            self.routes.squares.clone_from(&self.doc.squares);
-            self.routes.lines.clone_from(&self.doc.lines);
+        let key = crate::routing::route_key(&self.doc.squares, &self.doc.lines);
+        if self.routes.key.as_ref() != Some(&key) {
+            // The key miss re-routes — incrementally: the driver reuses
+            // the components whose effective inputs are bit-identical to
+            // the last run (see [`RouteCache::components`]).
+            self.routes.routed = crate::routing::route_all_cached(
+                &self.doc.squares,
+                &self.doc.lines,
+                &mut self.routes.components,
+            );
+            self.routes.key = Some(key);
         }
         self.routes.routed.clone()
     }

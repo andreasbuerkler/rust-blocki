@@ -105,7 +105,11 @@
 //!    the lines routed before it — dashes it. The pass is then re-run with
 //!    the dashed lines routed **first** (before the walls exist) and the
 //!    retry cascades: each retry's own dashed lines join the promoted
-//!    front (bounded by the line count, the promoted set only grows). The
+//!    front (bounded by the line count, the promoted set only grows —
+//!    and a retry that promotes **nothing new** is skipped: [`route_pass`]
+//!    is a pure function of its inputs and the promote vector is its only
+//!    changing one, so the re-run would repeat the previous retry
+//!    bit-identically). The
 //!    result with the fewest dashed lines stands (ties keep the earlier
 //!    pass). The promoted lines are the geometry's own dashed lines —
 //!    never an input (rule 10); a pass with no dashed lines pays nothing.
@@ -199,6 +203,7 @@
 #![allow(unused_imports)]
 
 mod astar;
+mod cache;
 mod canonical;
 mod centering;
 mod consts;
@@ -225,6 +230,7 @@ use crate::model::{Line, Rectangle};
 // split one module per concern, the re-exports keep the flat
 // `crate::routing::*` namespace the consumers and the tests use.
 pub(crate) use astar::rule15_terminus_verdict;
+pub(crate) use cache::{ComponentRouteCache, RouteKey, route_key};
 pub(crate) use canonical::{
     NO_RECT_KEY, RectKey, canonical_orientations, key_cmp, line_key_cmp, quantize_squares,
     rect_geom_key,
@@ -244,7 +250,7 @@ pub(crate) use obstacles::{Obstacles, clearance_to, seg_poly_clear};
 pub(crate) use ports::{LinePorts, Port, PortChoice, PortLayout, edge_normal, fraction_along};
 pub(crate) use pipeline::{
     CONVERGENCE_ROUNDS, MAX_ROUTING_PASSES, RouteBest, consider, find_center, line_components,
-    route_all, route_component, route_pass,
+    route_all, route_all_cached, route_component, route_pass,
 };
 pub(crate) use repair::{REPAIR_BUDGET, REPAIR_BUDGET_DEP_PASS, repair_pass};
 pub(crate) use route::{

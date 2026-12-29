@@ -4208,3 +4208,226 @@ fn the_two_phase_route_line_keeps_first_and_falls_back_only_when_keeping_fails()
         "no pinned pair showed the keeping phase failing into the weighted fallback"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The route cache's key (the quantized geometry only — rule 10)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_route_key_reads_the_quantized_geometry_only() {
+    // The cache key (rule 10 — the routing never reads the colors, and
+    // the quantization absorbs the sub-grid geometry): the recolors and
+    // the sub-grid jitter leave it unchanged, the grid-crossing move
+    // changes it. The ImageView route-cache tests pin the behavior the
+    // key drives; this pins the key itself.
+    let squares = vec![
+        rect_at(1, 60.0, 60.0, 20.0, 20.0),
+        rect_at(2, 100.0, 60.0, 20.0, 20.0),
+    ];
+    let lines = vec![line(1, 1, 2)];
+    let base = route_key(&squares, &lines);
+    assert_eq!(route_key(&squares, &lines), base, "the key must be stable");
+    // The recolors (rect + line) leave the key unchanged — the colors
+    // are never read (rule 10):
+    let mut recolored = squares.clone();
+    recolored[0].color = egui::Color32::BLUE;
+    let mut recolored_lines = lines.clone();
+    recolored_lines[0].color = egui::Color32::GREEN;
+    assert_eq!(
+        route_key(&recolored, &recolored_lines),
+        base,
+        "the colors are never read (rule 10)"
+    );
+    // The sub-grid jitter leaves the key unchanged — the quantization
+    // absorbs it (min.x 50.004 rounds back to 50.0 — the same geometry
+    // route_all routes, the saved-file fixed point):
+    let mut jittered = squares.clone();
+    jittered[0].center += egui::vec2(0.004, 0.0);
+    assert_eq!(
+        route_key(&jittered, &lines),
+        base,
+        "the sub-grid geometry is the saved geometry"
+    );
+    // A grid-crossing move changes it — the geometry the routing reads
+    // really changed:
+    let mut moved = squares.clone();
+    moved[0].center += egui::vec2(1.0, 0.0);
+    assert_ne!(route_key(&moved, &lines), base);
+    // The line set is part of the key: a new line changes it, and the
+    // order matters (the routes come back in the input order):
+    let mut extra = lines.clone();
+    extra.push(line(2, 1, 2));
+    assert_ne!(route_key(&squares, &extra), base);
+    let mut squares3 = vec![rect_at(3, 140.0, 60.0, 20.0, 20.0)];
+    squares3.extend(squares.iter().copied());
+    let two = vec![line(1, 1, 2), line(2, 2, 3)];
+    assert_ne!(
+        route_key(&squares3, &two),
+        route_key(&squares3, &two.iter().rev().copied().collect::<Vec<_>>()),
+        "the line order is part of the key"
+    );
+    // The rect geometry (not just the ids) is part of the key:
+    let mut resized = squares.clone();
+    resized[1].size = egui::vec2(24.0, 20.0);
+    assert_ne!(route_key(&resized, &lines), base);
+}
+
+// ---------------------------------------------------------------------------
+// The per-component route cache (the incremental re-route)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_component_cache_reuses_an_untouched_component() {
+    // The per-component reuse (the incremental re-route): a change
+    // localized to one component's lines re-runs that component alone —
+    // the untouched component's effective inputs (the quantized scene
+    // rects — unchanged, the change is line-level — its own lines, and
+    // its frozen routes, empty: it routes first) are bit-identical to
+    // the cached entry, so its routes are reused with zero router work.
+    // The reuse is exact: `route_component` is a pure function of its
+    // inputs, so the whole result stays bit-identical to a fresh
+    // `route_all` (the drag test in `image_view_tests.rs` pins that per
+    // frame).
+    //
+    // NOTE the reuse condition is the FULL input equality — a rect move
+    // (even a far-away one) renumbers the grid coordinates of every
+    // component's search (the grid carries every rect's inflated edges —
+    // see `grid.rs`), so a drag re-runs every component; the
+    // untouched-component reuse fires for the changes that leave the
+    // rects and the frozen routes untouched — the line-level ones.
+    //
+    // The scene: two far-apart components — B (rects 3 and 4, line 2,
+    // the 25-unit connection) routes first, A (rects 1 and 2, line 1,
+    // the 40-unit connection) second. The change: a second line between
+    // rects 1 and 2 (the app allows several lines between the same
+    // pair) — A's lines change; the rects, B's lines and B's frozen
+    // (empty — it routes first) do not, and A's min connection distance
+    // stays 40, so the component order is stable.
+    let squares = vec![
+        rect_at(1, 60.0, 60.0, 20.0, 20.0),
+        rect_at(2, 100.0, 60.0, 20.0, 20.0),
+        rect_at(3, 220.0, 60.0, 20.0, 20.0),
+        rect_at(4, 245.0, 60.0, 20.0, 20.0),
+    ];
+    let lines = vec![line(1, 1, 2), line(2, 3, 4)];
+    let mut cache = ComponentRouteCache::new();
+    // The first run fills the cache (an empty cache == `route_all`).
+    let base = route_all_cached(&squares, &lines, &mut cache);
+    assert_eq!(base, route_all(&squares, &lines), "the first run must be exact");
+    // The untouched component's routes of the first run.
+    let b_base: Vec<RoutedLine> = base.iter().filter(|r| r.id == 2).cloned().collect();
+    // The change: a second line between rects 1 and 2.
+    let lines2 = vec![line(1, 1, 2), line(2, 3, 4), line(3, 1, 2)];
+    stats::reset();
+    let cached = route_all_cached(&squares, &lines2, &mut cache);
+    let (cp, cl, ca) = stats::get();
+    stats::reset();
+    let fresh = route_all(&squares, &lines2);
+    let (fp, fl, fa) = stats::get();
+    let _ = (ca, fa); // the A* counts: recorded for the report, not bounded here
+    // The anti-drift guard: bit-identical to a fresh `route_all`.
+    assert_eq!(cached, fresh, "the incremental cache must not drift");
+    // The untouched component was reused: the changed component (A)
+    // routes in both runs, B only in the fresh one — the cached run
+    // costs strictly fewer `route_pass` and `route_line` calls (B's
+    // line routes in at least one pass of the fresh run).
+    assert!(cp > 0, "the changed component must route");
+    assert!(
+        cp < fp && cl < fl,
+        "the untouched component must be reused with zero work: cached ({cp}, {cl}) vs fresh ({fp}, {fl})"
+    );
+    // Locality: the untouched component's routes are the first run's.
+    let b_cached: Vec<RoutedLine> = cached.iter().filter(|r| r.id == 2).cloned().collect();
+    assert_eq!(b_cached, b_base, "the untouched component's routes must not move");
+    // The warm cache repeats: every component's inputs are the cached
+    // ones — zero router work, identical result.
+    stats::reset();
+    let again = route_all_cached(&squares, &lines2, &mut cache);
+    assert_eq!(stats::get(), (0, 0, 0), "the warm cache must not touch the router");
+    assert_eq!(again, cached);
+}
+
+
+// ---------------------------------------------------------------------------
+// The current on-disk squares.svg placement: the dense 13-line scene — the
+// work budget and the identical-retry skip of the dashed-line cascade
+// ---------------------------------------------------------------------------
+
+/// The scene of the user's current on-disk `squares.svg`: six rectangles
+/// and **thirteen** lines — the twins galore (`2→1`/`1→2` twice each,
+/// `4→5`/`5→4`, `4→1`/`1→4`) — and every line links the six rects into
+/// **one** line-connected component, so the per-component route cache
+/// has nothing to reuse and a drag re-routes the whole pipeline. The
+/// centers are built the reader's way (`x̂ + ŵ/2` as in
+/// `quantize_squares_rebuilds_the_file_round_trip_geometry`), the golden
+/// routes below reproduce the file's stored polylines exactly (line 13's
+/// dashed fallback included — the `<line>` element the file carries).
+fn current_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
+    let squares = vec![
+        rect_at(1, 13.28 + 13.75 / 2.0, 34.31 + 16.08 / 2.0, 13.75, 16.08),
+        rect_at(2, 45.14 + 16.03 / 2.0, 59.74 + 16.03 / 2.0, 16.03, 16.03),
+        rect_at(3, 17.42 + 16.09 / 2.0, 69.76 + 16.09 / 2.0, 16.09, 16.09),
+        rect_at(4, 92.62 + 16.08 / 2.0, 25.65 + 16.08 / 2.0, 16.08, 16.08),
+        rect_at(5, 79.15 + 16.03 / 2.0, 57.63 + 16.03 / 2.0, 16.03, 16.03),
+        rect_at(6, 129.15 + 19.1 / 2.0, 47.0 + 16.09 / 2.0, 19.1, 16.09),
+    ];
+    let lines = vec![
+        line(1, 2, 1),
+        line(2, 1, 2),
+        line(3, 2, 3),
+        line(4, 3, 1),
+        line(5, 5, 4),
+        line(6, 4, 5),
+        line(7, 5, 6),
+        line(8, 6, 4),
+        line(9, 2, 5),
+        line(10, 4, 1),
+        line(11, 1, 4),
+        line(12, 2, 1),
+        line(13, 1, 2),
+    ];
+    (squares, lines)
+}
+
+#[test]
+fn the_current_disk_scene_routes_within_the_work_budget() {
+    let (squares, lines) = current_squares_svg_scene();
+    stats::reset();
+    let routed = route_all(&squares, &lines);
+    let (passes, line_routes, astars) = stats::get();
+    assert!(!routed.is_empty());
+    // The deterministic work budget of the dense on-disk scene — the
+    // regression guard of the drag performance work. The bound is the
+    // level the router hits **with the identical-retry skip of the
+    // dashed-line cascade** ([`route_component`]): a retry that promotes
+    // no new id re-runs a bit-identical `route_pass` and is skipped.
+    // Without the skip this scene costs (94, 1222, 3167) — the budget
+    // catches a regression of the skip (every optimization must keep the
+    // counts at or below, never above).
+    assert!(
+        passes <= 85,
+        "route_pass calls exceeded the budget: {passes}"
+    );
+    assert!(
+        line_routes <= 1105,
+        "route_line calls exceeded the budget: {line_routes}"
+    );
+    assert!(
+        astars <= 2339,
+        "A* searches exceeded the budget: {astars}"
+    );
+}
+
+#[test]
+fn the_current_disk_scene_golden_routes() {
+    let (squares, lines) = current_squares_svg_scene();
+    let routed = route_all(&squares, &lines);
+    let golden = routes_golden(&routed);
+    // The golden is recorded from the router's current output — and it
+    // reproduces the on-disk file's stored polylines exactly (line 13's
+    // dashed fallback included). An optimization must reproduce it
+    // exactly (or the change is a deliberate, reported routing-result
+    // change).
+    const GOLDEN: &str = "1:27.03,42.35 36.08,42.35 36.08,65.08 45.14,65.08|2:20.15,34.31 20.15,29.31 53.15,29.31 53.15,59.74|3:45.14,70.43 39.33,70.43 39.33,77.81 33.51,77.81|4:20.15,50.39 20.15,62.73 25.47,62.73 25.47,69.76|5:92.62,33.69 87.17,33.69 87.17,57.63|6:97.98,41.73 97.98,52.63 100.18,52.63 100.18,65.65 95.18,65.65|7:138.70,63.09 138.70,78.66 87.17,78.66 87.17,73.66|8:103.34,41.73 103.34,47.27 105.54,47.27 105.54,57.99 113.63,57.99 113.63,55.04 129.15,55.04|9:79.15,65.65 71.21,65.65 71.21,67.76 61.17,67.76|10:100.66,25.65 100.66,20.65 3.28,20.65 3.28,38.33 13.28,38.33|11:108.70,33.69 113.70,33.69 113.70,16.63 -0.74,16.63 -0.74,42.35 13.28,42.35|12:13.28,46.37 8.28,46.37 8.28,90.85 53.15,90.85 53.15,75.77|13:none";
+    assert_eq!(golden, GOLDEN, "the current disk scene's routes changed");
+}
