@@ -218,6 +218,58 @@ pub(crate) fn path_self_clear(path: &[egui::Pos2]) -> bool {
     true
 }
 
+/// The walk-segment half of [`hop_simple`]: the hop must not cross or
+/// touch the walk so far (`walk_segs`, in walk order — the expanding
+/// state's cached segments), the walk's **last** segment excluded (it
+/// ends at the hop's start point `p` — the adjacency exemption
+/// mirroring [`path_self_clear`]: the hop continues it, legal).
+/// Everything is the [`seg_touches`] read: a crossing **or a touch**
+/// (the distance-0 T-touch) rules the hop out.
+pub(crate) fn hop_simple_walk(
+    walk_segs: &[(egui::Pos2, egui::Pos2)],
+    p: egui::Pos2,
+    q: egui::Pos2,
+) -> bool {
+    let n = walk_segs.len();
+    for (i, &(a, b)) in walk_segs.iter().enumerate() {
+        if i + 1 == n {
+            break; // the last segment ends at `p` — adjacent, legal
+        }
+        if seg_touches(p, q, a, b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The stub half of [`hop_simple`]: the hop must not cross or touch
+/// either stub (`stub_a_seg` the port→tip start stub, `stub_b_seg` the
+/// tip→port goal stub). The adjacency exemptions mirror
+/// [`path_self_clear`]: the **first** hop starts at the first stub's tip
+/// (skipping the start stub — it can touch only there: the retrace
+/// direction is ruled out by the U-turn skip and the outward
+/// continuation shares only the tip); the hop **into the goal** ends at
+/// the last stub's tip (skipping the goal stub — the arrival connection;
+/// a hop that would overlap it comes from the port side, arrives in the
+/// ruled-out arrival direction, and its escapes touch the stub and die
+/// here).
+pub(crate) fn hop_stubs_clear(
+    p: egui::Pos2,
+    q: egui::Pos2,
+    stub_a_seg: [egui::Pos2; 2],
+    stub_b_seg: [egui::Pos2; 2],
+    first: bool,
+    into_goal: bool,
+) -> bool {
+    if !first && seg_touches(p, q, stub_a_seg[0], stub_a_seg[1]) {
+        return false;
+    }
+    if !into_goal && seg_touches(p, q, stub_b_seg[0], stub_b_seg[1]) {
+        return false;
+    }
+    true
+}
+
 /// The search-side rule-16 test of one candidate hop `p`→`q` (the A\*
 /// hop placement): the hop must not cross or touch the walk so far
 /// (`walk_segs`, in walk order — the expanding state's cached segments)
@@ -234,6 +286,12 @@ pub(crate) fn path_self_clear(path: &[egui::Pos2]) -> bool {
 /// its escapes touch the stub and die here). Everything else is the
 /// [`seg_touches`] read: a crossing **or a touch** (the distance-0
 /// T-touch) rules the hop out.
+///
+/// Kept as the reference composition of the two halves; the A\* hop test
+/// runs them through its walk-bbox prefilter ([`hop_simple_walk`] is
+/// skipped for a provably clear prefix, [`hop_stubs_clear`] always
+/// runs), so this entry point has no caller left in the crate.
+#[allow(dead_code)]
 pub(crate) fn hop_simple(
     walk_segs: &[(egui::Pos2, egui::Pos2)],
     stub_a_seg: [egui::Pos2; 2],
@@ -243,22 +301,19 @@ pub(crate) fn hop_simple(
     first: bool,
     into_goal: bool,
 ) -> bool {
-    let n = walk_segs.len();
-    for (i, &(a, b)) in walk_segs.iter().enumerate() {
-        if i + 1 == n {
-            break; // the last segment ends at `p` — adjacent, legal
-        }
-        if seg_touches(p, q, a, b) {
-            return false;
-        }
-    }
-    if !first && seg_touches(p, q, stub_a_seg[0], stub_a_seg[1]) {
-        return false;
-    }
-    if !into_goal && seg_touches(p, q, stub_b_seg[0], stub_b_seg[1]) {
-        return false;
-    }
-    true
+    hop_simple_walk(walk_segs, p, q)
+        && hop_stubs_clear(p, q, stub_a_seg, stub_b_seg, first, into_goal)
+}
+
+/// The conservative separating test of two axis-aligned boxes
+/// `[x0, y0, x1, y1]` (the walk-bbox prefilter of the A\* hop test):
+/// true when the two boxes are **strictly disjoint** on either axis —
+/// no epsilon: touching or overlapping boxes fall through to the exact
+/// test. Sound because a segment touching the hop implies the segment's
+/// bounding box overlaps the hop's bounding box, so a strictly disjoint
+/// box pair rules out a touch without any segment test.
+pub(crate) fn box_separated(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1]
 }
 
 /// True when the point `p` sits within [`super::RECT_CLEARANCE`] of any of the

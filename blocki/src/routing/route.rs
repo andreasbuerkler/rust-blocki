@@ -5,6 +5,9 @@
 //! path assembly and the hard-rule validation of the finished route
 //! ([`path_valid`]).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use eframe::egui;
 
 use super::astar::astar;
@@ -82,6 +85,8 @@ pub(crate) fn route_line(
 ) -> Option<(Vec<egui::Pos2>, usize, usize)> {
     #[cfg(test)]
     super::stats::note_line();
+    #[cfg(test)]
+    let _timer = super::time::Timer::new(super::time::Bucket::RouteLine);
     // Rule 15 outranks rule 7/13: the bundle-keeping route wins even
     // when it is longer or bend-heavier — "the equal parallel spacing
     // is never relaxed to shorten a route"; a departure survives only
@@ -127,6 +132,10 @@ pub(crate) fn route_combos(
     banned: &[(u32, u32, usize)],
     no_splits: bool,
 ) -> Option<(Vec<egui::Pos2>, usize, usize)> {
+    #[cfg(test)]
+    if !no_splits {
+        super::stats::note_phase2();
+    }
     let from_rect = obs.rect(line.from)?;
     let to_rect = obs.rect(line.to)?;
     let facing = facing_pair(from_rect, to_rect);
@@ -269,7 +278,191 @@ pub(crate) fn route_combos(
 /// re-checked with [`super::path_rule15_ok`] — the backstop for the degenerate
 /// routes the placement checks never ran on (the start == goal early
 /// return).
+/// Test-only: the input fingerprint of one [`route_combo`] call — a
+/// FNV-1a fold over everything the result is a function of (the line's
+/// endpoint ids, the combo's two ports, the obstacle geometry — rects,
+/// routed polylines, the bend-table length, the frozen count — and the
+/// phase flag). The bend table and the edge ports are deterministic
+/// functions of the routed polylines and the rects, so fingerprinting
+/// those covers them (plus their length). A hash — the repeat counter
+/// in `stats` is an estimate, collisions would overcount repeats.
+#[cfg(test)]
+fn combo_fingerprint(
+    line: &Line,
+    ports: &LinePorts,
+    ae: usize,
+    be: usize,
+    obs: &Obstacles<'_>,
+    no_splits: bool,
+) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let fold = |h: &mut u64, bytes: &[u8]| {
+        for &x in bytes {
+            *h ^= x as u64;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    let f32b = |v: f32| v.to_le_bytes();
+    let pos = |p: egui::Pos2| [f32b(p.x), f32b(p.y)].concat();
+    let mut head: Vec<u8> = Vec::new();
+    for v in [line.from, line.to, ae as u32, be as u32, u32::from(no_splits)] {
+        head.extend_from_slice(&v.to_le_bytes());
+    }
+    fold(&mut h, &head);
+    for p in [
+        ports.from[ae].point,
+        ports.from[ae].tip,
+        ports.to[be].point,
+        ports.to[be].tip,
+    ] {
+        fold(&mut h, &pos(p));
+    }
+    for r in obs.rects {
+        fold(&mut h, &r.id.to_le_bytes());
+        fold(&mut h, &pos(r.center));
+        fold(&mut h, &f32b(r.size.x));
+        fold(&mut h, &f32b(r.size.y));
+    }
+    for (id, poly) in obs.routed {
+        fold(&mut h, &id.to_le_bytes());
+        for p in poly {
+            fold(&mut h, &pos(*p));
+        }
+    }
+    fold(&mut h, &(obs.bends.len() as u64).to_le_bytes());
+    fold(&mut h, &(obs.frozen as u64).to_le_bytes());
+    h
+}
+
+/// A point/coordinate pair stored as f32 **bit patterns** — std's f32
+/// implements neither `Eq` nor `Hash` (NaN), so the memo key stores the
+/// bits: bit-based equality and hashing, exactly what the memo's exactness
+/// argument needs. No NaN can occur (the coordinates come from the
+/// quantized scene geometry and port/tip arithmetic on finite values);
+/// a `-0.0`/`0.0` pair would only cost one extra entry (bits differ, the
+/// key never conflates two different inputs).
+type Pt = (u32, u32);
+
+/// The run-scoped memo key of [`route_combo`]: **exactly** everything the
+/// combo's result is a function of — the line's two endpoint rect ids
+/// (the line's own id and color never enter the result — rule 10), the
+/// combo's edge indices and the phase flag, the combo's two ports
+/// (point + tip) and the obstacle geometry the search reads: the rects
+/// (id, center, size — the color is never read) and the routed
+/// polylines (id, points). All coordinates as [`Pt`] bit patterns.
+///
+/// The derived tables are deliberately **not** in the key: `obs.bends`
+/// and `obs.edge_ports` are deterministic functions of `routed` + `rects`
+/// (both built in [`super::Obstacles::new`] from exactly those), and the
+/// same-bundle mates / exemptions are derived from `routed` + `rects` +
+/// the ports (via [`super::Obstacles::bundle_mates`] and the two exits'
+/// `exit_of` reads). `obs.frozen` is implied by `routed`'s content and
+/// order within a run: the frozen entries lead `routed` and their line
+/// ids never reappear as a later component's own routes (a line belongs
+/// to exactly one component), so identical `routed` content pins the
+/// frozen prefix — and hence the grid's hug coordinates — uniquely.
+#[derive(PartialEq, Eq, Hash, Clone)]
+struct ComboKey {
+    from: u32,
+    to: u32,
+    ae: u32,
+    be: u32,
+    no_splits: bool,
+    pa_point: Pt,
+    pa_tip: Pt,
+    pb_point: Pt,
+    pb_tip: Pt,
+    rects: Vec<(u32, Pt, Pt)>,
+    routed: Vec<(u32, Vec<Pt>)>,
+}
+
+/// Build the memo key of one [`route_combo`] call (see [`ComboKey`]).
+fn combo_key(
+    line: &Line,
+    ports: &LinePorts,
+    ae: usize,
+    be: usize,
+    obs: &Obstacles<'_>,
+    no_splits: bool,
+) -> ComboKey {
+    let (pa, pb) = (ports.from[ae], ports.to[be]);
+    let pt = |p: (f32, f32)| (p.0.to_bits(), p.1.to_bits());
+    ComboKey {
+        from: line.from,
+        to: line.to,
+        ae: ae as u32,
+        be: be as u32,
+        no_splits,
+        pa_point: pt((pa.point.x, pa.point.y)),
+        pa_tip: pt((pa.tip.x, pa.tip.y)),
+        pb_point: pt((pb.point.x, pb.point.y)),
+        pb_tip: pt((pb.tip.x, pb.tip.y)),
+        rects: obs
+            .rects
+            .iter()
+            .map(|r| (r.id, pt((r.center.x, r.center.y)), pt((r.size.x, r.size.y))))
+            .collect(),
+        routed: obs
+            .routed
+            .iter()
+            .map(|(id, poly)| (*id, poly.iter().map(|p| pt((p.x, p.y))).collect()))
+            .collect(),
+    }
+}
+
+// The run-scoped combo memo (see [`ComboKey`]): cleared at the start of
+// every `route_all_impl` run, so a run never accumulates across
+// scenes/drags (correctness does not depend on the clearing — the key
+// is exact — but the memory stays bounded by one run's combo count).
+thread_local! {
+    /// The memo: one entry per distinct [`route_combo`] input seen this
+    /// run — the combo's result (the merged path, or `None` for an
+    /// infeasible combo), bit-identical to what the search computes
+    /// ([`route_combo`] is a pure function of its inputs).
+    static COMBO_MEMO: RefCell<HashMap<ComboKey, Option<Vec<egui::Pos2>>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Empty the run-scoped combo memo (the start of every `route_all_impl`
+/// run).
+pub(crate) fn clear_combo_memo() {
+    COMBO_MEMO.with(|m| m.borrow_mut().clear());
+}
+
 pub(crate) fn route_combo(
+    line: &Line,
+    ports: &LinePorts,
+    ae: usize,
+    be: usize,
+    obs: &Obstacles<'_>,
+    no_splits: bool,
+) -> Option<Vec<egui::Pos2>> {
+    // The fingerprint is noted **first** — every call counts, memo hits
+    // included, so the test stats' repeat counter stays the memo's
+    // hit-rate predictor.
+    #[cfg(test)]
+    super::stats::note_combo(combo_fingerprint(line, ports, ae, be, obs, no_splits));
+    // The memo lookup runs before any Timer/bucket work: a hit returns
+    // before the GridNew/Astar/Validate timers exist, so those buckets
+    // measure the **real** searches only (the memo's own key build +
+    // hash lookup stay unbucketed — the overhead the hit pays).
+    let key = combo_key(line, ports, ae, be, obs, no_splits);
+    if let Some(hit) = COMBO_MEMO.with(|m| m.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let result = route_combo_work(line, ports, ae, be, obs, no_splits);
+    COMBO_MEMO.with(|m| {
+        m.borrow_mut().insert(key, result.clone());
+    });
+    result
+}
+
+/// The body of [`route_combo`] — the actual combo search; the memo
+/// wrapper above calls it only on a miss. Unchanged: the stubs + the
+/// A\* grid path between the stub tips, validated (axis alignment,
+/// clearances, rule 14, rule 15, rule 16) — or `None` when the combo is
+/// infeasible.
+fn route_combo_work(
     line: &Line,
     ports: &LinePorts,
     ae: usize,
@@ -317,6 +510,8 @@ pub(crate) fn route_combo(
     // The backstop re-check: rule 15 read off the merged path (it also
     // catches the degenerate routes — the start == goal early return —
     // the placement checks never ran on).
+    #[cfg(test)]
+    let _timer = super::time::Timer::new(super::time::Bucket::Validate);
     if !path_valid(&path, obs, line.from, line.to) || !path_rule15_ok(&path, obs) {
         return None;
     }

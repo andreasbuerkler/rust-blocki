@@ -293,7 +293,7 @@ pub(crate) fn repair_pass(
             let mut layout = PortLayout::new(squares, lines);
             respread_uneven_edges(&mut layout, squares, lines, &assignment);
             let (routed, rchoices) =
-                route_pass(&layout, squares, lines, Some(&assignment), &[], &[], frozen);
+                route_pass(&layout, squares, lines, Some(&assignment), &[], frozen);
             if routed.iter().all(|r| r.path.is_some())
                 && rule12_holds(&layout, squares, lines, &rchoices)
             {

@@ -12,21 +12,23 @@ use std::cell::RefCell;
 use eframe::egui;
 
 use super::consts::{ASTAR_BEND_SCALE, ASTAR_SPLIT_WEIGHT, BEND_VIOLATION_WEIGHT, EPS, MIN_BEND_DIST};
-use super::geometry::{DIRS, hop_simple, l1};
+use super::geometry::{DIRS, box_separated, hop_simple_walk, hop_stubs_clear, l1};
 use super::grid::{Grid, Key};
 use super::obstacles::Obstacles;
-use super::rule15::{Rule15Bend, rule15_bend_verdict, turn_sign};
+use super::rule15::{Rule15Bend, exits_share, rule15_bend_verdict, turn_sign};
 
-/// The A\* scratch buffers, **pooled across searches**: the four per-state
-/// arrays (`g`, `parent`, `closed` and the cached walk-segment lists
-/// `walks` — each `4 × nodes` entries) are sized per grid and
+/// The A\* scratch buffers, **pooled across searches**: the per-state
+/// arrays (`g`, `parent`, `closed`, the cached walk-segment lists
+/// `walks` and the walk-prefix bounding boxes `wbbox` — each
+/// `4 × nodes` entries) are sized per grid and
 /// re-initialized per call, and the grids of the successive combos differ
 /// only slightly while the two keeping/weighted phases of one line
 /// re-search the same grids — the pool keeps the allocations, so a search
 /// resets the arrays in place (fills, no malloc/free churn) instead.
-/// `walks` is the one buffer that needs **no** reset: an entry is written
-/// at its state's expansion and read only there (the hop tests read the
-/// expanding state's own list — [`hop_simple`]), so a stale entry from an
+/// `walks` and `wbbox` are the buffers that need **no** reset: an entry
+/// is written at its state's expansion and read only there (the hop tests
+/// read the expanding state's own list — [`hop_simple_walk`] — and its
+/// own prefix box), so a stale entry from an
 /// earlier search is never read. The pool grows monotonically to the
 /// largest grid a search needed; entries past the current grid are never
 /// indexed. Thread-local (the router is single-threaded and the searches
@@ -40,6 +42,15 @@ struct Scratch {
     closed: Vec<bool>,
     /// The cached walk segments per expanded state.
     walks: Vec<Vec<(egui::Pos2, egui::Pos2)>>,
+    /// The **prefix** walk-segment bounding box per expanded state
+    /// (`[x0, y0, x1, y1]`) — the bbox of the walk segments the hop
+    /// test's walk loop reads (`walks[st]` **excluding** its last, the
+    /// adjacent one), computed at the state's expansion. `[NAN; 4]`
+    /// marks a prefix with no segments (trivially clear). The
+    /// prefilter of [`box_separated`]: a strictly disjoint box pair
+    /// proves no tested segment can touch the hop. Written at a state's
+    /// expansion, read only there (the [`Scratch`] docs) — never reset.
+    wbbox: Vec<[f32; 4]>,
 }
 
 thread_local! {
@@ -49,6 +60,7 @@ thread_local! {
             parent: Vec::new(),
             closed: Vec::new(),
             walks: Vec::new(),
+            wbbox: Vec::new(),
         })
     };
 }
@@ -212,6 +224,8 @@ pub(crate) fn astar(
 ) -> Option<Vec<egui::Pos2>> {
     #[cfg(test)]
     super::stats::note_astar();
+    #[cfg(test)]
+    let _timer = super::time::Timer::new(super::time::Bucket::Astar);
     if start == goal {
         return Some(vec![grid.point_of(start)]);
     }
@@ -226,12 +240,13 @@ pub(crate) fn astar(
             sc.parent.resize(need, u32::MAX);
             sc.closed.resize(need, false);
             sc.walks.resize(need, Vec::new());
+            sc.wbbox.resize(need, [f32::NAN; 4]);
         }
         sc.g[..need].fill(f32::INFINITY);
         sc.parent[..need].fill(u32::MAX);
         sc.closed[..need].fill(false);
-        // `walks` is not reset — written at a state's expansion, read
-        // only there (the [`Scratch`] docs).
+        // `walks` and `wbbox` are not reset — written at a state's
+        // expansion, read only there (the [`Scratch`] docs).
         astar_search(
             grid, start, goal, obs, no_first, no_last, q_exits, q_ports, no_splits, &mut sc,
         )
@@ -256,6 +271,7 @@ fn astar_search(
         parent,
         closed,
         walks,
+        wbbox,
     } = sc;
     let mut heap = std::collections::BinaryHeap::new();
     // The candidate's same-bundle routed lines — rule 5's exemption: the
@@ -264,6 +280,21 @@ fn astar_search(
     // keep rule 4 only: no crossing, no touching). Computed once per
     // search; every hop's obstacle read passes it.
     let mates = obs.bundle_mates(q_exits);
+    // The rule-15 table prefiltered to the bends **coupled** with the
+    // candidate's exits: [`rule15_pair_spacings`] returns `None` (the
+    // pair exempt) for every bend pair whose exits share no
+    // `(rectangle, edge)` (the [`exits_share`] read), so a bend outside
+    // this table can never change the verdict of a bend placed here —
+    // filtering once per search (original table order kept; the verdict
+    // is order-invariant anyway: `feasible` a conjunction, `splits` a
+    // sum) cannot change any verdict. The goal-tip bend at the goal pops
+    // still reads the **full** table ([`rule15_terminus_verdict`]).
+    let coupled: Vec<Rule15Bend> = obs
+        .bends
+        .iter()
+        .filter(|b| exits_share(q_exits, &b.exits))
+        .cloned()
+        .collect();
     // Rule 16 (the search half): the simplicity test of the candidate
     // hops — the two stubs (port → tip) as segments and the cached
     // walk-segment lists of the closed states (filled at the pop, the
@@ -353,6 +384,35 @@ fn astar_search(
             let w = &mut walks[st];
             w.clear();
             w.extend(chain.windows(2).map(|w| (w[0], w[1])));
+            // The prefix bbox for the walk-bbox prefilter of the hop
+            // test: the segments [`hop_simple_walk`] tests — `walks[st]`
+            // **excluding** its last (the adjacent one ending at `p`) —
+            // are exactly the segments spanned by `chain[0..chain.len()
+            // - 1]`. A prefix under two points has no tested segment
+            // (the walk loop breaks at once — trivially clear): the
+            // `[NAN; 4]` sentinel marks it. Written here at the
+            // expansion, read only by this state's hop tests (the
+            // [`Scratch`] docs) — never reset.
+            let prefix = &chain[..chain.len() - 1];
+            wbbox[st] = if prefix.len() < 2 {
+                [f32::NAN; 4]
+            } else {
+                let mut bb = [
+                    f32::INFINITY,
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                    f32::NEG_INFINITY,
+                ];
+                for &pt in prefix {
+                    bb[0] = bb[0].min(pt.x);
+                    bb[1] = bb[1].min(pt.y);
+                    bb[2] = bb[2].max(pt.x);
+                    bb[3] = bb[3].max(pt.y);
+                }
+                bb
+            };
+            #[cfg(test)]
+            super::stats::note_expansion(w.len());
         }
         let (xi, yi) = (id % grid.xs.len(), id / grid.xs.len());
         for (d2, &(dx, dy)) in DIRS.iter().enumerate() {
@@ -414,15 +474,30 @@ fn astar_search(
                     along: stub_a + g[st],
                     len: stub_a + g[st] + stub_b + l1(p, grid.point_of(goal)),
                 };
-                let (ok, splits) = rule15_bend_verdict(&placed, obs.bends, &obs.edge_ports);
+                let (ok, splits) = {
+                    #[cfg(test)]
+                    let _vt = super::time::Timer::new(super::time::Bucket::Rule15);
+                    #[cfg(test)]
+                    super::stats::note_rule15();
+                    // The coupled-bend prefilter: only bends sharing an
+                    // exit with the candidate can be non-exempt (see
+                    // [`coupled`]) — the verdict is unchanged.
+                    rule15_bend_verdict(&placed, &coupled, &obs.edge_ports)
+                };
                 if !ok || (no_splits && splits > 0) {
                     continue;
                 }
                 splits_here = splits;
             }
-            // Scan the nodes along the ray in direction d2: the first
-            // blocked node blocks the whole ray beyond it (the hops are
-            // collinear and would cross it), so the scan breaks there.
+            // The last *passable* node `k` along the ray in direction d2
+            // comes from the grid's run-length table ([`Grid::run_at`]):
+            // precomputed once per grid with the reverse-order DP of
+            // [`Grid::new`], it is exactly the `k` the old cell-by-cell
+            // scan computed (the scan broke at the first out-of-bounds
+            // or `!passable` node — the table's definition), read here
+            // in O(1) instead of walking the ray. The first blocked node
+            // blocks the whole ray beyond it (the hops are collinear and
+            // would cross it).
             //
             // The obstacle test runs **once per ray**, not per node: a
             // prefix of a clear segment is clear (the distance to every
@@ -431,8 +506,8 @@ fn astar_search(
             // alike), so the clear steps
             // of the ray form a prefix, and
             //
-            // 1. a boolean pass finds the last *passable* node `k`
-            //    (the grid nodes alone — no obstacle test),
+            // 1. the run-length table supplies the last *passable* node
+            //    `k` (the grid nodes alone — no obstacle test),
             // 2. one `seg_clear` on the full hop `p → node(k)` settles
             //    the whole ray when it is clear,
             // 3. when it is not, a binary search over the monotone
@@ -442,19 +517,7 @@ fn astar_search(
             // The pushed states — and so the result — are exactly the
             // ones the per-node test pushed.
             let (nx_dir, ny_dir) = (dx as i64, dy as i64);
-            let mut k = 0_i64; // the last passable step (0 = none)
-            loop {
-                let step = k + 1;
-                let (nx, ny) = (xi as i64 + nx_dir * step, yi as i64 + ny_dir * step);
-                if nx < 0 || ny < 0 || nx >= grid.xs.len() as i64 || ny >= grid.ys.len() as i64 {
-                    break;
-                }
-                let nid = (ny as usize) * grid.xs.len() + (nx as usize);
-                if !grid.passable[nid] {
-                    break;
-                }
-                k = step;
-            }
+            let k = grid.run_at(id, d2) as i64; // the last passable step (0 = none)
             // The node of ray step `s` (the ray's origin is step 0).
             let node_at = |s: i64| -> Option<usize> {
                 let nx = xi as i64 + nx_dir * s;
@@ -498,15 +561,29 @@ fn astar_search(
                 // returns (nor spends its budget on) a non-simple path
                 // and the combo keeps its simple shortest route instead
                 // of losing the whole combo to the post-hoc validator.
-                if !hop_simple(
-                    &walks[st],
-                    stub_a_seg,
-                    stub_b_seg,
-                    p,
-                    q,
-                    first,
-                    nid == goal,
-                ) {
+                let simple = {
+                    #[cfg(test)]
+                    let _ht = super::time::Timer::new(super::time::Bucket::HopSimple);
+                    #[cfg(test)]
+                    super::stats::note_hop();
+                    // The walk-bbox prefilter: `wbbox[st]` is the bbox of
+                    // the walk segments [`hop_simple_walk`] tests (the
+                    // prefix box, `[NAN; 4]` for an empty prefix —
+                    // trivially clear). A strictly disjoint box pair
+                    // ([`box_separated`], no epsilon) proves no tested
+                    // segment can touch the hop — the loop is skipped;
+                    // otherwise it runs exactly as before. The result is
+                    // [`hop_simple`]'s: the prefix box is the union of
+                    // every loop-tested segment's box, and a segment
+                    // touching the hop implies its box overlaps the hop's
+                    // box.
+                    let hop_box = [p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)];
+                    let wb = wbbox[st];
+                    let walk_clear = wb[0].is_nan() || box_separated(wb, hop_box);
+                    (walk_clear || hop_simple_walk(&walks[st], p, q))
+                        && hop_stubs_clear(p, q, stub_a_seg, stub_b_seg, first, nid == goal)
+                };
+                if !simple {
                     continue;
                 }
                 // The bends this hop adds (rule 13): the first hop

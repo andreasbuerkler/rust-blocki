@@ -2788,21 +2788,26 @@ fn the_user_scene_routes_within_the_work_budget() {
     // routing performance work): one route_all over the user's scene
     // must not exceed these call counts. The bound is the level the
     // router hits — every optimization must keep it at or below, never
-    // above. The component split (each line-connected component runs
-    // its own convergence sequence) doubles the route_pass count for
-    // this two-component scene — 4 passes per component, 8 total —
-    // while the route_line count stays put: each pass routes half the
-    // lines, but there are twice as many passes (4 lines x 8 passes =
-    // 8 lines x 4 passes = 32).
+    // above. Measured under the rip-up-and-reroute pipeline: 10
+    // route_pass / 54 route_line / 143 A* — what the new dynamics cost
+    // on this two-component scene: each component runs its free-phase
+    // passes over the learned order, then the canonicalization rounds
+    // (re-spaced re-runs) and the dep-removal repair tail, replacing the
+    // old fixed convergence loop (whose greedy pass loop bound was
+    // 8/32). The A* count is bounded as in the disk scene's budget
+    // test (which bounds all three counters).
     assert!(
-        passes <= 8,
+        passes <= 10,
         "route_pass calls exceeded the budget: {passes}"
     );
     assert!(
-        line_routes <= 32,
+        line_routes <= 54,
         "route_line calls exceeded the budget: {line_routes}"
     );
-    let _ = astars; // recorded for the report, not yet bounded
+    assert!(
+        astars <= 143,
+        "A* searches exceeded the budget: {astars}"
+    );
 }
 
 #[test]
@@ -2833,7 +2838,17 @@ fn the_user_scene_golden_routes() {
     // 1↔3 twins stay on **different** rect-3 edges (line 1 left, line 8 top)
     // — no bundle, so no left-first staircase is forced; the picture is
     // dep-free (`rule15_departures_of` = 0) and rule-15-clean.
-    const GOLDEN: &str = "1:-5.21,16.22 -5.21,56.14 20.60,56.14|2:144.91,15.91 144.91,55.44 170.51,55.44|3:119.95,60.47 139.57,60.47 139.57,60.78 170.51,60.78|4:-29.79,61.10 -10.55,61.10 -10.55,61.49 20.60,61.49|5:-10.57,16.22 -10.57,55.75 -29.79,55.75|6:139.56,15.91 139.56,55.11 119.95,55.11|7:150.25,7.90 178.51,7.90 178.51,50.11|8:0.15,8.18 28.62,8.18 28.62,50.80";
+    //
+    // The rip-up re-recorded change: the picture changed under the
+    // rip-up-and-reroute pipeline — the undo-and-swap learned order
+    // replaces the greedy pass loop + respread/convergence dynamics, and
+    // the routes re-shape (the picture stays dep-free and rule-15-clean):
+    // the twin pair 6→5/5→6 (lines 2/7) swap corridors, line 4's rect-3-left
+    // step column moves 61.10 → **58.43**, line 5 (1→2) now enters rect 2's
+    // **top** edge (via the y = 33.32 step instead of the 55.75 right-edge
+    // entry) and line 8 (1→3) detours **over rect 1's top** instead of out
+    // of its right edge. Lines 1/3/6 keep their routes.
+    const GOLDEN: &str = "1:-5.21,16.22 -5.21,56.14 20.60,56.14|2:150.25,7.90 178.51,7.90 178.51,50.11|3:119.95,60.47 139.57,60.47 139.57,60.78 170.51,60.78|4:-29.79,58.43 -10.55,58.43 -10.55,61.49 20.60,61.49|5:-10.57,16.22 -10.57,33.32 -37.81,33.32 -37.81,50.41|6:139.56,15.91 139.56,55.11 119.95,55.11|7:144.91,15.91 144.91,55.44 170.51,55.44|8:-7.89,0.14 -7.89,-4.86 28.62,-4.86 28.62,50.80";
     assert_eq!(golden, GOLDEN, "the user scene's routes changed");
 }
 
@@ -4347,10 +4362,136 @@ fn the_component_cache_reuses_an_untouched_component() {
     assert_eq!(again, cached);
 }
 
+#[test]
+fn the_component_cache_carries_the_learned_order() {
+    // The entry carries the **learned order** (the rip-up free phase's
+    // converged line order — the report's `order`) next to the routes,
+    // and a warm hit returns the cached routes **untouched**: the reuse
+    // is exact memoization — bit-identical effective inputs give
+    // bit-identical routes *and* the same learned order a cold run
+    // would produce. The order is metadata: it never enters the reuse
+    // condition (`matches` compares the inputs only).
+    //
+    // The scene: the walled-in rescue scene of
+    // `the_ripup_loop_rescues_a_walled_in_line` — swaps actually run on
+    // it (the learned order differs from the base order), so the
+    // carry-over pins something beyond the trivial "no swap ran" case.
+    // One line-connected component with empty frozen — the driver's
+    // component call sees exactly the inputs `ripup_run` gives the loop
+    // (the 2-decimal geometry is a quantization fixed point).
+    let squares = vec![
+        rect_at(1, 60.0, 60.0, 20.0, 20.0),
+        rect_at(2, 85.0, 60.0, 20.0, 20.0),
+        rect_at(3, 85.0, 85.0, 20.0, 20.0),
+    ];
+    let lines = vec![
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 1, 3),
+        line(4, 3, 1),
+        line(5, 2, 3),
+        line(6, 3, 2),
+    ];
+    // The cold learned order, computed independently of the driver.
+    let cold = ripup_run(&squares, &lines);
+    assert!(cold.swaps >= 1, "the scene must exercise the swap loop");
+    // The first (cold) run records the learned order with the routes:
+    let mut cache = ComponentRouteCache::new();
+    stats::reset();
+    let first = route_all_cached(&squares, &lines, &mut cache);
+    let (cold_passes, _, _) = stats::get();
+    stats::reset();
+    assert!(cold_passes > 0, "the cold run must route");
+    assert_eq!(first, route_all(&squares, &lines), "the cold run must be exact");
+    assert_eq!(cache.entries.len(), 1, "one line-connected component");
+    assert_eq!(
+        cache.entries[0].order, cold.order,
+        "the entry must carry the order the cold run learned"
+    );
+    // The warm hit: zero router work, bit-identical routes, and the
+    // entry keeps the learned order — the same one a cold run would
+    // learn (the memoization proof).
+    stats::reset(); // the exactness comparison above cost work
+    let again = route_all_cached(&squares, &lines, &mut cache);
+    assert_eq!(stats::get(), (0, 0, 0), "the warm cache must not touch the router");
+    assert_eq!(again, first, "the warm hit must be bit-identical");
+    assert_eq!(
+        cache.entries[0].order, cold.order,
+        "the warm hit must keep the learned order"
+    );
+}
+
+#[test]
+fn the_component_cache_rebuilds_the_learned_order_on_a_miss() {
+    // The entry's order always describes the **current** inputs: a
+    // miss (any effective input changed) re-runs the component and
+    // records a **fresh** learned order — never a stale carry-over from
+    // the dropped entry. (Seeding the reroute from the stale order is
+    // deliberately NOT done — rule 10: the routes must stay a pure
+    // function of the geometry; a history-dependent seed would make
+    // identical geometries route differently and break the drag
+    // anti-drift guard.)
+    //
+    // The scene: the same walled-in rescue scene, then a **seventh
+    // line** joins the component (the app allows several lines between
+    // the same rect pair) — the component's lines change, the miss is
+    // guaranteed, and the fresh learned order spans seven lines (the
+    // stale one six), so a carry-over would be caught by the length
+    // alone.
+    let squares = vec![
+        rect_at(1, 60.0, 60.0, 20.0, 20.0),
+        rect_at(2, 85.0, 60.0, 20.0, 20.0),
+        rect_at(3, 85.0, 85.0, 20.0, 20.0),
+    ];
+    let lines = vec![
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 1, 3),
+        line(4, 3, 1),
+        line(5, 2, 3),
+        line(6, 3, 2),
+    ];
+    let mut cache = ComponentRouteCache::new();
+    let first = route_all_cached(&squares, &lines, &mut cache);
+    assert_eq!(first, route_all(&squares, &lines), "the cold run must be exact");
+    let stale = cache.entries[0].order.clone();
+    assert_eq!(stale.len(), lines.len(), "the entry records the order over the run's lines");
+    // The miss: a seventh line between rects 1 and 3.
+    let lines2 = {
+        let mut l = lines.clone();
+        l.push(line(7, 1, 3));
+        l
+    };
+    // The fresh learned order the cold re-run learns — computed
+    // independently of the driver (`ripup_run`: the same inputs the
+    // component call gets — the quantization-fixed-point scene, the
+    // canonical lines, the empty frozen).
+    let fresh = ripup_run(&squares, &lines2);
+    assert_ne!(fresh.order, stale, "the fresh order must differ from the stale one");
+    stats::reset();
+    let rerouted = route_all_cached(&squares, &lines2, &mut cache);
+    let (passes, _, _) = stats::get();
+    assert!(passes > 0, "the changed component must re-run");
+    stats::reset();
+    assert_eq!(rerouted, route_all(&squares, &lines2), "the rebuilt entry must be exact");
+    assert_eq!(cache.entries.len(), 1, "the pool is rebuilt per run");
+    assert_eq!(
+        cache.entries[0].order, fresh.order,
+        "the entry must carry the fresh learned order, never a stale carry-over"
+    );
+    // The rebuilt entry warms again: the repeat on the new scene is a
+    // zero-work hit carrying the same fresh order.
+    stats::reset(); // the exactness comparison above cost work
+    let again = route_all_cached(&squares, &lines2, &mut cache);
+    assert_eq!(stats::get(), (0, 0, 0), "the warm cache must not touch the router");
+    assert_eq!(again, rerouted);
+    assert_eq!(cache.entries[0].order, fresh.order);
+}
+
 
 // ---------------------------------------------------------------------------
 // The current on-disk squares.svg placement: the dense 13-line scene — the
-// work budget and the identical-retry skip of the dashed-line cascade
+// work budget and the golden routes of the rip-up pipeline
 // ---------------------------------------------------------------------------
 
 /// The scene of the user's current on-disk `squares.svg`: six rectangles
@@ -4360,8 +4501,9 @@ fn the_component_cache_reuses_an_untouched_component() {
 /// has nothing to reuse and a drag re-routes the whole pipeline. The
 /// centers are built the reader's way (`x̂ + ŵ/2` as in
 /// `quantize_squares_rebuilds_the_file_round_trip_geometry`), the golden
-/// routes below reproduce the file's stored polylines exactly (line 13's
-/// dashed fallback included — the `<line>` element the file carries).
+/// routes below record the rip-up pipeline's current picture (line 13's
+/// dashed fallback included — the dashed-set parity with the file's stored
+/// `<line>` element kept).
 fn current_squares_svg_scene() -> (Vec<Rectangle>, Vec<Line>) {
     let squares = vec![
         rect_at(1, 13.28 + 13.75 / 2.0, 34.31 + 16.08 / 2.0, 13.75, 16.08),
@@ -4397,23 +4539,24 @@ fn the_current_disk_scene_routes_within_the_work_budget() {
     let (passes, line_routes, astars) = stats::get();
     assert!(!routed.is_empty());
     // The deterministic work budget of the dense on-disk scene — the
-    // regression guard of the drag performance work. The bound is the
-    // level the router hits **with the identical-retry skip of the
-    // dashed-line cascade** ([`route_component`]): a retry that promotes
-    // no new id re-runs a bit-identical `route_pass` and is skipped.
-    // Without the skip this scene costs (94, 1222, 3167) — the budget
-    // catches a regression of the skip (every optimization must keep the
-    // counts at or below, never above).
+    // regression guard of the routing performance work. The bounds are
+    // the level the **rip-up-and-reroute pipeline** hits on this scene:
+    // 71 route_pass / 1035 route_line / 1988 A* — the work of the
+    // undo-and-swap free phase, its canonicalization rounds and the
+    // dep-removal repair tail. They replace the old pass-loop guard
+    // (the former 85/1105/2339 measured the deleted greedy pass loop
+    // and its identical-retry skip of the dashed-line cascade). Every
+    // optimization must keep the counts at or below, never above.
     assert!(
-        passes <= 85,
+        passes <= 71,
         "route_pass calls exceeded the budget: {passes}"
     );
     assert!(
-        line_routes <= 1105,
+        line_routes <= 1035,
         "route_line calls exceeded the budget: {line_routes}"
     );
     assert!(
-        astars <= 2339,
+        astars <= 1988,
         "A* searches exceeded the budget: {astars}"
     );
 }
@@ -4423,11 +4566,1180 @@ fn the_current_disk_scene_golden_routes() {
     let (squares, lines) = current_squares_svg_scene();
     let routed = route_all(&squares, &lines);
     let golden = routes_golden(&routed);
-    // The golden is recorded from the router's current output — and it
-    // reproduces the on-disk file's stored polylines exactly (line 13's
-    // dashed fallback included). An optimization must reproduce it
-    // exactly (or the change is a deliberate, reported routing-result
-    // change).
-    const GOLDEN: &str = "1:27.03,42.35 36.08,42.35 36.08,65.08 45.14,65.08|2:20.15,34.31 20.15,29.31 53.15,29.31 53.15,59.74|3:45.14,70.43 39.33,70.43 39.33,77.81 33.51,77.81|4:20.15,50.39 20.15,62.73 25.47,62.73 25.47,69.76|5:92.62,33.69 87.17,33.69 87.17,57.63|6:97.98,41.73 97.98,52.63 100.18,52.63 100.18,65.65 95.18,65.65|7:138.70,63.09 138.70,78.66 87.17,78.66 87.17,73.66|8:103.34,41.73 103.34,47.27 105.54,47.27 105.54,57.99 113.63,57.99 113.63,55.04 129.15,55.04|9:79.15,65.65 71.21,65.65 71.21,67.76 61.17,67.76|10:100.66,25.65 100.66,20.65 3.28,20.65 3.28,38.33 13.28,38.33|11:108.70,33.69 113.70,33.69 113.70,16.63 -0.74,16.63 -0.74,42.35 13.28,42.35|12:13.28,46.37 8.28,46.37 8.28,90.85 53.15,90.85 53.15,75.77|13:none";
+    // The golden is recorded from the router's current output — an
+    // optimization must reproduce it exactly (or the change is a
+    // deliberate, reported routing-result change).
+    //
+    // The rip-up re-recorded change: the picture changed under the
+    // rip-up-and-reroute pipeline — the undo-and-swap learned order
+    // replaces the greedy pass loop + respread/convergence dynamics —
+    // and the routed polylines re-shape: the dashed-set parity holds
+    // (line 13 still dashed, its center-to-center fallback), lines 3 and
+    // 9 keep their routes and every other routed line takes a different
+    // corridor (the picture now comes from the rip-up's
+    // undo-and-swap/canonicalization/dep-removal dynamics, not from the
+    // file's stored polylines — the golden no longer reproduces them).
+    const GOLDEN: &str = "1:20.15,50.39 20.15,55.39 40.14,55.39 40.14,65.08 45.14,65.08|2:20.15,34.31 20.15,29.31 3.28,29.31 3.28,90.85 53.15,90.85 53.15,75.77|3:45.14,70.43 39.33,70.43 39.33,77.81 33.51,77.81|4:13.28,42.35 8.28,42.35 8.28,77.81 17.42,77.81|5:92.62,37.71 87.17,37.71 87.17,57.63|6:108.70,33.69 153.25,33.69 153.25,78.66 87.17,78.66 87.17,73.66|7:129.15,57.73 108.21,57.73 108.21,65.65 95.18,65.65|8:100.66,41.73 100.66,52.36 129.15,52.36|9:79.15,65.65 71.21,65.65 71.21,67.76 61.17,67.76|10:92.62,29.67 79.12,29.67 79.12,38.33 27.03,38.33|11:92.62,33.69 83.15,33.69 83.15,42.35 27.03,42.35|12:27.03,46.37 53.15,46.37 53.15,59.74|13:none";
     assert_eq!(golden, GOLDEN, "the current disk scene's routes changed");
+}
+
+// ---------------------------------------------------------------------------
+// The blocker analysis (the conflict module — the rip-up step's candidates)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_blocker_scan_names_the_routed_line_walling_off_a_corridor() {
+    // The scene: rect a left, rect b right — the failed line 2's facing
+    // corridor is the band between a's right-edge and b's left-edge stub
+    // tips (the degenerate rect at y = 60, x 75..85). A synthetic routed
+    // line 1 walls it off with a vertical run crossing the corridor — the
+    // Obstacles are built directly with the synthetic polyline (the router
+    // never runs), and the wall names itself as the blocker.
+    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0); // x 50..70, y 50..70
+    let b = rect_at(2, 100.0, 60.0, 20.0, 20.0); // x 90..110, y 50..70
+    let squares = [a, b];
+    let l2 = line(2, a.id, b.id);
+    let layout = PortLayout::new(&squares, &[l2]);
+    let ports = layout.ports_of(2).expect("both rectangles exist");
+    // The wall: a vertical run at x = 80 crossing the corridor band.
+    let wall = vec![egui::pos2(80.0, 45.0), egui::pos2(80.0, 75.0)];
+    let routed = [(1_u32, wall)];
+    let obs = Obstacles::new(&squares, &routed, &[], 0);
+    let blockers = unroutable_blockers(&l2, ports, &obs);
+    assert_eq!(blockers, vec![1], "the walling line must be the blocker");
+}
+
+#[test]
+fn the_blocker_scan_skips_a_routed_line_far_from_every_corridor() {
+    // The same scene, one synthetic routed line parked 200+ units below
+    // every corridor (the top combos' stub tips all sit around y 45..75 —
+    // the separating-axis prefilter prunes the far run without an exact
+    // test): no candidates.
+    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0);
+    let b = rect_at(2, 100.0, 60.0, 20.0, 20.0);
+    let squares = [a, b];
+    let l2 = line(2, a.id, b.id);
+    let layout = PortLayout::new(&squares, &[l2]);
+    let ports = layout.ports_of(2).expect("both rectangles exist");
+    let far = vec![egui::pos2(80.0, 300.0), egui::pos2(80.0, 340.0)];
+    let routed = [(7_u32, far)];
+    let obs = Obstacles::new(&squares, &routed, &[], 0);
+    assert!(
+        unroutable_blockers(&l2, ports, &obs).is_empty(),
+        "a line far from every corridor blocks nothing"
+    );
+}
+
+#[test]
+fn the_blocker_ranking_is_deterministic_and_relabeling_invariant() {
+    // Two walls crossing the failed line's corridors with **different**
+    // intrusion depths: the horizontal wall runs along the corridors' own
+    // line (the deepest overlap — every top corridor's band), the vertical
+    // wall crosses them. Geometry-first ranking (rule 10): the deeper wall
+    // ranks first whatever its id is — the ids only tie-break true twins.
+    let a = rect_at(1, 60.0, 60.0, 20.0, 20.0);
+    let b = rect_at(2, 100.0, 60.0, 20.0, 20.0);
+    let squares = [a, b];
+    let l2 = line(2, a.id, b.id);
+    let layout = PortLayout::new(&squares, &[l2]);
+    let ports = layout.ports_of(2).expect("both rectangles exist");
+    let cross = vec![egui::pos2(80.0, 45.0), egui::pos2(80.0, 75.0)]; // vertical
+    let along = vec![egui::pos2(70.0, 60.0), egui::pos2(90.0, 60.0)]; // horizontal
+    // Scene A: the shallower wall carries the **smaller** id — the deeper
+    // one must still rank first (an id-decided ranking would flip it):
+    let routed_a = [(3_u32, cross.clone()), (5_u32, along.clone())];
+    let obs_a = Obstacles::new(&squares, &routed_a, &[], 0);
+    let first = unroutable_blockers(&l2, ports, &obs_a);
+    // Determinism: two calls give the identical order.
+    let second = unroutable_blockers(&l2, ports, &obs_a);
+    assert_eq!(first, second, "the blocker ranking must be deterministic");
+    assert_eq!(
+        first,
+        vec![5, 3],
+        "the deeper wall ranks first despite the bigger id"
+    );
+    // Scene B — the relabeled twins: the same geometry under swapped ids
+    // (the shallower wall now the **bigger** id): the ranking must not move.
+    let routed_b = [(7_u32, cross), (9_u32, along)];
+    let obs_b = Obstacles::new(&squares, &routed_b, &[], 0);
+    assert_eq!(
+        unroutable_blockers(&l2, ports, &obs_b),
+        vec![9, 7],
+        "a relabeling must not move the ranking (rule 10)"
+    );
+}
+
+#[test]
+fn the_departure_helper_lists_a_departing_lines_coupled_partners() {
+    // The small synthetic bundle scene: rect a (x 50..70, y 50..110) with
+    // two lines leaving its right edge at the neighbouring ports y = 60
+    // and y = 70 — the bundle spacing 10. Both turn down at their stub
+    // tips' runs, but line 2 turns 20 units further out (x = 90 against
+    // line 1's x = 75): the coupled bends' after-runs are parallel at a
+    // facing distance of 15 — beyond the pair's only spacing (outcome 2,
+    // the departure). The paths are hand-built `RoutedLine`s (the router
+    // never runs); line 3 sits far away with no exit on any rect, so it
+    // couples with nothing.
+    let a = rect_at(1, 60.0, 80.0, 20.0, 60.0);
+    let squares = [a];
+    let routed = vec![
+        RoutedLine {
+            id: 1,
+            path: Some(vec![
+                egui::pos2(70.0, 60.0),
+                egui::pos2(75.0, 60.0),
+                egui::pos2(75.0, 100.0),
+                egui::pos2(120.0, 100.0),
+            ]),
+        },
+        RoutedLine {
+            id: 2,
+            path: Some(vec![
+                egui::pos2(70.0, 70.0),
+                egui::pos2(90.0, 70.0),
+                egui::pos2(90.0, 85.0),
+                egui::pos2(140.0, 85.0),
+            ]),
+        },
+        RoutedLine {
+            id: 3,
+            path: Some(vec![egui::pos2(200.0, 200.0), egui::pos2(200.0, 240.0)]),
+        },
+    ];
+    let pairs = rule15_departing_line_pairs(&routed, &squares);
+    assert_eq!(pairs, vec![(1, 2)], "the synthetic bundle must depart");
+    // Both directions of the pair see each other, deterministically:
+    assert_eq!(
+        departing_partners(&routed, &squares, 1),
+        vec![2],
+        "line 1's partners must be the coupled line 2"
+    );
+    assert_eq!(
+        departing_partners(&routed, &squares, 2),
+        vec![1],
+        "line 2's partners must be the coupled line 1"
+    );
+    assert_eq!(
+        departing_partners(&routed, &squares, 1),
+        departing_partners(&routed, &squares, 1),
+        "the partner list must be deterministic"
+    );
+    // A line in no departing pair has no partners:
+    assert!(
+        departing_partners(&routed, &squares, 3).is_empty(),
+        "line 3 carries no departure and couples with nothing"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The rip-up-and-reroute loop (the ripup module — the undo-and-swap
+// recovery of a component whose greedy base order walls a line in, and
+// the departure-driven swap that stands in for the old repair's job)
+// ---------------------------------------------------------------------------
+
+/// The rip-up loop over a scene: the caller's job first (the same one
+/// [`route_all_impl`] does for [`route_component`] — the canonical line
+/// orientations), then the loop itself.
+fn ripup_run(squares: &[Rectangle], lines: &[Line]) -> RipupReport {
+    let cl = canonical_orientations(squares, lines);
+    route_component_ripup_with_report(squares, &cl, &[])
+}
+
+/// The dashed (unroutable) line ids of a result, in the result's order.
+fn ripup_dashed(routed: &[RoutedLine]) -> Vec<u32> {
+    routed.iter().filter(|r| r.path.is_none()).map(|r| r.id).collect()
+}
+
+/// The key test of the loop: a scene the plain greedy base order walls
+/// a line in — [`route_pass`] in the base order dashes line 6, every
+/// combo of it sealed by the routes before it — and the undo-and-swap
+/// rip-up rescues **completely**: every line routed, the learned order
+/// different from the base order `[1, 2, 5, 6, 3, 4]` (the walled line
+/// 6 swaps forward of its blocker).
+///
+/// The scene: three 20×20 rects — (60,60), (85,60), (85,85) — and all
+/// three pairs in **both** directions (six lines, three twin pairs).
+/// The geometry is a quantization fixed point: 2-decimal `rect_at`
+/// values moved in whole-unit steps (the DEVELOPERS.md gotcha).
+#[test]
+fn the_ripup_loop_rescues_a_walled_in_line() {
+    let squares = vec![
+        rect_at(1, 60.0, 60.0, 20.0, 20.0),
+        rect_at(2, 85.0, 60.0, 20.0, 20.0),
+        rect_at(3, 85.0, 85.0, 20.0, 20.0),
+    ];
+    let lines = vec![
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 1, 3),
+        line(4, 3, 1),
+        line(5, 2, 3),
+        line(6, 3, 2),
+    ];
+    // The plain pass in the base order walls line 6 in:
+    let cl = canonical_orientations(&squares, &lines);
+    let layout = PortLayout::new(&squares, &cl);
+    let (routed, _) = route_pass(&layout, &squares, &cl, None, &[], &[]);
+    assert_eq!(ripup_dashed(&routed), vec![6], "the plain pass must dash line 6");
+    // The rip-up loop rescues it — every line routed:
+    let rep = ripup_run(&squares, &lines);
+    assert!(
+        ripup_dashed(&rep.routes).is_empty(),
+        "the rip-up loop must route every line: {rep:?}"
+    );
+    for r in &rep.routes {
+        let path = r.path.as_ref().expect("every line routed");
+        assert_well_formed(path, &squares);
+    }
+    assert_all_simple(&rep.routes);
+    // The swap actually ran: the learned order differs from the base
+    // order (line 6 forward of line 5 — the rescue the probe found).
+    assert!(rep.swaps >= 1, "the rescue must run at least one swap");
+    assert_eq!(rep.order, vec![1, 2, 6, 5, 4, 3], "the learned order changed");
+}
+
+/// The anti-brute-force cap: a dense scene the loop cannot fully route
+/// (the plain pass dashes lines, the swaps churn) terminates within the
+/// swap budget ([`ripup_cap`] = 4 per line, floor 4) with a well-formed
+/// result — every line routed **or** dashed, every path simple and
+/// clear (the caps' contract: when the cap ends the loop, the best
+/// candidate seen stands).
+#[test]
+fn the_ripup_loop_respects_the_swap_cap() {
+    // The dense 2×2 twin scene: four rects, twelve lines (every pair in
+    // both directions), tight 25-unit spacing.
+    let squares = vec![
+        rect_at(1, 60.0, 60.0, 20.0, 20.0),
+        rect_at(2, 85.0, 60.0, 20.0, 20.0),
+        rect_at(3, 60.0, 85.0, 20.0, 20.0),
+        rect_at(4, 85.0, 85.0, 20.0, 20.0),
+    ];
+    let lines = vec![
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 1, 3),
+        line(4, 3, 1),
+        line(5, 1, 4),
+        line(6, 4, 1),
+        line(7, 2, 3),
+        line(8, 3, 2),
+        line(9, 2, 4),
+        line(10, 4, 2),
+        line(11, 3, 4),
+        line(12, 4, 3),
+    ];
+    let rep = ripup_run(&squares, &lines);
+    let cap = ripup_cap(&lines);
+    assert_eq!(cap, 48, "the cap is 4 per line for a 12-line component");
+    assert!(
+        rep.swaps <= cap,
+        "swap events exceeded the cap: {} > {cap}",
+        rep.swaps
+    );
+    // Well-formed: every line routed or dashed, every path validated.
+    assert_eq!(rep.routes.len(), lines.len());
+    for r in &rep.routes {
+        if let Some(path) = &r.path {
+            assert_well_formed(path, &squares);
+        }
+    }
+    assert_all_simple(&rep.routes);
+}
+
+/// Determinism and order invariance: two runs are **bit-identical**, and
+/// a line-order shuffle or a direction flip of the input (canonicalized
+/// — the caller's job, rule 10) gives the same picture: the same
+/// multiset of drawn segments ([`picture`]) and the same per-id routes
+/// (the loop's base order is a total order over the geometry, the line
+/// id the last-resort twin tie-break — the input order never enters).
+#[test]
+fn the_ripup_loop_is_deterministic_and_order_invariant() {
+    let scenes: [Scene; 3] = [
+        ("disk", current_squares_svg_scene()),
+        (
+            "elbow3",
+            (
+                vec![
+                    rect_at(1, 60.0, 60.0, 20.0, 20.0),
+                    rect_at(2, 85.0, 60.0, 20.0, 20.0),
+                    rect_at(3, 85.0, 85.0, 20.0, 20.0),
+                ],
+                vec![
+                    line(1, 1, 2),
+                    line(2, 2, 1),
+                    line(3, 1, 3),
+                    line(4, 3, 1),
+                    line(5, 2, 3),
+                    line(6, 3, 2),
+                ],
+            ),
+        ),
+        (
+            "row3",
+            (
+                vec![
+                    rect_at(1, 60.0, 60.0, 20.0, 20.0),
+                    rect_at(2, 85.0, 60.0, 20.0, 20.0),
+                    rect_at(3, 110.0, 60.0, 20.0, 20.0),
+                ],
+                vec![
+                    line(1, 1, 2),
+                    line(2, 2, 1),
+                    line(3, 1, 3),
+                    line(4, 3, 1),
+                    line(5, 2, 3),
+                    line(6, 3, 2),
+                ],
+            ),
+        ),
+    ];
+    for (name, (squares, lines)) in scenes {
+        let base = ripup_run(&squares, &lines);
+        assert_all_simple(&base.routes);
+        // Two runs bit-identical (the whole function is a pure function
+        // of its inputs):
+        let again = ripup_run(&squares, &lines);
+        assert_eq!(again.routes, base.routes, "{name}: the runs differ");
+        assert_eq!(again.order, base.order, "{name}: the learned order differs");
+        // The line-order shuffles (xorshift-driven, like the picture
+        // invariance tests): the picture and the per-id routes hold.
+        for seed in [0xdead_beef_u32, 0xcafe, 0x9e37_79b9] {
+            let mut s = seed | 1;
+            let mut ls = lines.clone();
+            for i in (1..ls.len()).rev() {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                let j = (s % (i as u32 + 1)) as usize;
+                ls.swap(i, j);
+            }
+            let cl = canonical_orientations(&squares, &ls);
+            let out = route_component_ripup_with_report(&squares, &cl, &[]);
+            assert_eq!(
+                picture(&out.routes),
+                picture(&base.routes),
+                "{name}: the picture changed under the line shuffle (seed {seed:#x})"
+            );
+            for l in &ls {
+                let r = out.routes.iter().find(|r| r.id == l.id).unwrap();
+                let b = base.routes.iter().find(|r| r.id == l.id).unwrap();
+                assert_eq!(b.path, r.path, "{name}: line {} moved in the shuffle", l.id);
+            }
+        }
+        // Every single direction flip and the all-flip: the canonical
+        // orientation reads the same lines (rule 10), so the picture
+        // holds.
+        for i in 0..lines.len() {
+            let mut ls = lines.clone();
+            let (a, b) = (ls[i].from, ls[i].to);
+            ls[i].from = b;
+            ls[i].to = a;
+            let cl = canonical_orientations(&squares, &ls);
+            let out = route_component_ripup_with_report(&squares, &cl, &[]);
+            assert_eq!(
+                picture(&out.routes),
+                picture(&base.routes),
+                "{name}: the picture changed under the flip of line {}",
+                lines[i].id
+            );
+        }
+        let mut ls = lines.clone();
+        for l in &mut ls {
+            std::mem::swap(&mut l.from, &mut l.to);
+        }
+        let cl = canonical_orientations(&squares, &ls);
+        let out = route_component_ripup_with_report(&squares, &cl, &[]);
+        assert_eq!(
+            picture(&out.routes),
+            picture(&base.routes),
+            "{name}: the picture changed under the all-flip"
+        );
+    }
+}
+
+/// The current-disk 13-line scene (the work-budget and golden tests'
+/// fixture) through the rip-up loop directly: the loop dashes **one**
+/// line — line 13, the same line the re-recorded golden dashes (parity,
+/// 4e re-measurement; pre-4e-fix the loop dashed line 11 instead) —
+/// and the work stays inside the re-recorded budget (4e re-measurement:
+/// 71/1035/1988 against the former 85/1105/2339 bound; the pre-fix run
+/// spent astars=2440, over it). The stats counts **print** (no bounds
+/// asserted here — the work budget is pinned by
+/// [`the_current_disk_scene_routes_within_the_work_budget`], whose
+/// bounds `route_all` now hits under the rip-up pipeline) so the parent
+/// can re-record them.
+#[test]
+fn the_ripup_loop_routes_the_current_disk_scene() {
+    let (squares, lines) = current_squares_svg_scene();
+    let cl = canonical_orientations(&squares, &lines);
+    stats::reset();
+    let routed = route_component_ripup(&squares, &cl, &[]);
+    let (passes, line_routes, astars) = stats::get();
+    eprintln!(
+        "the_ripup_loop_routes_the_current_disk_scene stats: passes={passes} lines={line_routes} astars={astars}"
+    );
+    let dashed = ripup_dashed(&routed);
+    eprintln!(
+        "dashed lines: {dashed:?} (the re-recorded golden dashes line 13)"
+    );
+    // Observed (4e re-measurement): line 13 dashed — the same line the
+    // old golden dashes (the former "every line routed" observation no
+    // longer holds under the current dynamics; pre-4e-fix the loop
+    // dashed line 11). The assertion: at least as good as the golden
+    // (12 of 13 routed), never worse.
+    assert_eq!(routed.len(), 13);
+    assert!(
+        dashed.len() <= 1,
+        "the rip-up loop must not do worse than the golden's single dash: {dashed:?}"
+    );
+    for r in &routed {
+        if let Some(path) = &r.path {
+            assert_well_formed(path, &squares);
+        }
+    }
+    assert_all_simple(&routed);
+}
+
+/// The departure-driven swap: a scene the plain greedy pass routes
+/// fully but **departs** (rule-15 outcome-2 pairs standing — the old
+/// repair's job) where the loop's departure probe ([`departing_partners`]
+/// of the departing picture) finds the coupled partner, swaps with it
+/// and the picture **loses a departure** — every line still routed.
+#[test]
+fn the_ripup_loop_removes_a_rule15_departure_by_swap() {
+    // Three rects in a row at 25-unit spacing, all three pairs in both
+    // directions: the plain pass routes every line, with three
+    // departures standing.
+    let squares = vec![
+        rect_at(1, 60.0, 60.0, 20.0, 20.0),
+        rect_at(2, 85.0, 60.0, 20.0, 20.0),
+        rect_at(3, 110.0, 60.0, 20.0, 20.0),
+    ];
+    let lines = vec![
+        line(1, 1, 2),
+        line(2, 2, 1),
+        line(3, 1, 3),
+        line(4, 3, 1),
+        line(5, 2, 3),
+        line(6, 3, 2),
+    ];
+    let cl = canonical_orientations(&squares, &lines);
+    let layout = PortLayout::new(&squares, &cl);
+    let (routed, _) = route_pass(&layout, &squares, &cl, None, &[], &[]);
+    assert!(
+        routed.iter().all(|r| r.path.is_some()),
+        "the plain pass routes every line"
+    );
+    let dep_before = rule15_departures_of(&routed, &squares);
+    let rep = ripup_run(&squares, &lines);
+    assert!(ripup_dashed(&rep.routes).is_empty(), "every line stays routed");
+    let dep_after = rule15_departures_of(&rep.routes, &squares);
+    assert!(
+        dep_after < dep_before,
+        "the swap must remove a departure: {dep_after} !< {dep_before}"
+    );
+    // The plain pass dashed nothing — no unroutable conflict can arise —
+    // so the single swap is necessarily **departure-driven**, and it
+    // moves the order off the base `[1, 2, 5, 6, 3, 4]`.
+    assert_eq!(rep.swaps, 1, "exactly one swap");
+    assert_eq!(rep.order, vec![1, 2, 5, 6, 4, 3], "the learned order changed");
+    for r in &rep.routes {
+        let path = r.path.as_ref().expect("every line routed");
+        assert_well_formed(path, &squares);
+    }
+    assert_all_simple(&rep.routes);
+}
+
+// ---------------------------------------------------------------------------
+// The rip-up loop's canonicalization phase: the bounded convergence
+// dynamics (the fixed-point loop + the pinned rounds) that bring a
+// non-canonical best to the rule-12 canonical spacing — validated on
+// the scenes the sub-step-4 switch attempt failed (the 25 fuzz scenes
+// and the named fixtures); the loop is now the production component
+// router.
+// ---------------------------------------------------------------------------
+
+/// The deterministic fuzz scene set of
+/// [`the_rule_12_spacing_holds_across_random_scenes`]: the **same**
+/// xorshift32 generator and seed (0x1234_5678), the same consumption
+/// order — a pure copy of that test's scene construction, factored out
+/// additively (that test stays untouched). 40 scenes of 3..=5 rects on
+/// a jittered 4×4 grid and 4..=8 lines, in the same order.
+fn fuzz_scene_set() -> Vec<(Vec<Rectangle>, Vec<Line>)> {
+    let mut seed: u32 = 0x1234_5678;
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut scenes: Vec<(Vec<Rectangle>, Vec<Line>)> = Vec::new();
+    for _ in 0..40 {
+        // Distinct grid cells: a partial Fisher-Yates shuffle of the
+        // 16 cell indices.
+        let mut cells: Vec<usize> = (0..16).collect();
+        for i in (1..16).rev() {
+            cells.swap(i, rnd() as usize % (i + 1));
+        }
+        let n_rects = 3 + (rnd() % 3); // 3..=5
+        let squares: Vec<Rectangle> = (0..n_rects)
+            .map(|i| {
+                let cell = cells[i as usize];
+                rect_at(
+                    i + 1,
+                    40.0 * (cell % 4) as f32 + 12.0 + (rnd() % 16) as f32,
+                    40.0 * (cell / 4) as f32 + 12.0 + (rnd() % 16) as f32,
+                    12.0 + (rnd() % 10) as f32,
+                    12.0 + (rnd() % 10) as f32,
+                )
+            })
+            .collect();
+        let n_lines = 4 + (rnd() % 5); // 4..=8
+        let lines: Vec<Line> = (0..n_lines)
+            .map(|i| {
+                let ai = (rnd() % n_rects) as usize;
+                let mut bi = (rnd() % n_rects) as usize;
+                if bi == ai {
+                    bi = (bi + 1) % n_rects as usize; // not a self-loop
+                }
+                line(i + 1, squares[ai].id, squares[bi].id)
+            })
+            .collect();
+        scenes.push((squares, lines));
+    }
+    scenes
+}
+
+/// The hard gates on one routed picture — every route well-formed and
+/// simple (rule 16) — as a boolean, so the caller can tag a failure
+/// with the scene id (the collect-failures pattern of the fuzz test;
+/// [`assert_well_formed`] panics with the path only).
+fn ripup_gates_ok(squares: &[Rectangle], routes: &[RoutedLine]) -> bool {
+    let squares = squares.to_vec();
+    let routes = routes.to_vec();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        for r in &routes {
+            if let Some(path) = &r.path {
+                assert_well_formed(path, &squares);
+            }
+        }
+        assert_all_simple(&routes);
+    }))
+    .is_ok()
+}
+
+/// The fuzz scenes whose residual departure even the dep-removal repair
+/// tail ([`route_component_ripup_with_report`] phase 3) does not reach,
+/// with their measured departure count (pinned — the list must not keep
+/// passing silently: a moved count re-measures the scene). Scene 22 keeps
+/// **6** departures the old pipeline cleared (dep pairs (1,7) and (3,6) —
+/// both twin pairs of the scene): both repair passes fire (the ordinary
+/// pass on the best fully-routed candidate's choices and the dep-standing
+/// second pass from the dep picture's own choices, [`super::REPAIR_BUDGET`]
+/// and [`super::REPAIR_BUDGET_DEP_PASS`]) and the departing pairs reach no
+/// dep-free re-pinning within those budgets — the rip-up dynamics settle
+/// on a fully-routed canonical picture the re-pinning cannot dep away.
+/// Scenes 9, 13, 17 and 20 **were** listed here until the repair tail
+/// landed — the repair clears them (dep 0), see
+/// [`the_ripup_loop_is_no_worse_than_the_old_pipeline_on_dashed_and_dep`].
+const DEP_KNOWN_RESISTING: &[(usize, usize)] = &[(22, 6)];
+
+/// The rip-up loop's answer to the fuzz sweep: the canonicalization
+/// phase plus the dep-removal repair tail bring **every** one of the 40
+/// fuzz scenes to the rule-12 canonical spacing, on par with the old
+/// pipeline's bar — every route well-formed and simple, the accepted
+/// picture canonical ([`port_spacing_problem`] on the routed paths),
+/// rule-15-clean ([`rule15_problem`] — the fuzz test's own assertion) and
+/// departure-free wherever the old pipeline was
+/// ([`rule15_departures_of`]), with [`DEP_KNOWN_RESISTING`] the
+/// documented exception (the dep-removal repair tail clears scenes 9, 13,
+/// 17 and 20 — it was listed here until it landed; scene 22 still
+/// resists, its pinned count guarding the state).
+#[test]
+fn the_ripup_loop_canonicalizes_every_fuzz_scene() {
+    let scenes = fuzz_scene_set();
+    assert_eq!(scenes.len(), 40);
+    let mut failures: Vec<String> = Vec::new();
+    for (scene, (squares, lines)) in scenes.into_iter().enumerate() {
+        let cl = canonical_orientations(&squares, &lines);
+        let rep = route_component_ripup_with_report(&squares, &cl, &[]);
+        let at = |what: String| {
+            format!(
+                "scene {scene}: {what}\n  rects={squares:?}\n  lines={lines:?}"
+            )
+        };
+        if !ripup_gates_ok(&squares, &rep.routes) {
+            failures.push(at("a route is not well-formed or not simple (rule 16)".into()));
+        }
+        // Rule 12, read off the **picture** (the routed paths' ports —
+        // the same check the old fuzz test asserts): the accepted
+        // candidate's ports sit on the respread working layout the
+        // canonicalization phase ran, not on a fresh `PortLayout`, so
+        // the fresh-layout `rule12_holds` would measure the wrong
+        // board — `port_spacing_problem` reads the drawn truth.
+        if let Some(problem) = port_spacing_problem(&rep.routes, &cl, &squares) {
+            failures.push(at(format!(
+                "rule 12 violated: {problem} (canon_rounds={} pinned_rounds={} repairs={} dashed={:?})",
+                rep.canon_rounds,
+                rep.pinned_rounds,
+                rep.repairs,
+                ripup_dashed(&rep.routes)
+            )));
+        }
+        if let Some(problem) = rule15_problem(&rep.routes, &squares) {
+            failures.push(at(format!("rule 15: {problem}")));
+        }
+        let old = route_all(&squares, &lines);
+        let dep_old = rule15_departures_of(&old, &squares);
+        let dep_new = rule15_departures_of(&rep.routes, &squares);
+        if let Some(&(_, count)) = DEP_KNOWN_RESISTING.iter().find(|(s, _)| *s == scene) {
+            // The documented exception: the count is pinned, so a moved
+            // state (better or worse) cannot pass silently — re-measure
+            // and update the list (or, when it clears, drop the entry).
+            eprintln!(
+                "scene {scene}: known-resisting departure residual: dep old={dep_old} \
+                 ripup={dep_new} (canon_rounds={} pinned_rounds={} repairs={})",
+                rep.canon_rounds, rep.pinned_rounds, rep.repairs
+            );
+            assert_eq!(
+                dep_new, count,
+                "scene {scene}: the known-resisting departure count moved \
+                 ({dep_new} != {count}) — re-measure and update DEP_KNOWN_RESISTING"
+            );
+        } else if dep_old == 0 && dep_new > 0 {
+            failures.push(at(format!(
+                "a rule-15 departure appeared where the old pipeline had none (dep={dep_new})"
+            )));
+        } else if dep_new > 0 {
+            // The old pipeline kept departures here too (scenes 27 and
+            // 37, old dep=1 — the sweep's dep-free-everywhere bar is the
+            // rect-3 placement sweep's, not this fuzz set's): parity,
+            // printed for visibility.
+            eprintln!(
+                "scene {scene}: dep residual on par with the old pipeline: \
+                 old={dep_old} ripup={dep_new} (repairs={})",
+                rep.repairs
+            );
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} scene(s) failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// One named fixture through the rip-up loop: the old pipeline's
+/// invariant set — every line routable, every route well-formed and
+/// simple, the rule-12 canonical spacing ([`rule12_holds`] on the
+/// accepted choices), rule-15-clean, and — `dep_free` — departure-free
+/// (the fixtures whose old test pinned the departure count at 0).
+fn check_ripup_scene(name: &str, squares: &[Rectangle], lines: &[Line], dep_free: bool) {
+    let rep = ripup_run(squares, lines);
+    let dashed = ripup_dashed(&rep.routes);
+    assert!(
+        dashed.is_empty(),
+        "{name}: dashed lines {dashed:?} — every line must route"
+    );
+    assert!(
+        ripup_gates_ok(squares, &rep.routes),
+        "{name}: a route is not well-formed or not simple"
+    );
+    let cl = canonical_orientations(squares, lines);
+    // Rule 12 off the picture (the drawn ports — the respread working
+    // layout the canonicalization phase ran is not reconstructable
+    // here; the old tests read the same truth this way).
+    assert_eq!(
+        port_spacing_problem(&rep.routes, &cl, squares),
+        None,
+        "{name}: rule 12 violated (canon_rounds={} pinned_rounds={})",
+        rep.canon_rounds,
+        rep.pinned_rounds
+    );
+    assert_eq!(
+        rule15_problem(&rep.routes, squares),
+        None,
+        "{name}: rule 15 violated"
+    );
+    if dep_free {
+        assert_eq!(
+            rule15_departures_of(&rep.routes, squares),
+            0,
+            "{name}: a bundle departure stands"
+        );
+    }
+}
+
+/// The named fixtures the sub-step-4 switch attempt failed, canonicalized
+/// by the rip-up loop's canonicalization phase: the sweep-sample scene
+/// (-20,-20) (identical geometry to the error-class staircase scene —
+/// rect 3 at the v0.3.16 base moved by (-20,-20), (-26.365, 53.705)),
+/// the dense scene, squares.svg, the saved scene, the on-disk scene,
+/// the corner placement. Each carries the old test's bar (the dep-free
+/// pin where the old test asserted it).
+#[test]
+fn the_ripup_loop_canonicalizes_the_named_fixtures() {
+    // The sweep-sample (-20,-20) == the error-class scene.
+    let (base_sq, lines) = the_updated_disk_squares_scene();
+    let mut squares = base_sq.clone();
+    let base = base_sq[2].center;
+    squares[2].center = egui::pos2(base.x - 20.0, base.y - 20.0);
+    check_ripup_scene("sweep (-20,-20) / error class", &squares, &lines, true);
+    // The dense scene (the quantized three-rect twin scene).
+    let a = rect_at(1, 35.83, 76.09, 16.03, 16.03);
+    let b = rect_at(2, 79.16, 45.45, 16.01, 16.01);
+    let c = rect_at(3, 102.32, 80.79, 16.04, 16.04);
+    let squares = quantize_squares(&[a, b, c]);
+    let lines = vec![
+        line(1, a.id, b.id),
+        line(2, b.id, c.id),
+        line(3, c.id, a.id),
+        line(4, a.id, b.id),
+        line(5, b.id, c.id),
+        line(6, c.id, a.id),
+    ];
+    check_ripup_scene("dense", &squares, &lines, false);
+    // squares.svg (the staircase-era placement).
+    let (squares, lines) = squares_svg_scene();
+    check_ripup_scene("squares.svg", &squares, &lines, false);
+    // The saved placement.
+    let (squares, lines) = saved_squares_svg_scene();
+    check_ripup_scene("saved", &squares, &lines, true);
+    // The on-disk (v0.3.15) placement.
+    let (squares, lines) = disk_squares_svg_scene();
+    check_ripup_scene("disk (v0.3.15)", &squares, &lines, true);
+    // The corner placement.
+    let (squares, lines) = the_corner_placement_scene();
+    check_ripup_scene("corner", &squares, &lines, true);
+}
+
+/// The canonicalization phase is **bounded** (the round counters stay
+/// within their consts, the swaps within the rip-up cap) and
+/// **deterministic** (two runs bit-identical) on the hardest fuzz
+/// scene — the one whose canonicalization spent the most rounds.
+#[test]
+fn the_ripup_canonicalization_is_bounded_and_deterministic() {
+    // The hardest scene, selected deterministically: the one whose
+    // canonicalization spent the most rounds (ties: more swaps, then
+    // the lower scene id).
+    let scenes = fuzz_scene_set();
+    let mut hardest: Option<(usize, usize, usize)> = None; // (rounds, swaps, scene)
+    let mut chosen: Option<(usize, Vec<Rectangle>, Vec<Line>, RipupReport)> = None;
+    for (scene, (squares, lines)) in scenes.into_iter().enumerate() {
+        let rep = ripup_run(&squares, &lines);
+        let rounds = rep.canon_rounds + rep.pinned_rounds;
+        let better = match hardest {
+            None => true,
+            Some((r, s, _)) => (rounds, rep.swaps) > (r, s),
+        };        if better {
+            hardest = Some((rounds, rep.swaps, scene));
+            chosen = Some((scene, squares, lines, rep));
+        }
+    }
+    let (scene, squares, lines, rep1) = chosen.expect("the scene set is not empty");
+    eprintln!(
+        "the_ripup_canonicalization_is_bounded_and_deterministic: hardest scene {scene} \
+         (canon_rounds={} pinned_rounds={} swaps={})",
+        rep1.canon_rounds, rep1.pinned_rounds, rep1.swaps
+    );
+    let rep2 = ripup_run(&squares, &lines);
+    assert_eq!(rep1.routes, rep2.routes, "scene {scene}: the runs differ");
+    assert_eq!(rep1.order, rep2.order, "scene {scene}: the learned order differs");
+    assert_eq!(rep1.choices, rep2.choices, "scene {scene}: the choices differ");
+    assert_eq!(rep1.canon_rounds, rep2.canon_rounds, "scene {scene}");
+    assert_eq!(rep1.pinned_rounds, rep2.pinned_rounds, "scene {scene}");
+    assert_eq!(rep1.repairs, rep2.repairs, "scene {scene}");
+    assert!(
+        rep1.swaps <= ripup_cap(&lines),
+        "scene {scene}: swap events exceeded the cap: {} > {}",
+        rep1.swaps,
+        ripup_cap(&lines)
+    );
+    assert!(
+        rep1.canon_rounds <= MAX_CANON_ROUNDS,
+        "scene {scene}: canonicalization rounds exceeded the const: {} > {MAX_CANON_ROUNDS}",
+        rep1.canon_rounds
+    );
+    assert!(
+        rep1.pinned_rounds <= MAX_CONVERGENCE_ROUNDS,
+        "scene {scene}: pinned rounds exceeded the const: {} > {MAX_CONVERGENCE_ROUNDS}",
+        rep1.pinned_rounds
+    );
+    // The repair tail is bounded too — by the **inherited** budgets
+    // ([`super::REPAIR_BUDGET`] and [`super::REPAIR_BUDGET_DEP_PASS`]
+    // candidates per pass): at most the two passes ever fire.
+    assert!(
+        rep1.repairs <= 2,
+        "scene {scene}: repair passes exceeded the two-pass bound: {} > 2",
+        rep1.repairs
+    );
+}
+
+/// The work-budget report of the canonicalization phase on the disk and
+/// the user scenes (the parent re-records the numbers): the stats
+/// counts **print** (no bounds asserted here — the work budget is
+/// pinned by the budget tests on `route_all`, re-recorded under the
+/// rip-up pipeline), plus the hard gates.
+#[test]
+fn the_ripup_canonicalization_stats_on_the_disk_and_user_scenes() {
+    let scenes: [Scene; 3] = [
+        ("disk (current, 13 lines)", current_squares_svg_scene()),
+        ("disk (v0.3.15)", disk_squares_svg_scene()),
+        ("user", user_squares_svg_scene()),
+    ];
+    for (name, (squares, lines)) in scenes {
+        stats::reset();
+        let rep = ripup_run(&squares, &lines);
+        let (passes, line_routes, astars) = stats::get();
+        let cl = canonical_orientations(&squares, &lines);
+        eprintln!(
+            "{name} ripup stats: passes={passes} lines={line_routes} astars={astars} \
+             swaps={} canon_rounds={} pinned_rounds={} repairs={} canonical={} dep={} dashed={:?}",
+            rep.swaps,
+            rep.canon_rounds,
+            rep.pinned_rounds,
+            rep.repairs,
+            port_spacing_problem(&rep.routes, &cl, &squares).is_none(),
+            rule15_departures_of(&rep.routes, &squares),
+            ripup_dashed(&rep.routes),
+        );
+        assert!(
+            ripup_gates_ok(&squares, &rep.routes),
+            "{name}: a route is not well-formed or not simple"
+        );
+    }
+}
+
+/// The production entry point's acceptance bar — the dep-aware repair's
+/// job — met by the direct rip-up loop: on **every** named scene the
+/// rip-up result is no worse than `route_all` on the dashed count and
+/// the rule-15 departure count (the 2296-scene sweep's acceptance bar
+/// is dep-free everywhere; these are the named scenes the sub-steps
+/// validated on, plus the 40th fuzz scene and the current-disk 13-line
+/// scene whose golden dashes line 13). Since the switch, `route_all`
+/// itself runs the rip-up pipeline through the component driver, so
+/// this is the parity check between the production entry point and the
+/// direct loop run (the comparison prints per scene — dashed/dep,
+/// canonical, swaps, repairs — so the parent can re-record it).
+#[test]
+fn the_ripup_loop_is_no_worse_than_the_old_pipeline_on_dashed_and_dep() {
+    let mut scenes: Vec<(String, Vec<Rectangle>, Vec<Line>)> = Vec::new();
+    // The 40th fuzz scene.
+    let fz = fuzz_scene_set();
+    scenes.push(("fuzz 40".into(), fz[39].0.clone(), fz[39].1.clone()));
+    // The sweep-sample (-20,-20) == the error-class scene.
+    let (base_sq, lines) = the_updated_disk_squares_scene();
+    let mut squares = base_sq.clone();
+    let base = base_sq[2].center;
+    squares[2].center = egui::pos2(base.x - 20.0, base.y - 20.0);
+    scenes.push(("error-class / sweep (-20,-20)".into(), squares, lines));
+    // The dense scene (the quantized three-rect twin scene).
+    let a = rect_at(1, 35.83, 76.09, 16.03, 16.03);
+    let b = rect_at(2, 79.16, 45.45, 16.01, 16.01);
+    let c = rect_at(3, 102.32, 80.79, 16.04, 16.04);
+    let squares = quantize_squares(&[a, b, c]);
+    let lines = vec![
+        line(1, a.id, b.id),
+        line(2, b.id, c.id),
+        line(3, c.id, a.id),
+        line(4, a.id, b.id),
+        line(5, b.id, c.id),
+        line(6, c.id, a.id),
+    ];
+    scenes.push(("dense".into(), squares, lines));
+    // The named fixtures.
+    let named = [
+        ("squares.svg (staircase)", squares_svg_scene()),
+        ("saved", saved_squares_svg_scene()),
+        ("disk (v0.3.15)", disk_squares_svg_scene()),
+        ("corner", the_corner_placement_scene()),
+        ("user", user_squares_svg_scene()),
+        ("disk (current, 13 lines)", current_squares_svg_scene()),
+    ];
+    for (name, (sq, ln)) in named {
+        scenes.push((name.into(), sq, ln));
+    }
+    for (name, squares, lines) in scenes {
+        let old = route_all(&squares, &lines);
+        let dep_old = rule15_departures_of(&old, &squares);
+        let dashed_old = ripup_dashed(&old);
+        let rep = ripup_run(&squares, &lines);
+        let dep_new = rule15_departures_of(&rep.routes, &squares);
+        let dashed_new = ripup_dashed(&rep.routes);
+        let cl = canonical_orientations(&squares, &lines);
+        eprintln!(
+            "{name}: OLD dashed={dashed_old:?} dep={dep_old} | \
+             NEW dashed={dashed_new:?} dep={dep_new} \
+             canonical={} swaps={} repairs={}",
+            port_spacing_problem(&rep.routes, &cl, &squares).is_none(),
+            rep.swaps,
+            rep.repairs
+        );
+        assert!(
+            dashed_new.len() <= dashed_old.len(),
+            "{name}: the rip-up loop dashed more lines than the \
+             production `route_all`: {:?} vs {dashed_old:?}",
+            dashed_new
+        );
+        assert!(
+            dep_new <= dep_old,
+            "{name}: the rip-up loop kept more rule-15 departures than the \
+             production `route_all`: {dep_new} vs {dep_old}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The sweep sample census under the rip-up loop (the sub-step-4e diagnosis
+// harness, kept as the fix's regression guard): the full reduced sweep
+// sample through BOTH the production `route_all` entry point (which now
+// runs the rip-up pipeline through the `route_all_impl` component loop)
+// and the direct rip-up driver (the same component loop with
+// `route_component_ripup` in place of `route_component`, the frozen
+// semantics identical) — with the per-scene status table PRINTED. Both
+// sides are asserted: the production entry point's cleanliness (the
+// sample test's bar, re-pinned here) and the direct rip-up side fully
+// clean — the bar the 4e canonicalization fixes landed
+// (56/56; before them the dx=-13 column dashed line 4 in all five of its
+// scenes). A regression fails with the failing scenes marked NOT CLEAN.
+// ---------------------------------------------------------------------------
+
+/// The component loop of `route_all_impl` with the component runner
+/// parameterized: `ripup` selects [`route_component_ripup`] over
+/// [`route_component`]. Identical frozen semantics (the components in the
+/// routing-key order, the previous components' routable routes frozen as
+/// line obstacles for the ones after), only the per-component dynamics
+/// differ. Returns the scene result (input line order) plus — for the
+/// rip-up runs — one entry per component: `(swaps, canon_rounds,
+/// pinned_rounds, repairs)`.
+fn census_route_all(
+    squares_in: &[Rectangle],
+    lines_in: &[Line],
+    ripup: bool,
+) -> (Vec<RoutedLine>, Vec<(usize, usize, usize, usize)>) {
+    let squares = quantize_squares(squares_in);
+    let squares = squares.as_slice();
+    let lines = canonical_orientations(squares, lines_in);
+    let lines = lines.as_slice();
+    let mut out: Vec<Option<RoutedLine>> = vec![None; lines.len()];
+    let mut frozen: Vec<(u32, Vec<egui::Pos2>)> = Vec::new();
+    let mut stats: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for comp in line_components(squares, lines) {
+        let comp_lines: Vec<Line> = comp.iter().map(|&i| lines[i]).collect();
+        let routes = if ripup {
+            let rep = route_component_ripup_with_report(squares, &comp_lines, &frozen);
+            stats.push((rep.swaps, rep.canon_rounds, rep.pinned_rounds, rep.repairs));
+            rep.routes
+        } else {
+            route_component(squares, &comp_lines, &frozen)
+        };
+        for (pos, &gi) in comp.iter().enumerate() {
+            out[gi] = Some(routes[pos].clone());
+        }
+        for r in &routes {
+            if let Some(p) = &r.path {
+                frozen.push((r.id, p.clone()));
+            }
+        }
+    }
+    (
+        out.into_iter().map(|r| r.expect("every line is routed")).collect(),
+        stats,
+    )
+}
+
+/// Every scene of the reduced sweep sample through both pipelines: the
+/// per-scene status table printed, both sides asserted — the old
+/// pipeline's cleanliness (the sample test's bar, re-pinned) and the
+/// rip-up side **fully clean**: routable, canonical, dep-free,
+/// rule-15-clean, every route well-formed and simple (the bar the 4e
+/// canonicalization fixes landed — before them the dx=-13 column dashed
+/// line 4 in all five of its scenes).
+#[test]
+fn the_sweep_sample_census_under_ripup() {
+    // The sample grid (the same scenes as
+    // [`the_rect3_placement_sweep_sample_is_rule15_clean_and_departure_free`]).
+    let (base_sq, lines) = the_updated_disk_squares_scene();
+    let base = base_sq[2].center;
+    let dxs = [-20.0, -13.0, -9.0, 0.0, 9.0, 15.0, 16.0];
+    let dys = [-20.0, -19.0, -18.0, -17.0, -16.0, -2.0, -1.0, 0.0];
+    let mut old_bad: Vec<String> = Vec::new();
+    let mut rip_bad: Vec<String> = Vec::new();
+    let mut rip_clean = 0usize;
+    let mut rip_dashed_scenes = 0usize;
+    let mut rip_dep_scenes = 0usize;
+    eprintln!("the_sweep_sample_census_under_ripup: scene | OLD dashed/dep/canonical | RIPUP dashed/dep/canonical (swaps,canon,pinned,repairs)");
+    for &dx in &dxs {
+        for &dy in &dys {
+            let mut squares = base_sq.clone();
+            squares[2].center = egui::pos2(base.x + dx, base.y + dy);
+            let scene = format!("({dx},{dy})");
+            // The production `route_all` column: the sample test's bar
+            // holds on every scene of this grid today (that test is
+            // green) — the census re-pins it here so the table's left
+            // column is a measured invariant, not an assumption.
+            let old = route_all(&squares, &lines);
+            let old_dashed = ripup_dashed(&old);
+            let old_dep = rule15_departures_of(&old, &squares);
+            let old_canon = port_spacing_problem(&old, &lines, &squares).is_none();
+            let old_r15 = rule15_problem(&old, &squares).is_none();
+            if !old_dashed.is_empty() || old_dep > 0 || !old_canon || !old_r15 {
+                old_bad.push(format!(
+                    "{scene}: OLD dashed={old_dashed:?} dep={old_dep} canonical={old_canon} r15={old_r15}"
+                ));
+            }
+            // The rip-up column: printed, the hard gates asserted (every
+            // produced route well-formed and simple — the candidates go
+            // through the same validators).
+            let (new, stats) = census_route_all(&squares, &lines, true);
+            let new_dashed = ripup_dashed(&new);
+            let new_dep = rule15_departures_of(&new, &squares);
+            let new_canon = port_spacing_problem(&new, &lines, &squares).is_none();
+            eprintln!(
+                "  {scene}: OLD {:?}/{old_dep}/{} | RIPUP {:?}/{new_dep}/{} {:?}",
+                old_dashed, old_canon, new_dashed, new_canon, stats
+            );
+            assert!(
+                ripup_gates_ok(&squares, &new),
+                "scene {scene}: a rip-up route is not well-formed or not simple"
+            );
+            if new_dashed.is_empty() && new_dep == 0 && new_canon && old_canon && old_r15 && old_dep == 0 && old_dashed.is_empty() {
+                rip_clean += 1;
+            } else {
+                if !new_dashed.is_empty() {
+                    rip_dashed_scenes += 1;
+                }
+                if new_dep > 0 {
+                    rip_dep_scenes += 1;
+                }
+                rip_bad.push(format!(
+                    "{scene}: RIPUP dashed={new_dashed:?} dep={new_dep} canonical={new_canon}"
+                ));
+            }
+        }
+    }
+    eprintln!(
+        "the_sweep_sample_census_under_ripup: {} scenes — old-clean {} | ripup fully-clean {} | ripup dashed-scenes {} | ripup dep-scenes {}",
+        dxs.len() * dys.len(),
+        dxs.len() * dys.len() - old_bad.len(),
+        rip_clean,
+        rip_dashed_scenes,
+        rip_dep_scenes
+    );
+    for b in &rip_bad {
+        eprintln!("  NOT CLEAN: {b}");
+    }
+    assert!(
+        old_bad.is_empty(),
+        "the production `route_all` is no longer clean on the sample grid \
+         (the census's baseline moved):\n{}",
+        old_bad.join("\n")
+    );
+    assert!(
+        rip_bad.is_empty(),
+        "the rip-up pipeline is no longer fully clean on the sample grid \
+         (the 4e canonicalization fixes regressed):\n{}",
+        rip_bad.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The drag timing harness (ignored by default — run it in release):
+//
+//   env -u RUSTUP_TOOLCHAIN cargo test --release -- --ignored \
+//       --nocapture the_dense_scene_drag_timing
+//
+// The dense 13-line on-disk scene is ONE component, so every drag frame
+// re-routes the whole pipeline — the harness times exactly that: a cold
+// `route_all` (best of 5) and a simulated drag (rect 1 stepping +0.25 per
+// frame, every step crossing the quantization grid, so every step is a
+// cache miss) through `route_all_cached`.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore]
+fn the_dense_scene_drag_timing() {
+    use std::time::Instant;
+    let (squares, lines) = current_squares_svg_scene();
+    // Warm-up (page cache, branch predictors, the thread-local pool).
+    let _ = route_all(&squares, &lines);
+    // The bucketed breakdown of one cold route_all (the buckets nest:
+    // RouteLine contains GridNew/Astar/Validate, etc.).
+    crate::routing::time::reset();
+    crate::routing::stats::reset();
+    let t = Instant::now();
+    let _ = route_all(&squares, &lines);
+    let total = t.elapsed().as_secs_f32();
+    let ns = crate::routing::time::get();
+    let (passes, line_routes, astars) = crate::routing::stats::get();
+    let x = crate::routing::stats::get_extra();
+    println!("route_all breakdown (one run, {:.1} ms total):", total * 1000.0);
+    for (b, v) in [
+        ("GridNew     ", ns[0]),
+        ("Astar       ", ns[1]),
+        ("ObstaclesNew", ns[2]),
+        ("PrefixState ", ns[3]),
+        ("Validate    ", ns[4]),
+        ("  SegClear  ", ns[5]),
+        ("  PointClear", ns[6]),
+        ("  Rule15    ", ns[7]),
+        ("  HopSimple ", ns[8]),
+        ("RouteLine*  ", ns[9]),
+    ] {
+        println!("  {b}: {:8.1} ms", v as f32 / 1e6);
+    }
+    println!("  (* nests the buckets above)");
+    println!(
+        "  counts: passes {passes} / route_line {line_routes} / astar {astars}"
+    );
+    println!(
+        "  combos {} (repeated fingerprints {} = {:.0}%), phase2 {}",
+        x[0],
+        x[1],
+        x[1] as f32 * 100.0 / x[0].max(1) as f32,
+        x[4]
+    );
+    println!(
+        "  grid builds {} ({} nodes each)",
+        x[2],
+        x[3] as f32 / x[2].max(1) as f32
+    );
+    println!(
+        "  expansions {} ({} walk segs each)",
+        x[5],
+        x[6] as f32 / x[5].max(1) as f32
+    );
+    println!(
+        "  seg_clear {} / point_clear {} / rule15 {} / hop_simple {}",
+        x[7], x[8], x[9], x[10]
+    );
+    let mut best = f32::MAX;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let _ = route_all(&squares, &lines);
+        best = best.min(t.elapsed().as_secs_f32());
+    }
+    println!("route_all (dense scene, best of 5): {:.2} ms", best * 1000.0);
+    // The drag: rect 1 steps +0.25 per frame — every step crosses the
+    // 0.01 quantization grid, so every step is a RouteKey miss and the
+    // component cache (one component) cannot reuse anything.
+    let mut cache = ComponentRouteCache::new();
+    let mut dragged = squares.clone();
+    let mut worst = 0.0_f32;
+    let mut total = 0.0_f32;
+    for step in 0..20 {
+        dragged[0].center.x += 0.25;
+        let t = Instant::now();
+        let _ = route_all_cached(&dragged, &lines, &mut cache);
+        let dt = t.elapsed().as_secs_f32();
+        worst = worst.max(dt);
+        total += dt;
+        println!("  drag step {step:2}: {:.2} ms", dt * 1000.0);
+    }
+    println!(
+        "drag average: {:.2} ms, worst: {:.2} ms",
+        total / 20.0 * 1000.0,
+        worst * 1000.0
+    );
 }

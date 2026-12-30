@@ -63,6 +63,20 @@ pub(crate) struct Grid {
     /// candidate's same-bundle lines keeping [`super::clearance_to`]'s
     /// clearance instead ([`super::Obstacles::point_clear`]).
     pub(crate) passable: Vec<bool>,
+    /// Per node id (`yi * xs.len() + xi`) **and direction** `d` (the
+    /// [`super::DIRS`] order: 0 = −x, 1 = +x, 2 = −y, 3 = +y), entry
+    /// `run[id * 4 + d]` = the largest `k` such that the `k` steps from
+    /// node `id` in direction `d` all stay inside the grid **and** land
+    /// on passable nodes (k = 0 when the first step is out of bounds or
+    /// not passable). Exactly the `k` the A\* ray scan computes per
+    /// expansion ([`super::astar_search`]): the scan breaks at the first
+    /// out-of-bounds or `!passable` node, and the origin node's own
+    /// passability is not part of it (the scan never tests it either) —
+    /// so the table's `k` is the scan's `k`. Computed once per grid with
+    /// four reverse-order sweeps in [`Grid::new`], making the
+    /// per-expansion ray read O(1) ([`Grid::run_at`]) instead of a
+    /// cell-by-cell walk.
+    pub(crate) run: Vec<u32>,
 }
 
 impl Grid {
@@ -78,6 +92,8 @@ impl Grid {
         obs: &Obstacles<'_>,
         exempt: &[u32],
     ) -> Self {
+        #[cfg(test)]
+        let _timer = super::time::Timer::new(super::time::Bucket::GridNew);
         // The candidate + required coordinates.
         let mut xs: Vec<(f32, bool)> = Vec::new();
         let mut ys: Vec<(f32, bool)> = Vec::new();
@@ -187,6 +203,8 @@ impl Grid {
         }
         let xs = filter_coords(xs);
         let ys = filter_coords(ys);
+        #[cfg(test)]
+        super::stats::note_grid(xs.len() * ys.len());
         // The per-node passability: the obstacle read
         // [`super::Obstacles::point_clear`] — the rects behind the
         // Euclidean-distance clamp test, the routed segments behind the
@@ -199,7 +217,58 @@ impl Grid {
                 passable[yi * xs.len() + xi] = obs.point_clear(p, exempt);
             }
         }
-        Self { xs, ys, passable }
+        // The run-length table for the A\* ray lookups ([`Grid::run_at`]),
+        // filled by four reverse-order sweeps — one per direction in the
+        // [`super::DIRS`] order. Each entry reads only its **neighbour's**
+        // entry in the same direction, which a reverse sweep has already
+        // written: for +x the sweep walks `xi` descending (neighbour
+        // `xi + 1` first), for −x ascending (`xi − 1` first), likewise
+        // for +y/−y over `yi`; the far-edge rows/columns (no neighbour in
+        // the direction) keep the initial 0. Each entry is then
+        // `1 + run[neighbour]` when the neighbour is passable, else 0 —
+        // the induction that makes `run[id, d]` the largest passable-step
+        // count from `id` in direction `d`, the exact `k` of the old
+        // per-expansion ray scan.
+        let mut run = vec![0_u32; xs.len() * ys.len() * 4];
+        for yi in 0..ys.len() {
+            let base = yi * xs.len();
+            // d = 1 (+x): xi descending, neighbour xi + 1 written first.
+            for xi in (0..xs.len() - 1).rev() {
+                let nb = base + xi + 1;
+                if passable[nb] {
+                    run[(base + xi) * 4 + 1] = 1 + run[nb * 4 + 1];
+                }
+            }
+            // d = 0 (−x): xi ascending, neighbour xi − 1 written first.
+            for xi in 1..xs.len() {
+                let nb = base + xi - 1;
+                if passable[nb] {
+                    run[(base + xi) * 4] = 1 + run[nb * 4];
+                }
+            }
+        }
+        for xi in 0..xs.len() {
+            // d = 3 (+y): yi descending, neighbour yi + 1 written first.
+            for yi in (0..ys.len() - 1).rev() {
+                let nb = (yi + 1) * xs.len() + xi;
+                if passable[nb] {
+                    run[(yi * xs.len() + xi) * 4 + 3] = 1 + run[nb * 4 + 3];
+                }
+            }
+            // d = 2 (−y): yi ascending, neighbour yi − 1 written first.
+            for yi in 1..ys.len() {
+                let nb = (yi - 1) * xs.len() + xi;
+                if passable[nb] {
+                    run[(yi * xs.len() + xi) * 4 + 2] = 1 + run[nb * 4 + 2];
+                }
+            }
+        }
+        Self {
+            xs,
+            ys,
+            passable,
+            run,
+        }
     }
 
     /// The node index of the point `p` — `None` when it is not a grid
@@ -224,6 +293,18 @@ impl Grid {
         let xi = id % self.xs.len();
         let yi = id / self.xs.len();
         egui::pos2(self.xs[xi], self.ys[yi])
+    }
+
+    /// The run length of node `id` in direction `d` (the [`super::DIRS`]
+    /// order: 0 = −x, 1 = +x, 2 = −y, 3 = +y) — the largest `k` such that
+    /// the `k` steps from `id` in direction `d` all stay inside the grid
+    /// and land on passable nodes (0 = the first step is out of bounds or
+    /// not passable). The precomputed ([`Grid::new`]) O(1) form of the
+    /// A\* ray scan's per-expansion walk (the field docs' equivalence);
+    /// the origin node's own passability is **not** part of it.
+    pub(crate) fn run_at(&self, id: usize, d: usize) -> u32 {
+        debug_assert!(id * 4 + d < self.run.len());
+        self.run[id * 4 + d]
     }
 }
 

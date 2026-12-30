@@ -143,6 +143,20 @@ classDiagram
         -routes: Vec~routing_RoutedLine~
         -choices: Vec~routing_PortChoice~
     }
+    class routing_RipupReport {
+        -routes: Vec~routing_RoutedLine~
+        -choices: Vec~routing_PortChoice~
+        -order: Vec~u32~
+        -swaps: usize
+        -canon_rounds: usize
+        -pinned_rounds: usize
+        -repairs: usize
+    }
+    class routing_Entry {
+        -id: u32
+        -path: Vec~egui::Pos2~
+        -choice: routing_PortChoice
+    }
     class routing_Key {
     }
     class routing_Eq {
@@ -212,7 +226,8 @@ classDiagram
         -lines: Vec~(u32, u32, u32)~
         -frozen: Vec~(u32, Vec<egui::Pos2>)~
         -routes: Vec~routing_RoutedLine~
-        +new(rects: &[Rectangle], lines: &[Line], frozen: &[(u32, Vec~egui::Pos2~, routes: Vec~routing_RoutedLine~) Self
+        -order: Vec~u32~
+        +new(rects: &[Rectangle], lines: &[Line], frozen: &[(u32, Vec~egui::Pos2~, routes: Vec~routing_RoutedLine~, order: Vec~u32~) Self
         +matches(rects: &[Rectangle], lines: &[Line], frozen: &[(u32, Vec~egui::Pos2~) bool
     }
     class ScreenAids {
@@ -445,6 +460,9 @@ classDiagram
     routing_PortLayout --> routing_LinePorts
     routing_RouteBest --> routing_RoutedLine
     routing_RouteBest --> routing_PortChoice
+    routing_RipupReport --> routing_RoutedLine
+    routing_RipupReport --> routing_PortChoice
+    routing_Entry --> routing_PortChoice
     routing_Obstacles --> routing_RoutedSeg
     routing_ComponentRouteCache --> routing_ComponentEntry
     routing_ComponentEntry --> routing_RoutedLine

@@ -653,15 +653,24 @@ a button.
   canonical spacing first, then fewer dashed lines, then fewer rule-15
   departures (`rule15_departures_of`: among the equal canonical
   fully-routed pictures, the bundle-keeping one wins — the acceptance
-  mirrors the keeping-first routing), then shorter length — a pass
-  that dashed a line is retried with the dashed lines routed first
-  (cascading over the retry's own dashed lines — the recovery for a
-  line the greedy order walled in, rule 11), and when the greedy
-  dynamics struggled — a pass dashed a line, the best still carries a
-  rule-15 departure (the dep-aware trigger: a dep-free arrangement may
-  sit behind a non-greedy re-pinning the greedy passes never reach),
-  or a re-spacing round banned a line's canonical placement (a round
-  knocked a line out) — a bounded deterministic repair re-pins the
+  mirrors the keeping-first routing), then shorter length. The lines
+  route one by one in the canonical geometry order, and a line that
+  comes back unroutable — or routes with a rule-15 departure — is
+  **recovered by rip-up**: the router identifies the already-routed
+  line walling it in (the blocker, ranked geometry-first within a
+  bounded probe budget) and **undoes the routing down to it, swaps the
+  two lines in the routing order and resumes** (bounded, deterministic;
+  the routing-order artifact recovered, rule 11 — the promoted lines
+  are the geometry's own, rule 10); the result with the fewest dashed
+  lines stands. A **canonicalization** phase (only when the best is
+  non-canonical or dep-carrying) re-spaces the connected ports of
+  every uneven edge and re-routes until the spacing is stable — a
+  bounded fixed point, pinned rounds breaking the cycles — and when
+  the dynamics still struggle — the best carries dashed lines, is
+  non-canonical, or still carries a rule-15 departure (the dep-aware
+  trigger: a dep-free arrangement may sit behind a non-greedy
+  re-pinning the dynamics never reach) — a bounded deterministic
+  **dep-removal repair** re-pins the
   contested port groups **and the departing lines themselves** (a
   departure couples lines that may share no port group in the base),
   its budget sliced per pair so a pair whose dep-free re-pinning sits
@@ -669,7 +678,9 @@ a button.
   the front, and its stop rule keeps scanning while the
   best still carries a departure (the first improving re-pinning in
   bound order may reduce the departures without clearing them), until
-  the dep-free fully-routed arrangement surfaces or the bound ends.
+  the dep-free fully-routed arrangement surfaces or the bound ends
+  (the tail is kept because departure-driven swaps alone could not
+  clear every departure — measured).
   When a departure still stands after that pass and the best is fully
   routed, a **second pass** re-runs the repair from the dep picture's
   **own** choices — the configuration the dep lives in (the first pass
@@ -728,7 +739,8 @@ a button.
   v0.3.18 sweep characterized turned out to be entirely a search
   artifact (the dep-standing second pass of the repair recovers every
   one of them; none is geometry-forced), so the sweep is the
-  dep-free acceptance,
+  dep-free acceptance (re-verified dep-free under the rip-up
+  pipeline),
   the
   shortest feasible
   path — the 5-unit minimum bend distance is soft and never lengthens

@@ -12,6 +12,18 @@
 //! bit-identical — `route_component` is a pure function of its inputs,
 //! so the reuse is exact and the result stays bit-identical to a fresh
 //! [`super::route_all`].
+//!
+//! The entry also carries the **learned order** the rip-up free phase
+//! converged on ([`super::RipupReport::order`]) — metadata, never a
+//! reuse input: a hit returns the cached routes untouched, and the
+//! stored order is the same one a cold run over the same inputs
+//! learns. The reuse is therefore **exact memoization** — bit-identical
+//! effective inputs give bit-identical routes *and* the same learned
+//! order — and deliberately **not** a learning accelerator across
+//! changed inputs: nearest-neighbor order seeding is **not** done (rule
+//! 10: the routes must stay a pure function of the geometry — a
+//! history-dependent seed would make identical geometries route
+//! differently and break the drag anti-drift guard).
 
 use eframe::egui;
 
@@ -75,7 +87,8 @@ pub(crate) fn route_key(squares: &[Rectangle], lines: &[Line]) -> RouteKey {
 /// **effective inputs** (the quantized scene rects — every rect of the
 /// scene binds its clearance zone for every route — the component's own
 /// lines, and the frozen routes of the components routed before it)
-/// plus the routes [`super::route_component`] produced for them.
+/// plus the routes [`super::route_component`] produced for them and
+/// the **learned order** the run converged on.
 ///
 /// The cached path and the plain [`super::route_all`] path share **one
 /// implementation** ([`super::route_all_impl`]): the driver looks each
@@ -87,7 +100,19 @@ pub(crate) fn route_key(squares: &[Rectangle], lines: &[Line]) -> RouteKey {
 /// against a fresh `route_all` at every drag step). The pool is
 /// **rebuilt per run** — one entry per current component, an entry that
 /// matched nothing is dropped — so the cache never grows with the drag
-/// history.
+/// history. Carrying the learned order changes none of that (the
+/// pool-rebuilt-per-run property stays — the cache never grows with
+/// the drag history) and never enters the reuse condition.
+///
+/// The entry also carries the **learned order** (the rip-up free
+/// phase's converged line order — [`super::RipupReport::order`]):
+/// metadata that makes a warm hit provably the same routing a cold run
+/// would do — bit-identical inputs ⇒ bit-identical routes *and* the
+/// same learned order. Seeding a reroute's order from the nearest
+/// cached entry across **changed** inputs is deliberately rejected
+/// (rule 10: the routes must stay a pure function of the geometry — a
+/// history-dependent seed would make identical geometries route
+/// differently and break the anti-drift guard above).
 ///
 /// The reuse condition is deliberately the **full** input equality: the
 /// grid carries every scene rect's inflated edges as candidate
@@ -112,8 +137,9 @@ impl ComponentRouteCache {
     }
 }
 
-/// One component's cached result: its effective inputs and the routes
-/// they produced (see [`ComponentRouteCache`]).
+/// One component's cached result: its effective inputs, the routes
+/// they produced and the **learned order** the rip-up free phase
+/// converged on (see [`ComponentRouteCache`]).
 pub(super) struct ComponentEntry {
     /// The quantized scene rects' geometry the component was routed
     /// against — the full set, every rect binding its clearance zone for
@@ -132,23 +158,39 @@ pub(super) struct ComponentEntry {
     /// `lines`) — the driver scatters them back to the global input
     /// order and extends the frozen obstacles from them.
     pub(super) routes: Vec<RoutedLine>,
+    /// The **learned order** the component's rip-up free phase
+    /// converged on (line ids — the [`super::RipupReport::order`] of
+    /// the run that recorded the entry, the base order when no swap
+    /// ran). Metadata only: [`ComponentEntry::matches`] never reads it
+    /// (the reuse condition is the full input equality, unchanged) and
+    /// a hit returns the cached routes untouched — the order records
+    /// that a warm hit is the same routing a cold run would do. Read
+    /// by the tests only (the production entry carries it as the
+    /// memoization record).
+    #[allow(dead_code)]
+    pub(super) order: Vec<u32>,
 }
 
 impl ComponentEntry {
     /// The entry for `route_component`'s run over `lines` (the
     /// component's lines, canonical orientation) against the `rects`
-    /// (the quantized scene) and `frozen`, with the routes it produced.
+    /// (the quantized scene) and `frozen`, with the routes the run
+    /// produced and its **learned order** (the [`super::RipupReport`]
+    /// the component router returned — the metadata a warm hit keeps
+    /// proving it is the same routing a cold run would do).
     pub(super) fn new(
         rects: &[Rectangle],
         lines: &[Line],
         frozen: &[(u32, Vec<egui::Pos2>)],
         routes: Vec<RoutedLine>,
+        order: Vec<u32>,
     ) -> Self {
         Self {
             rects: rects.iter().map(|r| (r.id, r.center, r.size)).collect(),
             lines: lines.iter().map(|l| (l.id, l.from, l.to)).collect(),
             frozen: frozen.to_vec(),
             routes,
+            order,
         }
     }
 

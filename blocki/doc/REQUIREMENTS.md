@@ -256,13 +256,16 @@ its own rule 5. The numbering of the rules is unchanged, so every
   connecting the centers of the two rectangles — every routing rule is
   exempt. An unroutable line is **not** an obstacle for
   other lines. Clarified (user-confirmed): before a line counts as
-  unroutable, the router retries the pass with the dashed lines routed
-  **first** — a line whose **port choices** are all sealed by the
-  lines routed before it is a routing-order artifact, not geometry —
-  cascading over the retry's own dashed lines (bounded, deterministic;
-  the promoted lines are the geometry's own, rule 10). The result with
-  the fewest dashed lines stands; on an equal count, the shorter total
-  length wins ([rule precedence](#rule-precedence)).
+  unroutable, the router attempts the recovery by **undo-and-swap** —
+  it identifies the already-routed line walling the line in (the
+  **blocker**), undoes the routing from that blocker onward, swaps the
+  two lines in the routing order and re-routes — a line whose **port
+  choices** are all sealed by the lines routed before it is a
+  routing-order artifact, not geometry (bounded, deterministic;
+  the promoted lines are the geometry's own, rule 10) (mechanism
+  re-described after the rip-up rewrite; the invariant is unchanged).
+  The result with the fewest dashed lines stands; on an equal count,
+  the shorter total length wins ([rule precedence](#rule-precedence)).
 - **Rule 12** — All lines connected to the same rectangles edge shall be
   evenly spaced on the edge between the corners. Canonically the
   connected ports sit on the `(rank + 1) / (n + 1)` fractions of the

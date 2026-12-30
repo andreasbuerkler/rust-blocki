@@ -1,12 +1,13 @@
 //! The whole-document pass: [`route_all`] — the deterministic entry point —
 //! quantizes and canonicalizes the scene, splits it into its line-connected
-//! components ([`line_components`]) and runs the passes, the convergence
-//! rounds, the acceptance ([`consider`]) and the repair
-//! ([`super::repair_pass`]) **per component** ([`route_component`]).
+//! components ([`line_components`]) and runs the rip-up pipeline (the
+//! undo-and-swap free phase, the canonicalization rounds and the
+//! dep-removal repair tail — [`super::ripup`]) with the acceptance
+//! ([`consider`]) **per component** ([`route_component`]).
 
 use eframe::egui;
 
-use super::RoutedLine;
+use super::{RipupReport, RoutedLine};
 use super::cache::{ComponentEntry, ComponentRouteCache};
 use super::canonical::{
     NO_RECT_KEY, RectKey, canonical_orientations, key_cmp, line_key_cmp, quantize_squares, rect_geom_key,
@@ -15,28 +16,9 @@ use super::consts::EPS;
 use super::geometry::path_length;
 use super::obstacles::Obstacles;
 use super::ports::{PortChoice, PortLayout};
-use super::repair::repair_pass;
-use super::route::route_line;
+use super::route::{clear_combo_memo, route_line};
 use super::rule15::{Rule15Bend, rule15_bends_of, rule15_departures_of};
-use super::spacing::{respread_uneven_edges, rule12_holds};
 use crate::model::{Line, Rectangle};
-
-/// The maximum number of routing passes: the initial pass plus the
-/// rule-12 re-spacing passes (each re-spacing moves the ports of the
-/// unevenly spaced edges and re-routes everything against them). A
-/// scene whose re-spacing keeps flip-flopping the edge choices is
-/// caught earlier by the cycle detection in [`route_all`]; this cap is
-/// the deterministic backstop for a pass sequence that never repeats
-/// within the budget.
-pub(crate) const MAX_ROUTING_PASSES: usize = 6;
-
-/// The maximum number of convergence rounds of the cycle-breaking
-/// step in [`route_all`]: each round canonicalises the current groups
-/// and re-routes pinned to them; a round whose pinned output does not
-/// hold rule 12 (a pinned line's canonical port was blocked) feeds its
-/// own choices to the next round. Deterministic budget for a scene
-/// whose canonical routing keeps knocking lines out.
-pub(crate) const CONVERGENCE_ROUNDS: usize = 6;
 
 /// Route every line of the document: the deterministic entry point the
 /// app consumes (the SVG build, the line hit tests and the Line tool's
@@ -48,45 +30,49 @@ pub(crate) const CONVERGENCE_ROUNDS: usize = 6;
 /// rectangle of the scene and the final routes of the components routed
 /// before it (the shortest connection first — the frozen-obstacle order
 /// mirrors the global shortest-first semantics) in its obstacle set.
-/// The components share nothing but the obstacle set — not the passes,
-/// not the convergence rounds, not the repair budget, not the
-/// acceptance — so a component's result is exactly the one routing it
-/// alone against those obstacles would give: deleting or moving a
-/// far-away component never changes a component's routes (locality —
-/// the routing of one cluster is a pure function of its own geometry
-/// plus the geometry that physically binds it, rule 10).
+/// The components share nothing but the obstacle set — not the rip-up
+/// budget, not the candidate boards, not the acceptance — so a
+/// component's result is exactly the one routing it alone against those
+/// obstacles would give: deleting or moving a far-away component never
+/// changes a component's routes (locality — the routing of one cluster
+/// is a pure function of its own geometry plus the geometry that
+/// physically binds it, rule 10).
 ///
-/// The lines are routed one by one in the fixed order — shortest
-/// center-to-center distance first, ties by line id — each against the
-/// rectangles and the already-routed lines as obstacles (see
-/// [`super::route_line`]); the result is returned **in the input order** of
-/// `lines`. A line whose endpoint rectangle is missing from `squares`
-/// comes back unroutable (the consumers skip it — there is no center to
-/// draw the fallback to); an unroutable line is not an obstacle for the
-/// others.
+/// The lines start in the canonical geometry order — shortest
+/// center-to-center distance first, then the endpoint-rect geometry
+/// keys, then the line id — and the rip-up loop may permute it (the
+/// **learned order**); each line routes against the rectangles and the
+/// lines routed before it as obstacles (see [`super::route_line`]); the
+/// result is returned **in the input order** of `lines`. A line whose
+/// endpoint rectangle is missing from `squares` comes back unroutable
+/// (the consumers skip it — there is no center to draw the fallback to);
+/// an unroutable line is not an obstacle for the others.
 ///
-/// The routing runs in passes until the rule-12 spacing is stable (the
-/// lines connected to one edge evenly spaced on it) — see
-/// [`super::respread_uneven_edges`]. The re-spacing moves ports, which can
-/// flip a line's cheapest edge and change the groups, so the iteration
-/// can cycle without a fixed point. When a pass's edge choices repeat
-/// an earlier pass's, the cycle is broken in rounds: the repeated
-/// choice vector's groups are canonicalised and everything is re-routed
-/// **pinned to that vector**, then **free** (the knocked-out lines
-/// re-join on the re-spaced board, their own failed (line, rectangle,
-/// edge) triples banned for them alone); the rounds repeat until one
-/// holds rule 12 — bounded and deterministic. Every pass and every
-/// round's output is a candidate for the returned result, ranked by
-/// [`consider`]: rule-12 canonical spacing comes first (a canonical
-/// result is never displaced by a non-canonical one); among canonical
-/// results the dashed-line count beats the length; among the rest the
-/// total path length ascending decides. When the best is still
-/// imperfect — fully routed but non-canonical, or canonical but
-/// dashing lines — the bounded [`super::repair_pass`] tries to surface
-/// the fully-routed canonical arrangement the greedy passes missed. The
-/// iteration is also capped at [`MAX_ROUTING_PASSES`], the rounds at
-/// [`CONVERGENCE_ROUNDS`], the repair at [`super::REPAIR_BUDGET`]
-/// (deterministic budgets).
+/// Per component, [`route_component`] delegates to the rip-up pipeline
+/// ([`super::ripup`]): a **free phase** routes the lines one by one in
+/// the canonical geometry order, resolving every conflict (an unroutable
+/// line or a rule-15 departure) with the **undo-and-swap** — the blocker
+/// identified within [`super::BLOCKER_PROBE_CAP`] probes, the routing
+/// undone down to it, the pair swapped in the order, routing resumed
+/// (the swap budget [`super::ripup_cap`] — 4 per line, floor 4). A
+/// **canonicalization phase** (only when the best is non-canonical or
+/// dep-carrying) re-spaces the last completed free pass's choices
+/// ([`super::respread_uneven_edges`]) and re-runs the free phase from
+/// the learned order — bounded at [`super::MAX_CANON_ROUNDS`], with
+/// **pinned rounds** ([`super::MAX_CONVERGENCE_ROUNDS`], plus an
+/// epilogue) taking over when the choice vectors cycle. Every completed
+/// pass and every round's output is a candidate for the returned
+/// result, ranked by [`consider`]: rule-12 canonical spacing comes
+/// first (a canonical result is never displaced by a non-canonical
+/// one); among canonical results the dashed-line count beats the
+/// length, then the rule-15 departure count; among the rest the total
+/// path length ascending decides. When the best still struggles —
+/// dashed lines, a non-canonical picture or a standing rule-15
+/// departure — the bounded [`super::repair_pass`] (the dep-removal
+/// tail) tries to surface the fully-routed canonical arrangement the
+/// dynamics missed. Every budget is deterministic ([`super::ripup_cap`],
+/// [`super::MAX_CANON_ROUNDS`], [`super::MAX_CONVERGENCE_ROUNDS`],
+/// [`super::REPAIR_BUDGET`]).
 pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine> {
     route_all_impl(squares, lines, None)
 }
@@ -104,6 +90,10 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
 /// semantics and the ordering logic exist only there). The cache is
 /// rebuilt per run (one entry per current component — an entry that
 /// matched nothing is dropped, so it never grows with the drag history).
+/// Each entry also carries the component's **learned order** (the order
+/// the rip-up free phase converged on — metadata: a warm hit is
+/// provably the same routing a cold run would do, and the order never
+/// enters the reuse condition; see `cache.rs`).
 pub(crate) fn route_all_cached(
     squares: &[Rectangle],
     lines: &[Line],
@@ -123,6 +113,11 @@ fn route_all_impl(
     lines: &[Line],
     mut cache: Option<&mut ComponentRouteCache>,
 ) -> Vec<RoutedLine> {
+    // The run-scoped combo memo (`route::ComboKey`): cleared at
+    // the start of every run, so no run ever accumulates entries across
+    // scenes/drags (the memo's key is exact — the clearing only bounds
+    // the memory).
+    clear_combo_memo();
     // Quantize to the file format's grid precision first (see
     // [`quantize_squares`]): the display routes the scene the save file
     // describes, and a drag's sub-precision f32 accumulation can never
@@ -184,12 +179,19 @@ fn route_all_impl(
             .position(|e| e.matches(squares, &comp_lines, &frozen))
         {
             Some(pos) => pool.swap_remove(pos),
-            None => ComponentEntry::new(
-                squares,
-                &comp_lines,
-                &frozen,
-                route_component(squares, &comp_lines, &frozen),
-            ),
+            None => {
+                // The fresh run — one call for both paths, the report
+                // variant: the component's routes plus the **learned
+                // order** (the order the rip-up free phase converged on).
+                // The cached path carries the order into the entry as
+                // metadata — a warm hit is then provably the same routing
+                // a cold run would do; the plain path (no cache — nothing
+                // is recorded, its rebuilt pool is dropped) simply drops
+                // it.
+                let report = route_component_with_report(squares, &comp_lines, &frozen);
+                let order = if cache.is_some() { report.order } else { Vec::new() };
+                ComponentEntry::new(squares, &comp_lines, &frozen, report.routes, order)
+            }
         };
         // `entry.routes` are in the component's input order — the
         // scatter back to the global input order is positional.
@@ -323,336 +325,90 @@ pub(crate) fn line_components(squares: &[Rectangle], lines: &[Line]) -> Vec<Vec<
 }
 
 /// The routing pipeline for one line-connected component (the body of
-/// [`route_all`] below the component split): the passes, the convergence
-/// rounds, the repair and the acceptance run over the component's lines
-/// alone — with **every** rectangle of the scene and the `frozen` routes
-/// (the final routes of the components routed before this one) in the
+/// [`route_all`] below the component split): a thin delegation to the
+/// rip-up-and-reroute loop ([`super::route_component_ripup`], via
+/// [`route_component_with_report`]) — the
+/// component's lines run through the rip-up conflict loop, the
+/// canonicalization phase and the dep-removal repair tail **alone**,
+/// with **every** rectangle of the scene and the `frozen` routes (the
+/// final routes of the components routed before this one) in the
 /// obstacle set, so the other components' rects keep binding their
 /// clearance zones and their routes keep detouring each other without
-/// sharing any search state (the repair budget, the candidate boards and
+/// sharing any search state (the rip-up budget, the candidate boards and
 /// the acceptance are component-local). Returns the results **in the
-/// input order** of `lines`.
+/// input order** of `lines`. Read by the unit tests only — the driver
+/// ([`route_all_impl`]) calls [`route_component_with_report`] directly
+/// for every fresh component, so the routes-only wrapper carries the
+/// allow below.
+#[allow(dead_code)]
 pub(crate) fn route_component(
     squares: &[Rectangle],
     lines: &[Line],
     frozen: &[(u32, Vec<egui::Pos2>)],
 ) -> Vec<RoutedLine> {
-    let mut layout = PortLayout::new(squares, lines);
-    // The best result seen across all passes and convergence rounds —
-    // the rank of [`consider`] (deterministic: the first candidate of
-    // a rank wins its ties).
-    let mut best: Option<RouteBest> = None;
-    // The best fully-routed result seen — the first repair pass's base:
-    // its edge choices cover **every** line (a complete assignment to
-    // re-pin from), even when `best` is a canonical result that dashed
-    // some.
-    let mut routed_best: Option<RouteBest> = None;
-    // The choice vectors seen so far — the cycle detection below.
-    let mut seen: Vec<Vec<(u32, usize, usize)>> = Vec::new();
-    // The last pass's choices — the convergence-rounds epilogue (after
-    // the loop) pins from them when the loop ended without cycling.
-    let mut last_choices: Vec<PortChoice> = Vec::new();
-    // Whether the convergence rounds ran (the cycle branch) — the
-    // epilogue below only fires when they did not.
-    let mut rounds_ran = false;
-    // Whether any convergence round knocked a line out (banned its tried
-    // edge pairs) — the dynamics hit a wall. The repair's deeper search
-    // fires on this struggle (or an imperfect best), not on a clean
-    // canonical settle (the work budget pins that).
-    let mut banned_any = false;
-    for pass in 0..MAX_ROUTING_PASSES {
-        let (routed, choices) = route_pass(&layout, squares, lines, None, &[], &[], frozen);
-        // The dashed-line retry: a pass whose greedy order walls a line
-        // in (every combo sealed by the lines routed before it) dashes
-        // it — re-run the pass with the dashed lines routed **first**,
-        // before the walls exist, and cascade: each retry's own dashed
-        // lines join the promoted front (bounded by the line count, the
-        // promoted set only grows). The result with the fewest dashed
-        // lines stands; ties keep the earlier pass (the geometry, not an
-        // input, picked the promoted lines — rule 10).
-        //
-        // A retry that adds **no new id** to the promoted front is
-        // skipped: [`route_pass`] is a pure function of its inputs and
-        // the promote vector is its only changing one, so the re-run
-        // would be bit-identical to the retry before it — the cascade
-        // has converged onto a dashed set it cannot shrink (a stubborn
-        // line whose dashed status survives every promotion), and the
-        // remaining iterations would burn full passes for nothing (the
-        // on-disk squares.svg scene's cascade spent ~10 identical
-        // passes per main pass this way).
-        let (routed, choices) = {
-            let dashed_of = |rs: &[RoutedLine]| -> Vec<u32> {
-                rs.iter()
-                    .filter(|r| r.path.is_none())
-                    .map(|r| r.id)
-                    .collect()
-            };
-            let (mut best_routed, mut best_choices) = (routed, choices);
-            let mut best_dashed = dashed_of(&best_routed).len();
-            let mut last_routed = best_routed.clone();
-            let mut promote: Vec<u32> = Vec::new();
-            for _ in 0..lines.len() {
-                let dashed = dashed_of(&last_routed);
-                if dashed.is_empty() || best_dashed == 0 {
-                    break;
-                }
-                let grown = {
-                    let before = promote.len();
-                    for id in dashed {
-                        if !promote.contains(&id) {
-                            promote.push(id);
-                        }
-                    }
-                    promote.len() != before
-                };
-                if !grown {
-                    // The dashed set is a subset of the promoted front:
-                    // the previous retry ran with this exact promote
-                    // vector, so this one would repeat it identically.
-                    break;
-                }
-                let (retry, retry_choices) =
-                    route_pass(&layout, squares, lines, None, &[], &promote, frozen);
-                let retry_dashed = dashed_of(&retry).len();
-                if retry_dashed < best_dashed {
-                    best_routed = retry.clone();
-                    best_choices = retry_choices;
-                    best_dashed = retry_dashed;
-                }
-                last_routed = retry;
-            }
-            (best_routed, best_choices)
-        };
-        let canonical = rule12_holds(&layout, squares, lines, &choices);
-        consider(&mut best, &mut routed_best, &routed, &choices, canonical, squares);
-        last_choices = choices.clone();
-        if pass + 1 == MAX_ROUTING_PASSES {
-            // The cap stopped the iteration: the last pass may carry
-            // non-canonical ports — the epilogue below still gives the
-            // convergence rounds their chance.
-            break;
-        }
-        let key: Vec<(u32, usize, usize)> = choices
-            .iter()
-            .map(|c| (c.line_id, c.from_edge, c.to_edge))
-            .collect();
-        if seen.contains(&key) {
-            // The re-spacing iteration cycles (no fixed point): break
-            // it in rounds — see [`convergence_rounds`].
-            banned_any |= convergence_rounds(
-                &mut layout,
-                squares,
-                lines,
-                choices,
-                &mut best,
-                &mut routed_best,
-                frozen,
-            );
-            rounds_ran = true;
-            break;
-        }
-        seen.push(key);
-        // Rule 12: re-space the unevenly spaced edges (if any) and
-        // re-route — until a pass changes nothing.
-        if !respread_uneven_edges(&mut layout, squares, lines, &choices) {
-            break;
-        }
-    }
-    // The convergence-rounds epilogue: the pass loop can end without
-    // ever repeating a choice vector — the free dynamics **wander**
-    // (or settle on a stable non-canonical fixed point) — so the cycle
-    // detector never fires and the rounds never run, even though the
-    // pinned dynamics may surface the canonical arrangement the
-    // acceptance ranks above any non-canonical one (the jittered
-    // squares.svg scene). When the best is not canonical and the rounds
-    // did not run (the cycle branch above), they get their chance here,
-    // pinned from the last pass's choices.
-    if !rounds_ran && !best.as_ref().is_some_and(|b| b.canonical) {
-        banned_any |= convergence_rounds(
-            &mut layout,
-            squares,
-            lines,
-            last_choices,
-            &mut best,
-            &mut routed_best,
-            frozen,
-        );
-    }
-    // The repair: the passes and the rounds route greedily, so a best can
-    // stand that a fully-routed canonical arrangement exists which needs
-    // **non-greedy** edge choices to reach. The bounded repair of
-    // [`repair_pass`] re-pins the group-mates of the over-subscribed edges
-    // of the best **fully-routed** candidate (its choices cover every line)
-    // and hands its fully-routed canonical candidates to the same
-    // acceptance.
-    //
-    // When it fires:
-    // 1. The best is **imperfect** (non-canonical, or dashing a line) — the
-    //    original case: the greedy pipeline could not reach a fully-routed
-    //    canonical arrangement, and the repair's first such candidate ranks
-    //    above any imperfect best (the repair settles on the
-    //    closest-to-greedy one, as before).
-    // 2. The best is canonical, but a convergence round **knocked a line
-    //    out** (`banned_any` — the pinned/free dynamics hit a wall: a
-    //    line's canonical port was sealed, it came back unroutable, and
-    //    its tried edges were banned). That struggle is exactly what hides
-    //    a **shorter** canonical arrangement behind a non-greedy re-pinning
-    //    (the squares.svg scene: line 8's left-side wall-loop stands only
-    //    because line 1 grabbed the contested corner first — no pass or
-    //    round re-pins the pair, the repair does, and line 8 escapes to a
-    //    short right-side route). The repair keeps trying re-pinnings
-    //    until the accepted best is dep-free (the acceptance ranks
-    //    canonical results by departures, then length).
-    // 3. The best carries a **rule-15 departure** (`splits > 0` — the
-    //    dep-aware trigger): the keeping-first dynamics settled on a
-    //    picture where some coupled bend pair left its bundle, even
-    //    though a fully-routed canonical **dep-free** arrangement may sit
-    //    behind a non-greedy re-pinning the greedy passes never reach (the
-    //    dep families: the clean-settle rule below used to block exactly
-    //    this search). The repair explores while any departure remains and
-    //    stops at the first dep-free best (or the budget's end). Its pair
-    //    set covers the departing lines themselves, not just the
-    //    endpoint-sharing groups — a departure couples lines that may share
-    //    **no** (rectangle, edge) in the base (the saved scene's
-    //    twins 1/8 couple on rect 3's bends while standing on different
-    //    edges of it), and re-pinning only shared groups could never
-    //    re-pin them away.
-    //
-    // A canonical best the dynamics settled on **cleanly** — no round ever
-    // knocked a line out (`banned_any == false`, whether the free
-    // respread reached a fixed point or cycled without excluding anyone) —
-    // **and** carrying no departure gets no repair: the greedy search
-    // succeeded, and the deeper search is reserved for the scenes that
-    // signal they struggled (an imperfect best, a knocked-out line, or a
-    // departure left standing). That keeps the clean-settle work cost down
-    // — the work budget (`the_user_scene_routes_within_the_work_budget`)
-    // pins it, so the deeper search must not run on a dep-free clean
-    // settle (the user's saved-file scene settles that way: no repair, no
-    // extra work).
-    //
-    // The base: the best fully-routed candidate's choices — cloned so the
-    // borrow of `routed_best` ends before the repair takes it mutably (the
-    // repair's candidates feed the same acceptance).
-    let needs_repair = best
-        .as_ref()
-        .is_some_and(|b| b.unroutable > 0 || !b.canonical || b.splits > 0)
-        || banned_any;
-    if needs_repair {
-        let base = routed_best.as_ref().map(|rb| rb.choices.clone());
-        if let Some(base) = base {
-            repair_pass(squares, lines, &base, &mut best, &mut routed_best, frozen, false);
-        }
-        // The dep-standing second pass: the departing pairs are read off
-        // the accepted best's **picture**, but the first pass re-pins from
-        // the length-ranked base — which can be a **different**
-        // configuration, and re-pinning the departing pair from it may
-        // reach no dep-free candidate at all (the (−17,−8) sweep scene:
-        // from the base the dep pair (1,5) has no dep-free candidate among
-        // all 255, while from the dep picture's own choices the same pair
-        // reaches one at candidate 5 — the base's line-4 choice walls off
-        // every dep-free arrangement). When a departure stands after the
-        // first pass and the best is fully routed, the repair re-runs from
-        // the dep picture's **own** choices — the configuration the dep
-        // lives in — with the same bounded mechanism and its **own**
-        // budget ([`REPAIR_BUDGET_DEP_PASS`]: the full re-pinning space
-        // of one departing pair — C's dep-free re-pinning sits past rank
-        // 64, the slice a shared budget leaves; only the scenes whose
-        // departure stands after the first pass pay it, the clean settle
-        // and the first-pass dep-free successes pay nothing). It runs
-        // **dep-pairs only** ([`repair_pass`] with `dep_only`): the
-        // second pass exists to remove the standing departure, and the
-        // departing pairs are its direct lever — sharing the budget with
-        // the endpoint-sharing pairs starves them (their slices shrink
-        // to ~budget/(P+1) ≈ 7 each). Alone, the departing pairs divide
-        // the whole dep-pass budget.
-        let dep_base = best
-            .as_ref()
-            .filter(|b| b.unroutable == 0 && b.splits > 0)
-            .map(|b| b.choices.clone());
-        if let Some(base) = dep_base {
-            repair_pass(squares, lines, &base, &mut best, &mut routed_best, frozen, true);
-        }
-    }
-    best.map(|b| b.routes).expect("the pass loop ran at least once")
+    route_component_with_report(squares, lines, frozen).routes
 }
 
-/// The convergence rounds: canonicalise the current groups and re-route
-/// pinned to them. A pinned line whose canonical port is blocked comes
-/// back unroutable and shrinks its group, so the rounds repeat (each
-/// one re-spaces the shrunken groups and routes the dropped lines
-/// free), bounded and deterministic. Every round's output is a candidate
-/// for the best rank — a round that dashes lines never displaces a
-/// fully-routed one. The rounds stop at the first canonical output
-/// (rule 12 achieved); the repair epilogue of [`route_all`] still tries
-/// to remove the dashed lines from the best result.
-///
-/// [`route_all`] runs them from two places: the pass loop's cycle
-/// detection (the free dynamics repeat a choice vector — no fixed
-/// point) and the epilogue after the loop (the free dynamics **wander**
-/// without repeating, or settle on a non-canonical fixed point, and the
-/// best is not canonical — the rounds get their chance anyway).
-fn convergence_rounds(
-    layout: &mut PortLayout,
+/// [`route_component`] with the rip-up report ([`RipupReport`]): the
+/// same pure function of the inputs, returning the routes **and** the
+/// bookkeeping the per-component cache stores — the **learned order**
+/// the free phase converged on (the cache carries it next to the
+/// routes, so a warm hit is provably the same routing a cold run would
+/// do). The driver ([`route_all_impl`]) calls this for every fresh
+/// component — the cached path records the learned order into the
+/// entry; [`route_component`] is the routes-only thin wrapper on top
+/// (the tests' read). The driver's only report read is `order`; the
+/// report's other fields are the tests' (see [`RipupReport`]).
+pub(crate) fn route_component_with_report(
     squares: &[Rectangle],
     lines: &[Line],
-    pinned_choices: Vec<PortChoice>,
-    best: &mut Option<RouteBest>,
-    routed_best: &mut Option<RouteBest>,
     frozen: &[(u32, Vec<egui::Pos2>)],
-) -> bool {
-    let mut pinned_choices = pinned_choices;
-    // The (line, rectangle, edge) triples a knocked-out line may not
-    // exit from any more: the canonical placement of the pair it tried
-    // is what knocked it out, so the free rounds send it somewhere
-    // else instead of letting it re-join the same contested edge and
-    // undo the exclusion. The triples are scoped to the knocked-out
-    // line — the contested edges stay open to the other lines.
-    let mut banned: Vec<(u32, u32, usize)> = Vec::new();
-    for round in 0..CONVERGENCE_ROUNDS {
-        respread_uneven_edges(layout, squares, lines, &pinned_choices);
-        // Alternate pinned and free rounds: the pinned round holds the
-        // groups on their canonical ports; a free round lets the lines
-        // a pinned round knocked out (their canonical port was blocked)
-        // re-join on the re-spaced board — the free round's re-spacing
-        // then canonicalises the re-joined groups for the next pinned
-        // round.
-        let pins = (round % 2 == 0).then_some(pinned_choices.as_slice());
-        let (routed, rchoices) = route_pass(layout, squares, lines, pins, &banned, &[], frozen);
-        let canonical = rule12_holds(layout, squares, lines, &rchoices);
-        consider(best, routed_best, &routed, &rchoices, canonical, squares);
-        if canonical {
-            // Rule 12 achieved: this round's output holds the canonical
-            // spacing — stop the rounds (a later round would only re-run
-            // the same dynamics). The repair epilogue still tries to
-            // surface a fully-routed arrangement when this result dashes
-            // lines.
-            break;
-        }
-        if pins.is_some() {
-            // Ban the knocked-out lines' tried edge pairs — for those
-            // lines only.
-            for c in &pinned_choices {
-                if rchoices.iter().any(|r| r.line_id == c.line_id) {
-                    continue;
-                }
-                if let Some(l) = lines.iter().find(|l| l.id == c.line_id) {
-                    banned.push((c.line_id, l.from, c.from_edge));
-                    banned.push((c.line_id, l.to, c.to_edge));
-                }
-            }
-        }
-        pinned_choices = rchoices;
-    }
-    // Whether any round knocked a line out (banned its tried edge pairs):
-    // the pinned/free dynamics hit a wall — a line's canonical port was
-    // sealed, so it came back unroutable and was excluded. That struggle
-    // is the signal [`route_component`] uses to decide whether the bounded
-    // repair runs its deeper search.
-    !banned.is_empty()
+) -> RipupReport {
+    super::ripup::route_component_ripup_with_report(squares, lines, frozen)
 }
 
-/// The best routing result seen across the passes, the convergence
-/// rounds and the repair of [`route_all`], with its rank key: rule-12
+/// The base routing order shared by [`route_pass`] and the rip-up
+/// loop's free phase ([`super::ripup`]'s `base_order`): lines without
+/// ports (a missing endpoint rectangle — the same contract both filter
+/// on) stay out; the rest are ordered shortest center-to-center
+/// distance first, then the lines' endpoint-rect geometry keys (the
+/// pure-geometry discriminator — a relabeling of the line ids ties only
+/// true twins, rule 10), then the line id (the deterministic priority
+/// the user confirmed, and the last-resort twin tie-break).
+pub(crate) fn base_order_of(
+    layout: &PortLayout,
+    squares: &[Rectangle],
+    lines: &[Line],
+) -> Vec<u32> {
+    let mut by_id: Vec<&Rectangle> = squares.iter().collect();
+    by_id.sort_by_key(|r| r.id);
+    let dist_sq = |l: &Line| match (find_center(&by_id, l.from), find_center(&by_id, l.to)) {
+        (Some(p), Some(q)) => (p.x - q.x).powi(2) + (p.y - q.y).powi(2),
+        _ => f32::MAX,
+    };
+    let rect_key = |id: u32| -> RectKey {
+        by_id
+            .binary_search_by(|r| r.id.cmp(&id))
+            .map(|i| rect_geom_key(by_id[i]))
+            .unwrap_or(NO_RECT_KEY)
+    };
+    let mut order: Vec<&Line> = lines
+        .iter()
+        .filter(|l| layout.ports_of(l.id).is_some())
+        .collect();
+    order.sort_by(|a, b| {
+        dist_sq(a)
+            .total_cmp(&dist_sq(b))
+            .then(key_cmp(&rect_key(a.from), &rect_key(b.from)))
+            .then(key_cmp(&rect_key(a.to), &rect_key(b.to)))
+            .then(a.id.cmp(&b.id))
+    });
+    order.into_iter().map(|l| l.id).collect()
+}
+
+/// The best routing result seen across the rip-up loop's completed
+/// passes, the canonicalization rounds and the repair of [`route_all`],
+/// with its rank key: rule-12
 /// canonical spacing first, then — among canonical results — the
 /// dashed-line count and the rule-15 departure count ascending; among
 /// the rest the total path length ascending decides (see [`consider`]).
@@ -788,13 +544,16 @@ fn rank_of(canonical: bool, unroutable: u32, splits: usize) -> (u8, u32, usize) 
 /// the line-disconnected components routed before this pass's component
 /// in [`route_all`] — they bind their clearance like routed lines (the
 /// detour semantics) without being re-routed here. With `pins` (the
-/// cycle-breaking pass of [`route_all`]),
+/// repair's re-pinning assignment — [`super::repair_pass`] re-routes a
+/// candidate pinned to its pairs' new edge pairs),
 /// every pinned line must connect through the given edge pair — the
-/// rule-12 canonical ports the pin names — or it comes back unroutable.
+/// edges the pin names — or it comes back unroutable.
 /// `banned` lists the (line, rectangle, edge) triples no exit may use
-/// (the convergence step's per-line exclusion of the knocked-out
-/// lines' tried edges — a triple forbids **that line** from exiting
-/// through the rectangle's edge, the edge stays open to the others).
+/// (a triple forbids **that line** from exiting through the rectangle's
+/// edge, the edge stays open to the others — the per-line exclusion of
+/// the knocked-out lines' tried edges the pinned convergence rounds
+/// apply; [`super::ripup`] threads it through [`super::route_line`]
+/// directly, the repair passes none).
 /// Returns the results **in the input order** of `lines`, plus one
 /// [`super::PortChoice`] per routable line (the port edges the route landed
 /// on).
@@ -804,47 +563,16 @@ pub(crate) fn route_pass(
     lines: &[Line],
     pins: Option<&[PortChoice]>,
     banned: &[(u32, u32, usize)],
-    promote: &[u32],
     frozen: &[(u32, Vec<egui::Pos2>)],
 ) -> (Vec<RoutedLine>, Vec<PortChoice>) {
     #[cfg(test)]
     super::stats::note_pass();
-    let mut by_id: Vec<&Rectangle> = squares.iter().collect();
-    by_id.sort_by_key(|r| r.id);
-    // The routing order: shortest center-to-center distance first, then
+    // The routing order (the one shared with the rip-up free phase —
+    // [`base_order_of`]): shortest center-to-center distance first, then
     // the lines' endpoint-rect geometry (the pure-geometry discriminator
     // — a relabeling of the line ids ties only true twins, rule 10),
     // then the line id (the deterministic priority the user confirmed).
-    // The `promote` ids route **first** (before every other line, in the
-    // same order among themselves): the retry of a pass that dashed
-    // lines sends its knocked-out lines to the front, so they route
-    // before the other lines wall them in (the geometry, not an input,
-    // decides which lines those are — rule 10).
-    let dist_sq = |l: &Line| match (find_center(&by_id, l.from), find_center(&by_id, l.to)) {
-        (Some(p), Some(q)) => (p.x - q.x).powi(2) + (p.y - q.y).powi(2),
-        _ => f32::MAX,
-    };
-    let rect_key = |id: u32| -> RectKey {
-        by_id
-            .binary_search_by(|r| r.id.cmp(&id))
-            .map(|i| rect_geom_key(by_id[i]))
-            .unwrap_or(NO_RECT_KEY)
-    };
-    let mut order: Vec<&Line> = lines
-        .iter()
-        .filter(|l| layout.ports_of(l.id).is_some())
-        .collect();
-    order.sort_by(|a, b| {
-        usize::from(!promote.contains(&a.id))
-            .cmp(&usize::from(!promote.contains(&b.id)))
-            .then(
-                dist_sq(a)
-                    .total_cmp(&dist_sq(b))
-                    .then(key_cmp(&rect_key(a.from), &rect_key(b.from)))
-                    .then(key_cmp(&rect_key(a.to), &rect_key(b.to)))
-                    .then(a.id.cmp(&b.id)),
-            )
-    });
+    let order = base_order_of(layout, squares, lines);
     // The frozen routes (the final routes of the components routed
     // before this one in [`route_all`]) seed the obstacle set: they bind
     // their clearance like any routed line (the crossing-line detours),
@@ -859,9 +587,13 @@ pub(crate) fn route_pass(
     let mut rule15_table: Vec<Rule15Bend> = Vec::new();
     let mut results: Vec<RoutedLine> = Vec::with_capacity(order.len());
     let mut choices: Vec<PortChoice> = Vec::new();
-    for line in order {
-        // Safety: filtered by `ports_of` above.
-        let ports = layout.ports_of(line.id).expect("filtered above");
+    for id in order {
+        let line = lines
+            .iter()
+            .find(|l| l.id == id)
+            .expect("the base order is built from the lines");
+        // Safety: [`base_order_of`] filters the lines without ports.
+        let ports = layout.ports_of(id).expect("filtered there");
         let obs = Obstacles::new(squares, &routed_obs, &rule15_table, frozen.len());
         // The cycle-breaking pin: the edge pair the line must connect
         // through (None in the ordinary passes).

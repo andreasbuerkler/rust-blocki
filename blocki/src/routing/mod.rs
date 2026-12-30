@@ -5,8 +5,9 @@
 //! no bends near rectangle edges, deterministic shortest paths, evenly
 //! spaced ports on shared edges, the parallel-line spacing preserved
 //! through same-direction bends, routing independent of the routing
-//! order, unroutable fallback) — the user-confirmed
-//! **rule 1–15** of [REQUIREMENTS.md → Routing
+//! order, the simple path that never crosses or touches itself,
+//! unroutable fallback) — the user-confirmed **rule 1–16** of
+//! [REQUIREMENTS.md → Routing
 //! rules](../../doc/REQUIREMENTS.md#routing-rules).
 //!
 //! The routing is a pure, deterministic function of the geometry — the
@@ -24,7 +25,7 @@
 //! the crossing-line detours), never any search state, so a far-away
 //! component never moves another's routes (locality — a component's
 //! picture is a pure function of its own geometry plus the geometry that
-//! physically binds it, rule 10). It runs in passes:
+//! physically binds it, rule 10). It runs in phases:
 //!
 //! 1. **Ports** ([`PortLayout`]): every line gets a candidate port on
 //!    *every* edge of *both* of its endpoint rectangles — the ports on a
@@ -35,9 +36,7 @@
 //!    sharing an edge leave through evenly spaced slots (equal bundle
 //!    spacing at the ports).
 //!
-//! 2. **Routing** (`route_line` / `route_all`): the lines are routed one
-//!    by one in a fixed deterministic order (shortest center-to-center
-//!    distance first, ties by line id). Each line is routed with **A\***
+//! 2. **Routing** (`route_line`): each line is routed with **A\***
 //!    over a sparse orthogonal candidate grid (the rectangle edges
 //!    inflated by [`RECT_CLEARANCE`], the port stub tips, the
 //!    coordinates of the already-routed lines ± [`LINE_CLEARANCE`], and
@@ -100,63 +99,78 @@
 //!    pair and lowest lower-bound first, with pruning); the cheapest
 //!    feasible route wins.
 //!
-//! 3. **The dashed-line retry** (the recovery step of [`route_all`]): a
-//!    pass whose greedy order **walls a line in** — every combo sealed by
-//!    the lines routed before it — dashes it. The pass is then re-run with
-//!    the dashed lines routed **first** (before the walls exist) and the
-//!    retry cascades: each retry's own dashed lines join the promoted
-//!    front (bounded by the line count, the promoted set only grows —
-//!    and a retry that promotes **nothing new** is skipped: [`route_pass`]
-//!    is a pure function of its inputs and the promote vector is its only
-//!    changing one, so the re-run would repeat the previous retry
-//!    bit-identically). The
-//!    result with the fewest dashed lines stands (ties keep the earlier
-//!    pass). The promoted lines are the geometry's own dashed lines —
-//!    never an input (rule 10); a pass with no dashed lines pays nothing.
+//! 3. **The rip-up loop** ([`route_component`] →
+//!    [`route_component_ripup`], `ripup.rs`): the component's lines
+//!    route one by one in the canonical geometry order — shortest
+//!    center-to-center distance first, then the endpoint-rect geometry
+//!    keys, then the line id (the base order). A line that comes back
+//!    **unroutable** (every combo sealed by the lines routed before it)
+//!    or routes with a rule-15 **departure** is a **conflict**: the
+//!    blocker is identified within a bounded probe budget
+//!    ([`BLOCKER_PROBE_CAP`] candidates, ranked geometry-first —
+//!    [`unroutable_blockers`]'s corridor scan over the failed line's
+//!    top combos' stub tips, [`departing_partners`]'s coupled pairs for
+//!    a departure), and the winner R at order position j with the
+//!    conflict line L at k > j triggers the **undo-and-swap**: the
+//!    routing is undone in reverse down to R (R and everything after it
+//!    become unrouted), R and L swap places in the order, and routing
+//!    resumes forward from j — new conflicts apply the same mechanism
+//!    recursively. A **swap-pair memory** guard (a swapped pair never
+//!    swaps again) prevents the ping-pong; **pinned** lines (the
+//!    canonicalization phase's pins) read **blocker-less** — the pin,
+//!    not the learned order, caused their conflict. The swap budget is
+//!    [`ripup_cap`] (4 swaps per line, floor 4); every completed
+//!    forward pass feeds the acceptance (item 5).
 //!
-//! 4. **Rule-12 re-spacing** (`respread_uneven_edges`): the slots are
-//!    spaced among all the lines that *could* land on an edge, so an
-//!    edge whose slots not every candidate used comes out unevenly
-//!    spaced for the lines actually **connected** to it. After each
-//!    pass, every such edge is found and its connected lines re-spaced
-//!    to the canonical `(rank + 1) / (n + 1)` fractions (equal gaps and
-//!    equal end margins — a lone connected line at the edge midpoint;
-//!    order along the edge kept), and everything is re-routed —
-//!    repeated until the spacing is stable or [`MAX_ROUTING_PASSES`] is
-//!    reached.
+//! 4. **Canonicalization** (`ripup.rs`, only when the best is
+//!    non-canonical or dep-carrying): a bounded fixed point
+//!    ([`MAX_CANON_ROUNDS`] rounds) — the **last completed free
+//!    pass's** choices are re-spaced on a working-layout clone
+//!    ([`respread_uneven_edges`] — the lines **connected** to an uneven
+//!    edge move to the canonical `(rank + 1) / (n + 1)` fractions,
+//!    equal gaps and equal end margins, order along the edge kept) and
+//!    the free phase re-runs from the learned order. A repeating choice
+//!    vector (the free dynamics cycle without a fixed point) hands over
+//!    to the **pinned rounds** ([`MAX_CONVERGENCE_ROUNDS`]: lines
+//!    pinned to the respread canonical edge pairs via [`route_line`]'s
+//!    pin, the knocked-out lines' tried (line, rectangle, edge)
+//!    triples banned for them alone, the rounds stopping at the first
+//!    **canonical** output — a standing departure goes to the tail);
+//!    the pinned rounds also run as an **epilogue** when the loop ends
+//!    without any repeat and the best is still imperfect.
 //!
-//! 5. **Convergence** (the cycle-breaking step of [`route_all`]): the
-//!    re-spacing moves ports, which can flip a line's cheapest edge and
-//!    change the groups — a scene whose spacing keeps flip-flopping has
-//!    no fixed point. When a pass's edge choices repeat an earlier
-//!    pass's, [`route_all`] alternates **pinned** rounds (every line
-//!    pinned to its group's canonical ports) with **free** rounds, and
-//!    bans the (line, rectangle, edge) triples of the lines a pinned
-//!    round knocked out — those lines re-route over another edge instead
-//!    of re-joining the contested one; the bans are scoped to the
-//!    knocked-out line, so the contested edges stay open to the other
-//!    lines. The rounds repeat until one output holds rule 12 (bounded
-//!    by [`CONVERGENCE_ROUNDS`], deterministic). The same rounds run as
-//!    an **epilogue** after the pass loop when the loop ended without
-//!    any repeat — the free dynamics *wandered* (or settled on a
-//!    non-canonical fixed point) — and the best is not canonical: the
-//!    pinned dynamics then still get their chance to surface the
-//!    canonical arrangement the acceptance prefers.
+//! 5. **Acceptance** ([`consider`]): every completed pass's and round's
+//!    output is a candidate for the returned result, ranked by rule-12
+//!    canonical spacing first (a canonical result is never displaced by
+//!    a non-canonical one), then — among canonical results — by the
+//!    dashed-line count, then by the rule-15 departure count
+//!    ([`rule15_departures_of`]), then by the total length. Only a
+//!    **strict** improvement replaces the best — the whole selection is
+//!    deterministic.
 //!
-//! 6. **Acceptance & repair** ([`consider`], [`repair_pass`]): every
-//!    pass's and round's output is a candidate for the returned result,
-//!    ranked by rule-12 canonical spacing first (a canonical result is
-//!    never displaced by a non-canonical one), then — among canonical
-//!    results — by the dashed-line count, then by the total length. When
-//!    the best is still imperfect (fully routed but non-canonical, or
-//!    canonical but dashing lines), or the best still carries a rule-15
-//!    departure, a bounded **repair** re-pins pairs of lines — the pairs
-//!    sharing a group of the best fully-routed configuration, then the
-//!    pairs carrying the departure (candidates in the router's own
-//!    trial-bound order, the budget sliced per pair so one pair cannot
-//!    starve the others), re-routes them on the re-spaced board, and
-//!    takes the first fully-routed canonical candidate it finds
-//!    ([`REPAIR_BUDGET`], deterministic, no randomness).
+//! 6. **Dep-removal repair** ([`repair_pass`], `repair.rs`): fires
+//!    only when the dynamics **struggled** — the best carries dashed
+//!    lines, is non-canonical, or still has a rule-15 departure
+//!    (`splits > 0`) — the bounded repair re-pins pairs of lines of the
+//!    best fully-routed configuration (the shared-`(rectangle, edge)`
+//!    groups, then the departing pairs; the budget sliced per pair so
+//!    one pair cannot starve the others, [`REPAIR_BUDGET`]), and a
+//!    dep-standing fully-routed best gets the `dep_only` **second
+//!    pass** from the dep picture's **own** choices
+//!    ([`REPAIR_BUDGET_DEP_PASS`]) — kept because departure-driven
+//!    swaps alone could not clear every departure (measured). A
+//!    canonical, dep-free best pays nothing.
+//!
+//! The per-component driver is the **cacheable driver**
+//! (`route_all_cached` + `cache.rs`): each component's cache entry
+//! (inside [`ComponentRouteCache`]) carries the component's effective
+//! inputs (the quantized scene rects, the component's lines, the frozen
+//! routes), its routes and the **learned order** the free phase
+//! converged on — a warm hit (bit-identical effective inputs) costs
+//! **zero router work** and returns bit-identical routes **and** the
+//! same learned order (exact memoization; nearest-neighbor order
+//! seeding across changed inputs is deliberately rejected — rule 10:
+//! the routes must stay a pure function of the geometry).
 //!
 //! A line whose every edge pair fails is **unroutable**
 //! ([`RoutedLine::path`] is `None`): the app draws it as a dashed
@@ -206,6 +220,7 @@ mod astar;
 mod cache;
 mod canonical;
 mod centering;
+mod conflict;
 mod consts;
 mod geometry;
 mod grid;
@@ -213,6 +228,7 @@ mod obstacles;
 mod pipeline;
 mod ports;
 mod repair;
+mod ripup;
 mod route;
 mod rule15;
 mod spacing;
@@ -236,6 +252,7 @@ pub(crate) use canonical::{
     rect_geom_key,
 };
 pub(crate) use centering::{center_bends, is_centered};
+pub(crate) use conflict::{BLOCKER_PROBE_CAP, TOP_COMBOS, departing_partners, unroutable_blockers};
 pub(crate) use consts::{
     ASTAR_BEND_SCALE, ASTAR_SPLIT_WEIGHT, BEND_VIOLATION_WEIGHT, EPS, LINE_CLEARANCE,
     MIN_BEND_DIST, RECT_CLEARANCE, STUB,
@@ -249,10 +266,14 @@ pub(crate) use grid::{Grid, Key};
 pub(crate) use obstacles::{Obstacles, clearance_to, seg_poly_clear};
 pub(crate) use ports::{LinePorts, Port, PortChoice, PortLayout, edge_normal, fraction_along};
 pub(crate) use pipeline::{
-    CONVERGENCE_ROUNDS, MAX_ROUTING_PASSES, RouteBest, consider, find_center, line_components,
-    route_all, route_all_cached, route_component, route_pass,
+    RouteBest, consider, find_center, line_components, route_all, route_all_cached,
+    route_component, route_pass,
 };
 pub(crate) use repair::{REPAIR_BUDGET, REPAIR_BUDGET_DEP_PASS, repair_pass};
+pub(crate) use ripup::{
+    MAX_CANON_ROUNDS, MAX_CONVERGENCE_ROUNDS, RIPUPS_PER_LINE, RipupReport, ripup_cap,
+    route_component_ripup, route_component_ripup_with_report,
+};
 pub(crate) use route::{
     facing_pair, merge_collinear, path_valid, route_combo, route_combos, route_line,
 };
@@ -264,6 +285,129 @@ pub(crate) use rule15::{
 };
 pub(crate) use spacing::{respread_uneven_edges, rule12_holds};
 
+/// Test-only timing buckets: where the routing's wall-clock goes, in
+/// nanoseconds, per named hot spot. Thread-local, reset/get like
+/// [`stats`]; the `#[ignore]`d drag-timing harness in `routing_tests.rs`
+/// prints them. Production builds compile all of this away (every
+/// instrumentation point is `#[cfg(test)]`). The buckets **nest** by
+/// design (a [`RouteLine`] total contains the grid/A\*/validation
+/// buckets below it) — the harness reports them as-is.
+#[cfg(test)]
+pub(crate) mod time {
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    /// The instrumented hot spots (the names the harness prints).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Bucket {
+        /// [`Grid::new`](super::grid::Grid::new) — the per-combo grid
+        /// build with its per-node passability loop.
+        GridNew,
+        /// The A\* search body ([`astar`](super::astar::astar)).
+        Astar,
+        /// [`Obstacles::new`](super::obstacles::Obstacles::new) — the
+        /// per-line segment flattening + edge-ports build.
+        ObstaclesNew,
+        /// [`prefix_state`](super::ripup::prefix_state) — the probe
+        /// path's from-scratch prefix rebuild.
+        PrefixState,
+        /// The finished-path validation (`path_valid` +
+        /// `path_rule15_ok`, the centering gate's re-checks included).
+        Validate,
+        /// [`Obstacles::seg_clear`] — the per-ray obstacle test.
+        SegClear,
+        /// [`Obstacles::point_clear`] — the grid's per-node passability
+        /// (inside [`Bucket::GridNew`]).
+        PointClear,
+        /// The rule-15 verdict calls inside A\* (bend placement +
+        /// terminus).
+        Rule15,
+        /// The [`hop_simple`](super::geometry::hop_simple) calls inside
+        /// A\* (rule 16).
+        HopSimple,
+        /// [`route_line`](super::route::route_line) total (nests the
+        /// buckets above).
+        RouteLine,
+    }
+
+    const N: usize = 10;
+    const IDX: [Bucket; N] = [
+        Bucket::GridNew,
+        Bucket::Astar,
+        Bucket::ObstaclesNew,
+        Bucket::PrefixState,
+        Bucket::Validate,
+        Bucket::SegClear,
+        Bucket::PointClear,
+        Bucket::Rule15,
+        Bucket::HopSimple,
+        Bucket::RouteLine,
+    ];
+
+    thread_local! {
+        static NS: [Cell<u128>; N] = const {
+            [
+                Cell::new(0),
+                Cell::new(0),
+                Cell::new(0),
+                Cell::new(0),
+                Cell::new(0),
+                Cell::new(0),
+                Cell::new(0),
+                Cell::new(0),
+                Cell::new(0),
+                Cell::new(0),
+            ]
+        };
+    }
+
+    fn idx(b: Bucket) -> usize {
+        IDX.iter().position(|&x| x == b).expect("known bucket")
+    }
+
+    /// Reset all buckets (the start of a timing run).
+    pub(crate) fn reset() {
+        NS.with(|ns| {
+            for c in ns {
+                c.set(0);
+            }
+        });
+    }
+
+    /// The accumulated nanoseconds per bucket, in [`Bucket`] order.
+    pub(crate) fn get() -> [u128; N] {
+        NS.with(|ns| {
+            let mut out = [0_u128; N];
+            for (i, c) in ns.iter().enumerate() {
+                out[i] = c.get();
+            }
+            out
+        })
+    }
+
+    /// A stop-watch adding its elapsed time to its bucket on drop.
+    pub(crate) struct Timer {
+        bucket: Bucket,
+        start: Instant,
+    }
+
+    impl Timer {
+        pub(crate) fn new(bucket: Bucket) -> Self {
+            Self {
+                bucket,
+                start: Instant::now(),
+            }
+        }
+    }
+
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            let elapsed = self.start.elapsed().as_nanos();
+            NS.with(|cells| cells[idx(self.bucket)].set(cells[idx(self.bucket)].get() + elapsed));
+        }
+    }
+}
+
 /// Test-only work counters: how much routing work a call costs, in
 /// calls (not microseconds — deterministic, no wall-clock flakiness).
 /// Thread-local, so parallel tests never mix their counts; the budget
@@ -273,6 +417,8 @@ pub(crate) use spacing::{respread_uneven_edges, rule12_holds};
 #[cfg(test)]
 pub(crate) mod stats {
     use std::cell::Cell;
+    use std::cell::RefCell;
+    use std::collections::HashSet;
 
     thread_local! {
         /// The [`route_pass`] calls since the last [`stats::reset`].
@@ -281,13 +427,51 @@ pub(crate) mod stats {
         static LINES: Cell<u64> = const { Cell::new(0) };
         /// The A\* searches since the last [`stats::reset`].
         static ASTARS: Cell<u64> = const { Cell::new(0) };
+        /// The [`route_combo`](super::route::route_combo) calls.
+        static COMBOS: Cell<u64> = const { Cell::new(0) };
+        /// The combo calls whose input fingerprint was already seen in
+        /// this run (the memoization opportunity — an estimate: the
+        /// fingerprint is a hash, collisions would overcount).
+        static COMBO_REPEATS: Cell<u64> = const { Cell::new(0) };
+        /// The [`Grid::new`](super::grid::Grid::new) builds.
+        static GRID_BUILDS: Cell<u64> = const { Cell::new(0) };
+        /// The grid nodes built (xs × ys per grid).
+        static GRID_NODES: Cell<u64> = const { Cell::new(0) };
+        /// The weighted (phase-2) `route_combos` calls.
+        static PHASE2: Cell<u64> = const { Cell::new(0) };
+        /// The A\* state expansions (pops past the closed check).
+        static EXPANSIONS: Cell<u64> = const { Cell::new(0) };
+        /// The walk segments built by the per-expansion chain walks.
+        static WALK_SEGS: Cell<u64> = const { Cell::new(0) };
+        /// The combo input fingerprints seen since the last reset.
+        static FINGERS: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+        /// The `seg_clear` calls.
+        static SEGCLEARS: Cell<u64> = const { Cell::new(0) };
+        /// The `point_clear` calls.
+        static POINTCLEARS: Cell<u64> = const { Cell::new(0) };
+        /// The rule-15 verdict calls inside A\*.
+        static RULE15S: Cell<u64> = const { Cell::new(0) };
+        /// The `hop_simple` calls inside A\*.
+        static HOPS: Cell<u64> = const { Cell::new(0) };
     }
 
-    /// Reset all three counters (the start of a budget test).
+    /// Reset all counters (the start of a budget test).
     pub(crate) fn reset() {
         PASSES.with(|c| c.set(0));
         LINES.with(|c| c.set(0));
         ASTARS.with(|c| c.set(0));
+        COMBOS.with(|c| c.set(0));
+        COMBO_REPEATS.with(|c| c.set(0));
+        GRID_BUILDS.with(|c| c.set(0));
+        GRID_NODES.with(|c| c.set(0));
+        PHASE2.with(|c| c.set(0));
+        EXPANSIONS.with(|c| c.set(0));
+        WALK_SEGS.with(|c| c.set(0));
+        SEGCLEARS.with(|c| c.set(0));
+        POINTCLEARS.with(|c| c.set(0));
+        RULE15S.with(|c| c.set(0));
+        HOPS.with(|c| c.set(0));
+        FINGERS.with(|f| f.borrow_mut().clear());
     }
 
     /// The current counts: `(route_pass, route_line, astar)` calls.
@@ -309,6 +493,67 @@ pub(crate) mod stats {
 
     pub(crate) fn note_astar() {
         ASTARS.with(|c| c.set(c.get() + 1));
+    }
+
+    /// The measurement counters: `(combos, combo_repeats, grid_builds,
+    /// grid_nodes, phase2, expansions, walk_segs, seg_clears,
+    /// point_clears, rule15s, hops)`.
+    pub(crate) fn get_extra() -> [u64; 11] {
+        [
+            COMBOS.with(|c| c.get()),
+            COMBO_REPEATS.with(|c| c.get()),
+            GRID_BUILDS.with(|c| c.get()),
+            GRID_NODES.with(|c| c.get()),
+            PHASE2.with(|c| c.get()),
+            EXPANSIONS.with(|c| c.get()),
+            WALK_SEGS.with(|c| c.get()),
+            SEGCLEARS.with(|c| c.get()),
+            POINTCLEARS.with(|c| c.get()),
+            RULE15S.with(|c| c.get()),
+            HOPS.with(|c| c.get()),
+        ]
+    }
+
+    /// Note one `seg_clear` / `point_clear` / rule-15 verdict /
+    /// `hop_simple` call (the fine-grained A\* breakdown).
+    pub(crate) fn note_seg_clear() {
+        SEGCLEARS.with(|c| c.set(c.get() + 1));
+    }
+    pub(crate) fn note_point_clear() {
+        POINTCLEARS.with(|c| c.set(c.get() + 1));
+    }
+    pub(crate) fn note_rule15() {
+        RULE15S.with(|c| c.set(c.get() + 1));
+    }
+    pub(crate) fn note_hop() {
+        HOPS.with(|c| c.set(c.get() + 1));
+    }
+
+    /// Note one `route_combo` call with its input fingerprint (the
+    /// repeat estimate).
+    pub(crate) fn note_combo(fingerprint: u64) {
+        COMBOS.with(|c| c.set(c.get() + 1));
+        let repeated = FINGERS.with(|f| !f.borrow_mut().insert(fingerprint));
+        if repeated {
+            COMBO_REPEATS.with(|c| c.set(c.get() + 1));
+        }
+    }
+
+    /// Note one `Grid::new` build with its node count.
+    pub(crate) fn note_grid(nodes: usize) {
+        GRID_BUILDS.with(|c| c.set(c.get() + 1));
+        GRID_NODES.with(|c| c.set(c.get() + nodes as u64));
+    }
+
+    /// Note one weighted (phase-2) `route_combos` call.
+    pub(crate) fn note_phase2() {
+        PHASE2.with(|c| c.set(c.get() + 1));
+    }
+
+    /// Note one A\* state expansion with its walk length.
+    pub(crate) fn note_expansion(walk_segs: usize) {
+        EXPANSIONS.with(|c| c.set(c.get() + 1));
+        WALK_SEGS.with(|c| c.set(c.get() + walk_segs as u64));
     }
 }
 

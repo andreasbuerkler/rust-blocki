@@ -53,6 +53,23 @@ pub(crate) struct Obstacles<'a> {
     /// The routed polylines flattened into their segments, each with
     /// its AABB — the [`seg_clear`] pre-filter (see there).
     segs: Vec<RoutedSeg>,
+    /// The uniform-grid bucket index over [`segs`] (built once in
+    /// [`new`]): a `cols`×`rows` grid of cells of size
+    /// [`LINE_CLEARANCE`] tiling the segment AABBs' extent inflated by
+    /// one cell, the origin `(ox, oy)` the inflated min corner;
+    /// `buckets[cy * cols + cx]` holds the indices of the segments
+    /// whose AABBs overlap cell `(cx, cy)`. [`for_each_nearby`]
+    /// queries it — the index only **narrows the scan**, the
+    /// per-segment tests are unchanged (the safety argument lives
+    /// there). Degenerate: `cols * rows == 1` (an extent too large for
+    /// the cap, or a single segment) makes the index scan-all; empty
+    /// `segs` leaves `buckets` empty (the queries return nothing).
+    cols: usize,
+    rows: usize,
+    /// The grid origin — the min corner of the (inflated) extent.
+    ox: f32,
+    oy: f32,
+    buckets: Vec<Vec<u32>>,
     /// The number of **leading** `routed` entries that are frozen
     /// carryover routes — the final routes of the components routed
     /// before this one in [`super::route_all`]. They bind their clearance and
@@ -97,6 +114,8 @@ impl<'a> Obstacles<'a> {
         bends: &'a [Rule15Bend],
         frozen: usize,
     ) -> Self {
+        #[cfg(test)]
+        let _timer = super::time::Timer::new(super::time::Bucket::ObstaclesNew);
         let mut segs = Vec::new();
         for (id, poly) in routed {
             for w in poly.windows(2) {
@@ -112,6 +131,43 @@ impl<'a> Obstacles<'a> {
                 });
             }
         }
+        // The uniform-grid bucket index over segs (see the field docs):
+        // the cell size is the line clearance, the extent the segment
+        // AABBs inflated by one cell; an extent needing more than
+        // GRID_MAX cells per axis degenerates to a single cell covering
+        // everything (scan-all — the index only narrows the queries,
+        // correctness is unaffected).
+        const GRID_MAX: usize = 128;
+        let (cols, rows, ox, oy) = if segs.is_empty() {
+            (0, 0, 0.0, 0.0)
+        } else {
+            let (mut minx, mut miny) = (f32::INFINITY, f32::INFINITY);
+            let (mut maxx, mut maxy) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for s in &segs {
+                minx = minx.min(s.x0);
+                miny = miny.min(s.y0);
+                maxx = maxx.max(s.x1);
+                maxy = maxy.max(s.y1);
+            }
+            let (ox, oy) = (minx - LINE_CLEARANCE, miny - LINE_CLEARANCE);
+            let cols = ((((maxx + LINE_CLEARANCE) - ox) / LINE_CLEARANCE).ceil() as usize).max(1);
+            let rows = ((((maxy + LINE_CLEARANCE) - oy) / LINE_CLEARANCE).ceil() as usize).max(1);
+            if cols > GRID_MAX || rows > GRID_MAX {
+                (1, 1, ox, oy)
+            } else {
+                (cols, rows, ox, oy)
+            }
+        };
+        let mut buckets = vec![Vec::new(); cols * rows];
+        for (idx, s) in segs.iter().enumerate() {
+            let (cx0, cx1) = (cell_of(s.x0, ox, cols), cell_of(s.x1, ox, cols));
+            let (cy0, cy1) = (cell_of(s.y0, oy, rows), cell_of(s.y1, oy, rows));
+            for cy in cy0..=cy1 {
+                for cx in cx0..=cx1 {
+                    buckets[cy * cols + cx].push(idx as u32);
+                }
+            }
+        }
         let edge_ports =
             super::rule15::edge_ports_of(routed.iter().map(|(_, poly)| poly.as_slice()), rects);
         Self {
@@ -120,6 +176,11 @@ impl<'a> Obstacles<'a> {
             bends,
             edge_ports,
             segs,
+            cols,
+            rows,
+            ox,
+            oy,
+            buckets,
             frozen,
         }
     }
@@ -159,7 +220,19 @@ impl<'a> Obstacles<'a> {
     /// away from every routed polyline, except the **same-bundle** lines
     /// `exempt` ([`Obstacles::bundle_mates`]), which keep [`clearance_to`]
     /// instead (rule 5 waived, rule 4's no-crossing/no-touching binding).
+    ///
+    /// The routed-segment scan runs **flat** over [`segs`] rather than
+    /// through the uniform-grid index [`point_clear`] queries: measured
+    /// on the dense 13-line scene, the grid's per-query overhead plus
+    /// the long-ray fallbacks (a fifth of the hop tests span enough
+    /// cells to scan everything anyway) cost more than the flat
+    /// prefilter scan at these segment counts (~22 on average) — the
+    /// index pays off for point queries only.
     pub(crate) fn seg_clear(&self, p: egui::Pos2, q: egui::Pos2, exempt: &[u32]) -> bool {
+        #[cfg(test)]
+        let _timer = super::time::Timer::new(super::time::Bucket::SegClear);
+        #[cfg(test)]
+        super::stats::note_seg_clear();
         // The rectangles: the separating-axis prefilter first — a gap
         // of at least the clearance between the hop's AABB and the rect
         // on either axis proves the Euclidean distance ≥ the clearance
@@ -182,6 +255,8 @@ impl<'a> Obstacles<'a> {
         // segments at least that far apart (the Euclidean distance is
         // never smaller than the axis gaps), so the pruned pairs are
         // exactly the clear ones and the test result is unchanged.
+        // Flat on purpose — the measurement behind it lives in the
+        // method docs.
         self.segs.iter().all(|s| {
             let gap_x = (s.x0 - hx1).max(hx0 - s.x1);
             let gap_y = (s.y0 - hy1).max(hy0 - s.y1);
@@ -206,6 +281,10 @@ impl<'a> Obstacles<'a> {
     /// both axes), so the exact distance test only runs on the pairs that
     /// can matter — the result is unchanged.
     pub(crate) fn point_clear(&self, p: egui::Pos2, exempt: &[u32]) -> bool {
+        #[cfg(test)]
+        let _timer = super::time::Timer::new(super::time::Bucket::PointClear);
+        #[cfg(test)]
+        super::stats::note_point_clear();
         if self
             .rects
             .iter()
@@ -213,13 +292,81 @@ impl<'a> Obstacles<'a> {
         {
             return false;
         }
-        self.segs.iter().all(|s| {
+        // The same uniform-grid narrowing as [`seg_clear`]: the point's
+        // box inflated by LINE_CLEARANCE + 2 * EPS, the visited
+        // segments running the existing prefilter + exact test
+        // verbatim (the safety argument lives in
+        // [`for_each_nearby`]).
+        let infl = LINE_CLEARANCE + 2.0 * EPS;
+        self.for_each_nearby(p.x - infl, p.y - infl, p.x + infl, p.y + infl, &mut |idx| {
+            let s = &self.segs[idx as usize];
             let gap_x = (s.x0 - p.x).max(p.x - s.x1);
             let gap_y = (s.y0 - p.y).max(p.y - s.y1);
             let clearance = clearance_to(s.id, exempt);
             gap_x.max(gap_y) >= clearance - EPS
                 || crate::model::point_segment_distance(p, s.a, s.b) >= clearance - EPS
         })
+    }
+
+    /// Calls `f` with the indices of the segments registered in the
+    /// cells overlapping the query box `(x0, y0)–(x1, y1)`, stopping
+    /// early when `f` returns `false` (the `all`-style short-circuit
+    /// the [`seg_clear`]/[`point_clear`] scans had). The caller must
+    /// pass the query box **inflated by `LINE_CLEARANCE + 2 * EPS`**
+    /// on both axes (both call sites do).
+    ///
+    /// Safety (the exactness argument): a segment is skipped only
+    /// when its raw AABB is disjoint from the query box inflated by
+    /// `LINE_CLEARANCE + 2 * EPS` on either axis. The existing
+    /// per-segment prefilter runs the exact test only when both axis
+    /// gaps are `< clearance - EPS` with `clearance ≤ LINE_CLEARANCE`
+    /// ([`clearance_to`]) — so any segment the existing code would
+    /// exact-test has its AABB overlapping the query box inflated by
+    /// `LINE_CLEARANCE` (hence by `LINE_CLEARANCE + 2 * EPS`), hence
+    /// registered in an overlapped cell, hence visited: the
+    /// registration range of an overlapping AABB and the (monotone,
+    /// clamped) cell range of the box always intersect — see
+    /// [`cell_of`]. Segments visited extra (AABB overlaps the
+    /// inflated box but the existing prefilter would skip them) fall
+    /// through to the existing gap prefilter + exact test unchanged.
+    /// The visited set is a superset of the exact-tested set and each
+    /// visit runs the identical existing test → the result is
+    /// bit-identical; duplicates across cells are harmless (the test
+    /// is a pure function of the segment). When the box covers more
+    /// cells than there are segments (long hops/rays), `f` runs over
+    /// all indices instead.
+    fn for_each_nearby(
+        &self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        mut f: impl FnMut(u32) -> bool,
+    ) -> bool {
+        if self.buckets.is_empty() {
+            return true;
+        }
+        let (cx0, cx1) = (cell_of(x0, self.ox, self.cols), cell_of(x1, self.ox, self.cols));
+        let (cy0, cy1) = (cell_of(y0, self.oy, self.rows), cell_of(y1, self.oy, self.rows));
+        if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) > self.segs.len() {
+            for idx in 0..self.segs.len() as u32 {
+                if !f(idx) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for cy in cy0..=cy1 {
+            let row = &self.buckets[cy * self.cols..][..self.cols];
+            for cx in cx0..=cx1 {
+                for &idx in &row[cx] {
+                    if !f(idx) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// True when the **stub** of the port `port` (the fixed segment from
@@ -254,6 +401,24 @@ impl<'a> Obstacles<'a> {
 pub(crate) fn seg_poly_clear(p: egui::Pos2, q: egui::Pos2, poly: &[egui::Pos2], clearance: f32) -> bool {
     poly.windows(2)
         .all(|w| seg_seg_distance(p, q, w[0], w[1]) >= clearance - EPS)
+}
+
+/// The grid cell a coordinate falls in: `floor((v - o) / cell)`
+/// clamped to `[0, n - 1]`. The clamp is monotone and only catches
+/// boundary/out-of-grid coordinates (the grid covers every registered
+/// AABB by construction), so the cell range of a query box and the
+/// registration range of an AABB overlapping it always intersect —
+/// the invariant [`Obstacles::for_each_nearby`]'s safety argument
+/// rests on.
+fn cell_of(v: f32, o: f32, n: usize) -> usize {
+    let c = ((v - o) / LINE_CLEARANCE).floor();
+    if c <= 0.0 {
+        0
+    } else if c >= (n - 1) as f32 {
+        n - 1
+    } else {
+        c as usize
+    }
 }
 
 /// The clearance a hop keeps to the routed line `id`: [`LINE_CLEARANCE`]

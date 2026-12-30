@@ -68,6 +68,7 @@ pub(crate) fn turn_sign(u: (f32, f32), v: (f32, f32)) -> f32 {
 /// and the rule-15 verdict agree. Built once per routed line (the
 /// obstacle set only grows), so the rule-15 checks read a flat table
 /// instead of re-walking every routed polyline.
+#[derive(Clone)]
 pub(crate) struct Rule15Bend {
     /// The bend point (the polyline's interior vertex).
     pub(crate) point: egui::Pos2,

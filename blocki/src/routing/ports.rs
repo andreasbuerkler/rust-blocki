@@ -90,6 +90,7 @@ struct SlotPort {
 /// A line whose endpoint rectangle is missing from `squares` gets `None`
 /// (the line is skipped — the same contract the old `LineEndpointLayout`
 /// had).
+#[derive(Clone)]
 pub(crate) struct PortLayout {
     /// The resolved ports per line, sorted by line id — the
     /// O(log L) [`PortLayout::ports_of`] lookup.
@@ -211,7 +212,7 @@ fn slot_port(slots: &[SlotPort], line_id: u32) -> Option<Port> {
 /// One routable line's chosen port edges — the edges of the `from` and
 /// the `to` rectangle the route actually connects to (the grouping
 /// input of [`super::respread_uneven_edges`], rule 12).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PortChoice {
     /// The line's id.
     pub(crate) line_id: u32,
