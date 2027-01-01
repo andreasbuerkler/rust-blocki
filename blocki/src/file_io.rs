@@ -5,11 +5,14 @@
 //!
 //! The `FileIo` class owns no editing state: `save` borrows the
 //! `ImageView` read-only (its document + raster size, via
-//! `ImageView::save_inputs`), and `load` borrows it mutably and applies
-//! the parsed result through `ImageView::apply_load` (the "a load
-//! replaces the image" state surgery stays inside the class that owns
-//! that state). The app shell holds both classes and routes the Save/Load
-//! button clicks (the `Buttons` class's `IoAction`) to the right method.
+//! `ImageView::save_inputs`, and the adopted routing when it matches the
+//! geometry, via `ImageView::save_routes` — the saved file's polylines
+//! ride the worker's result with zero routing work), and `load` borrows
+//! it mutably and applies the parsed result through
+//! `ImageView::apply_load` (the "a load replaces the image" state
+//! surgery stays inside the class that owns that state). The app shell
+//! holds both classes and routes the Save/Load button clicks (the
+//! `Buttons` class's `IoAction`) to the right method.
 //!
 //! The saved-file format items moved here from the `svg` module, which
 //! keeps the render-side build (`build_screen_svg`) and the shared
@@ -33,6 +36,7 @@ use eframe::egui;
 use crate::feedback::Feedback;
 use crate::image_view::ImageView;
 use crate::model::{IMG_SIZE, Line, MAX_VIEW, MIN_VIEW, Rectangle};
+use crate::routing::RoutedLine;
 use crate::svg::{BuildOptions, RX, STROKE_WIDTH, build_svg, hex_color, outline_color};
 use crate::view::clamp_view;
 
@@ -170,7 +174,19 @@ impl FileIo {
         // position/size/style of every rectangle and the endpoints of
         // every line, as JSON in a `<metadata>` element (see
         // [`svg_metadata`]).
-        let svg = build_save_svg(&doc.squares, &doc.lines, doc.view, pixel_size);
+        // The placed lines' polylines ride the adopted routing when it
+        // matches the current geometry (the steady state — the worker
+        // caught up after the last edit: zero routing work on the save);
+        // a stale or absent cache routes here (the synchronous fallback —
+        // the pre-async behavior).
+        let routed = view.save_routes();
+        let svg = build_save_svg(
+            &doc.squares,
+            &doc.lines,
+            doc.view,
+            pixel_size,
+            routed.as_deref(),
+        );
 
         // Native "Save as" dialog (blocks until the user picks a path or
         // cancels; `None` = cancelled → nothing to do).
@@ -286,13 +302,20 @@ pub(crate) fn file_name_of(path: &std::path::Path) -> String {
 /// carrying the JSON reconstruction data (see [`svg_metadata`]), so the
 /// image can be rebuilt from the file alone. The hover hint, the
 /// placement preview and the line tool's screen aids are never saved.
+///
+/// The placed lines' routes: `Some` rides the caller's result (the app's
+/// save passes the `ImageView`'s adopted routing when it matches the
+/// current geometry — the async worker's result, zero routing work on
+/// the save), `None` routes here (the synchronous fallback — the tests
+/// and a save whose adopted routing is stale).
 pub(crate) fn build_save_svg(
     squares: &[Rectangle],
     lines: &[Line],
     view: egui::Rect,
     pixel_size: egui::Vec2,
+    routed: Option<&[RoutedLine]>,
 ) -> String {
-    build_svg(squares, view, pixel_size, BuildOptions::save(lines))
+    build_svg(squares, view, pixel_size, BuildOptions::save(lines, routed))
 }
 
 /// Compact JSON document describing the saved image well enough to

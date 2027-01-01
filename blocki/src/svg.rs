@@ -291,11 +291,12 @@ pub(crate) struct BuildOptions<'a> {
     /// pending/preview, the selection highlight, the marquee and the
     /// paste ghosts — see [`ScreenAids`]); the save build carries none.
     aids: ScreenAids,
-    /// The placed lines' routes: `None` routes them here (the tests and
-    /// the save path); the screen path passes the `ImageView`'s cached
-    /// [`crate::routing::route_all`] result — one routing per document
-    /// geometry, not one per frame (the hover hit tests and the re-raster
-    /// share it).
+    /// The placed lines' routes: `None` routes them here (the tests, and
+    /// a save whose adopted routing is stale — see the `file_io`
+    /// module's `build_save_svg`); the screen path and the warm save pass
+    /// the `ImageView`'s cached [`crate::routing::route_all`] result —
+    /// one routing per document geometry, not one per frame (the hover
+    /// hit tests and the re-raster share it).
     routed: Option<&'a [RoutedLine]>,
 }
 
@@ -318,13 +319,17 @@ impl<'a> BuildOptions<'a> {
 
     /// The saved-file flavor: no grid, no screen aids (the default
     /// `ScreenAids` — a save build can never carry them), with metadata.
-    pub(crate) fn save(lines: &'a [Line]) -> Self {
+    /// The routes (see the [`BuildOptions`] field): the save path passes
+    /// the `ImageView`'s adopted result when it matches the current
+    /// geometry (zero routing work on the save — the async routing's
+    /// result), `None` routes here (the pre-async behavior).
+    pub(crate) fn save(lines: &'a [Line], routed: Option<&'a [RoutedLine]>) -> Self {
         Self {
             with_grid: false,
             with_metadata: true,
             lines,
             aids: ScreenAids::default(),
-            routed: None,
+            routed,
         }
     }
 }

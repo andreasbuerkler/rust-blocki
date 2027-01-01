@@ -173,8 +173,10 @@
 //! `obstacles`, `grid`, `astar`, `route` (the combo search and the
 //! validation); the rule machinery — `rule15`, `centering` (rule 8),
 //! `spacing` (rule 12); the loop — `conflict`, `ripup`, `pipeline` (the
-//! whole-document driver and the acceptance), `repair`; plus `cache`
-//! and the test-only `instrumentation`. `mod.rs` holds [`RoutedLine`] and
+//! whole-document driver and the acceptance), `repair`; plus `cache`,
+//! the test-only `instrumentation` and `worker` (the async bridge that
+//! runs the driver on a dedicated thread while the UI keeps rendering).
+//! `mod.rs` holds [`RoutedLine`] and
 //! re-exports the module's face, so `crate::routing::*` keeps its flat
 //! namespace.
 //!
@@ -231,6 +233,7 @@ mod ripup;
 mod route;
 mod rule15;
 mod spacing;
+mod worker;
 
 use eframe::egui;
 // The unit tests (`use super::*`) read the model types and the
@@ -283,6 +286,7 @@ pub(crate) use rule15::{
     rule15_pair_verdict, rule15_splits_of, turn_sign,
 };
 pub(crate) use spacing::{respread_uneven_edges, rule12_holds};
+pub(crate) use worker::{RoutingJob, RoutingPoll, RoutingResult, RoutingWorker};
 
 // The test-only instrumentation lives in its own file (extracted to
 // keep the module face small); the re-export keeps every `super::stats::…`

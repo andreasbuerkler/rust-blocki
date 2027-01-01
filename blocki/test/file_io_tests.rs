@@ -27,6 +27,7 @@ fn empty_svg_save_has_no_grid() {
         &[],
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(1280.0, 1280.0),
+        None,
     );
     // no grid paths, no base fill — the saved file stays transparent:
     assert!(!svg.contains("<path"));
@@ -42,6 +43,7 @@ fn svg_contains_one_rect_per_square() {
         &[],
         egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0)),
         egui::vec2(640.0, 640.0),
+        None,
     );
     // 80-20/2 = 70, side 20, color #ff7a59, outline 30% darker
     // (#b32e0d):
@@ -65,7 +67,7 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
         }, // rect (10, 45, 40, 10)
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
+    let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None);
     // the metadata sits right after the <svg> tag, before the first
     // <rect>, and is properly closed:
     assert!(
@@ -102,7 +104,7 @@ fn saved_svg_metadata_reconstructs_all_rectangles() {
         assert_eq!(rect["fill"], serde_json::json!(hex_color(sq.color)));
     }
     // an empty image saves with an empty rectangles list:
-    let saved_empty = build_save_svg(&[], &[], view, egui::vec2(640.0, 640.0));
+    let saved_empty = build_save_svg(&[], &[], view, egui::vec2(640.0, 640.0), None);
     let json_empty: serde_json::Value =
         serde_json::from_str(metadata_text(&saved_empty).unwrap()).unwrap();
     assert!(json_empty["rectangles"].as_array().unwrap().is_empty());
@@ -132,7 +134,7 @@ fn saved_svg_metadata_numbers_use_at_most_two_decimals() {
         }, // rect (-5.1233, 12.8317, 30.5, 15.25)
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.1234, 0.6543), egui::vec2(100.1267, 99.7534));
-    let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
+    let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None);
     let text = metadata_text(&saved).unwrap();
     // no number in the JSON may carry a third (or further) decimal:
     let mut seen_dot = false;
@@ -174,7 +176,7 @@ fn load_roundtrip_restores_squares_and_view() {
         }, // rect (10, 45, 40, 10), #5ee191
     ];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
+    let saved = build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None);
     let (loaded, lines, lview) = parse_saved_svg(&saved).unwrap();
     // no lines were saved → none come back:
     assert!(lines.is_empty());
@@ -242,6 +244,7 @@ fn load_empty_metadata_yields_no_squares() {
         &[],
         egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0)),
         egui::vec2(640.0, 640.0),
+        None,
     );
     let (loaded, lines, view) = parse_saved_svg(&saved).unwrap();
     assert!(loaded.is_empty());
@@ -299,6 +302,7 @@ fn load_rejects_files_from_a_different_major_or_minor_version() {
         &[],
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(640.0, 640.0),
+        None,
     );
     // The mutated versions are derived from the current one (the crate
     // `version` in Cargo.toml — the single source of truth), so the
@@ -340,6 +344,7 @@ fn load_accepts_files_from_another_patch_version() {
         &[],
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
         egui::vec2(640.0, 640.0),
+        None,
     );
     // Derived from the current major.minor (the crate `version` in
     // Cargo.toml — the single source of truth), so the test never rots
@@ -423,7 +428,7 @@ fn load_roundtrip_restores_lines_between_squares() {
         color: egui::Color32::from_rgb(80, 200, 220),
     }];
     let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
-    let saved = build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
+    let saved = build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0), None);
     // the metadata carries the line's endpoint ids and its color:
     let json: serde_json::Value = serde_json::from_str(metadata_text(&saved).unwrap()).unwrap();
     assert_eq!(

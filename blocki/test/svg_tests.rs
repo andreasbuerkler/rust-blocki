@@ -145,7 +145,7 @@ fn svg_hint_highlights_the_hovered_square() {
     assert!(svg.contains(hl));
     assert!(svg.find(base).is_some_and(|i| i < svg.find(hl).unwrap()));
     // the saved file never carries the hint (a screen aid):
-    let saved = crate::file_io::build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
+    let saved = crate::file_io::build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None);
     assert!(saved.contains(base));
     assert!(!saved.contains("808080"));
 }
@@ -200,7 +200,7 @@ fn add_preview_ghosts_the_placement_at_50_percent_opacity() {
     assert!(!svg.contains("fill-opacity"));
     assert!(!svg.contains("stroke-dasharray"));
     // the saved file never carries the preview (a screen aid):
-    let saved = crate::file_io::build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
+    let saved = crate::file_io::build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None);
     assert!(!saved.contains("fill-opacity"));
     assert!(!saved.contains("stroke-dasharray"));
 }
@@ -419,7 +419,7 @@ fn the_delete_line_hint_highlights_the_hovered_line() {
     );
     assert!(!svg.contains("808080"));
     // the saved file never carries the line hint (a screen aid):
-    let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
+    let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0), None);
     assert!(saved.contains(
         r##"<polyline points="83.33,90.00 83.33,120.00 110.00,120.00" fill="none" stroke="#d6d6d6" stroke-width="0.8"/>"##
     ));
@@ -489,7 +489,7 @@ fn a_placed_line_keeps_its_color_and_the_hint_highlights_along_it() {
     );
     // the saved file carries the line's own color (it is part of the
     // image, not a screen aid):
-    let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0));
+    let saved = crate::file_io::build_save_svg(&squares, &lines, view, egui::vec2(640.0, 640.0), None);
     assert!(saved.contains(line));
     assert!(!saved.contains("808080"));
 }
@@ -1084,13 +1084,13 @@ fn the_save_build_never_carries_the_new_screen_aids() {
     // the save constructor zeroes the group-selection aids (S2: the
     // selection highlight, the marquee and the paste ghosts are
     // screen aids — never saved):
-    let opts = BuildOptions::save(&[]);
+    let opts = BuildOptions::save(&[], None);
     assert!(opts.aids.selection.is_empty());
     assert!(opts.aids.marquee.is_none());
     assert!(opts.aids.paste_ghost.is_none());
     // and a save build of a scene that would carry them on screen
     // emits none of them:
-    let saved = crate::file_io::build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0));
+    let saved = crate::file_io::build_save_svg(&squares, &[], view, egui::vec2(640.0, 640.0), None);
     assert!(saved.contains(r##"fill="#ff7a59""##)); // the square itself saves
     assert!(!saved.contains("808080")); // no selection highlight, no marquee
     assert!(!saved.contains("fill-opacity")); // no paste ghost

@@ -20,6 +20,17 @@
 //! — both are built by the app shell each frame). The Add-tool ghost
 //! gate `primary_really_held` and the phantom-hold state `GrabRelease`
 //! live in the [`crate::input`] module (shared with the window domain).
+//!
+//! **Routing runs on its own thread:** the whole-document routing
+//! ([`crate::routing::route_all_cached`]) executes on a dedicated worker
+//! thread ([`crate::routing::worker`]) so the UI keeps rendering and
+//! reacting while a re-route is in flight — [`Self::pump_routing`]
+//! (called at the top of [`Self::show_svg`]) adopts the finished results
+//! and requests the current geometry, and [`Self::routed_lines`] hands
+//! out the **last finished** routes, id-aligned to the document's lines
+//! (a line whose route is not available yet draws the rule-11 dashed
+//! fallback). The unit tests never spawn the worker and keep the
+//! synchronous path — the same `route_all_cached`, bit-identical.
 
 use eframe::egui;
 
@@ -29,7 +40,10 @@ use crate::layout::{BOTTOM_MARGIN, IMAGE_TOP, MARGIN};
 use crate::model::{
     DragState, Line, MarqueeDrag, Rectangle, RectangleHint, Selection, Tool, screen_to_svg,
 };
-use crate::routing::{ComponentRouteCache, RouteKey, RoutedLine};
+use crate::routing::{
+    ComponentRouteCache, RouteKey, RoutedLine, RoutingJob, RoutingPoll, RoutingResult,
+    RoutingWorker,
+};
 use crate::svg::{ScreenAids, build_screen_svg};
 use crate::view::{
     RASTER_OVERSAMPLE, clamp_view, clampf, fit_view_aspect, needs_rebuild, needs_refit, reset_view,
@@ -124,9 +138,9 @@ struct RenderState {
     content_dirty: bool,
 }
 
-/// The route cache: the last [`crate::routing::route_all`] result
-/// together with the **quantized geometry** key it was computed for
-/// ([`RouteKey`] — the rects' quantized geometry and the lines'
+/// The route cache: the last [`crate::routing::route_all`]
+/// result together with the **quantized geometry** key it was computed
+/// for ([`RouteKey`] — the rects' quantized geometry and the lines'
 /// (id, from, to) endpoint pairs; the colors are never read — rule 10).
 /// The routing is a pure function of that geometry, so a cache hit is
 /// exact — the hover hit tests and the re-raster reuse one routing per
@@ -144,6 +158,14 @@ struct RenderState {
 /// components routed before it) are bit-identical to the last run, so a
 /// change localized to one component's lines re-runs that component
 /// alone; a pure view change (pan, zoom, hover) keeps the hit.
+///
+/// **Where the routing runs:** on the app's frames the driver executes
+/// on the dedicated worker thread ([`crate::routing::worker`]) — the
+/// cache here then only holds the **last adopted** result (`key` +
+/// `routed`; the worker owns the incremental `components` cache on its
+/// own thread). The unit tests never spawn the worker and route
+/// synchronously through this struct (the unchanged path — the same
+/// `route_all_cached`, bit-identical).
 struct RouteCache {
     /// The quantized-geometry key the cached routes were computed for
     /// (`None` before the first routing).
@@ -155,8 +177,51 @@ struct RouteCache {
     /// line-connected component of the last run — its effective inputs
     /// plus the routes they produced. The routing module fills it (the
     /// driver and the plain `route_all` share one implementation); this
-    /// struct only owns the instance.
+    /// struct only owns the instance. **The synchronous (test) path's
+    /// cache** — the async path's driver runs on the worker thread and
+    /// owns its own instance there (the reuse stays sequential and
+    /// exact either way).
     components: ComponentRouteCache,
+}
+
+/// The async routing bookkeeping (the bridge to the routing worker
+/// thread — see [`crate::routing::worker`]): the worker handle (`None`
+/// in the unit tests and until the app shell's first frame spawns it
+/// with the egui context — [`ImageView::ensure_routing_worker`] — the
+/// synchronous path then), the **epoch** (bumped by
+/// [`ImageView::apply_load`] — a wholesale document replacement: a
+/// result for the pre-load document is stale and discarded), the
+/// **generation** counter (one per job sent — echoed back in the
+/// result), the stop-and-wait **in-flight** flag (at most one job runs
+/// at a time — the UI requests the then-current geometry whenever the
+/// adopted routes are stale and the worker is idle), and the
+/// `egui::Context` clone the worker was spawned with (a dead worker is
+/// respawned with it).
+struct RoutingState {
+    /// The worker handle (see above).
+    worker: Option<RoutingWorker>,
+    /// The document epoch (see above).
+    epoch: u64,
+    /// The next job's generation.
+    next_generation: u64,
+    /// Whether a job is in flight (the stop-and-wait gate).
+    in_flight: bool,
+    /// The repaint context for the worker (its wake-up signal — see
+    /// [`crate::routing::worker`]).
+    repaint: Option<egui::Context>,
+}
+
+impl RoutingState {
+    /// The initial state: no worker (the synchronous path), epoch 0.
+    fn new() -> Self {
+        Self {
+            worker: None,
+            epoch: 0,
+            next_generation: 0,
+            in_flight: false,
+            repaint: None,
+        }
+    }
 }
 
 /// The interaction state: the live pointer state — an in-flight pan,
@@ -318,6 +383,10 @@ pub struct ImageView {
     interaction: InteractionState,
     /// The cached routes of the placed lines (see [`RouteCache`]).
     routes: RouteCache,
+    /// The async routing bookkeeping (see [`RoutingState`]): the worker
+    /// thread handle, the epoch/generation counters, the stop-and-wait
+    /// flag and the repaint context.
+    routing: RoutingState,
 }
 
 impl ImageView {
@@ -356,6 +425,7 @@ impl ImageView {
                 routed: Vec::new(),
                 components: ComponentRouteCache::new(),
             },
+            routing: RoutingState::new(),
         }
     }
 
@@ -368,7 +438,24 @@ impl ImageView {
     /// way `route_all` does) both keep the hit. The owned clone keeps
     /// the callers free of borrow entanglement (the vectors are small —
     /// a handful of lines with a few points each).
+    ///
+    /// **Two paths** (see [`RoutingState`]):
+    /// - **Async (the app's frames — a worker exists):** never blocks —
+    ///   the **last finished** routes, id-aligned to the document's
+    ///   lines ([`Self::adopted_routes`]): while a re-route is in flight
+    ///   the picture keeps the previous routing (stale-then-snap), and
+    ///   a line whose route is not available yet (added or deleted
+    ///   mid-flight) draws the rule-11 dashed fallback until its route
+    ///   arrives. The pump ([`Self::pump_routing`], called at the top of
+    ///   [`Self::show_svg`]) keeps the worker fed.
+    /// - **Sync (the unit tests — no worker):** routes right here
+    ///   (unchanged — the same `route_all_cached` with this struct's
+    ///   `components` cache, bit-identical to the worker's output; the
+    ///   `stats`-based cache tests read the test thread's counters).
     pub(crate) fn routed_lines(&mut self) -> Vec<RoutedLine> {
+        if self.routing.worker.is_some() {
+            return self.adopted_routes();
+        }
         let key = crate::routing::route_key(&self.doc.squares, &self.doc.lines);
         if self.routes.key.as_ref() != Some(&key) {
             // The key miss re-routes — incrementally: the driver reuses
@@ -382,6 +469,139 @@ impl ImageView {
             self.routes.key = Some(key);
         }
         self.routes.routed.clone()
+    }
+
+    /// The adopted routes **id-aligned** to the document's lines (the
+    /// async path's read — see [`Self::routed_lines`]): one route per
+    /// line, in the document's line order. The adopted result was
+    /// computed for the geometry of its job, which the document may have
+    /// moved past since — a line whose id has a route keeps it (the
+    /// stale-then-snap drawing: the route is geometrically stale while a
+    /// re-route is in flight), and a line **without** a route (added or
+    /// re-numbered mid-flight) comes back [`RoutedLine::unroutable`] —
+    /// the rule-11 dashed center-to-center fallback — until the worker's
+    /// next result covers it. (A matching [`RouteKey`] implies an
+    /// identical line set — the key carries the (id, from, to) pairs —
+    /// so in steady state the alignment is the identity.)
+    fn adopted_routes(&self) -> Vec<RoutedLine> {
+        let by_id: std::collections::HashMap<u32, &RoutedLine> =
+            self.routes.routed.iter().map(|r| (r.id, r)).collect();
+        self.doc
+            .lines
+            .iter()
+            .map(|line| match by_id.get(&line.id) {
+                Some(routed) => (*routed).clone(),
+                None => RoutedLine::unroutable(line.id),
+            })
+            .collect()
+    }
+
+    /// Spawn the routing worker thread if it is not running yet (the app
+    /// shell calls this every frame with the egui context — the worker
+    /// needs the context clone for its repaint wake-up, see
+    /// [`crate::routing::worker`]). The unit tests never call it and keep
+    /// the synchronous path. A dead worker (the pump's
+    /// [`RoutingPoll::Dead`]) is dropped here and respawned with the
+    /// stored context — the UI never silently downgrades to blocking
+    /// routing.
+    pub(crate) fn ensure_routing_worker(&mut self, ctx: &egui::Context) {
+        if self.routing.worker.is_some() {
+            return;
+        }
+        self.routing.repaint = Some(ctx.clone());
+        self.routing.worker = Some(RoutingWorker::spawn(self.routing.repaint.clone()));
+    }
+
+    /// The per-frame routing pump (the async bridge — see
+    /// [`crate::routing::worker`]): **adopt** the finished worker
+    /// results (a result whose epoch is stale — a load replaced the
+    /// document while its job was in flight — is discarded; a dead
+    /// worker is respawned), then **request** a routing of the current
+    /// geometry when the adopted routes are stale and no job is in
+    /// flight (stop-and-wait: at most one job runs at a time — the
+    /// channel is unbounded and the UI never blocks; the request carries
+    /// owned clones of the scene). Never touches the router directly —
+    /// the routing runs on its own thread, so this is O(lines) per frame
+    /// whatever the document's density.
+    fn pump_routing(&mut self) {
+        // 1. Poll for finished results (non-blocking; the worker is busy
+        //    routing while a job is in flight — `Empty` is the common
+        //    outcome).
+        let mut adopted: Option<RoutingResult> = None;
+        let mut dead = false;
+        match self.routing.worker.as_ref() {
+            Some(worker) => loop {
+                match worker.poll() {
+                    RoutingPoll::Result(result) => {
+                        // The worker finished the job — free the slot
+                        // whatever the epoch (a stale result is dropped
+                        // below, not adopted).
+                        self.routing.in_flight = false;
+                        if result.epoch == self.routing.epoch {
+                            adopted = Some(result);
+                        }
+                    }
+                    RoutingPoll::Empty => break,
+                    RoutingPoll::Dead => {
+                        dead = true;
+                        break;
+                    }
+                }
+            },
+            // No worker (the tests / before the first frame): the
+            // synchronous path owns the routing — nothing to pump.
+            None => return,
+        }
+        if dead {
+            // The worker thread is gone (a panic unwound it — the
+            // release profile's `panic = "abort"` turns it into a
+            // process abort, as a panic on the UI thread always was):
+            // respawn with the stored context — never downgrade to
+            // blocking routing. (`ensure_routing_worker` is the
+            // fallback when no context is stored — it runs every frame.)
+            self.routing.worker = None;
+            self.routing.in_flight = false;
+            if let Some(ctx) = self.routing.repaint.clone() {
+                self.routing.worker = Some(RoutingWorker::spawn(Some(ctx)));
+            }
+        }
+        // 2. Adopt the result (the last one for the current epoch): the
+        //    picture's routes change, so the texture must be re-rasterized
+        //    — `content_dirty` fires the re-raster this very frame
+        //    (`show_svg` calls the pump before `reraster_if_needed`).
+        if let Some(result) = adopted {
+            let changed = self.routes.key.as_ref() != Some(&result.key);
+            self.routes.key = Some(result.key);
+            self.routes.routed = result.routed;
+            if changed {
+                self.render.content_dirty = true;
+            }
+        }
+        // 3. Request the current geometry when the adopted routes are
+        //    stale and the worker is idle (stop-and-wait).
+        if self.routing.in_flight {
+            return;
+        }
+        let Some(worker) = self.routing.worker.as_ref() else {
+            // Dead with no context to respawn with — `ensure_routing_worker`
+            // (every frame) picks it up.
+            return;
+        };
+        let key = crate::routing::route_key(&self.doc.squares, &self.doc.lines);
+        if self.routes.key.as_ref() == Some(&key) {
+            return;
+        }
+        let job = RoutingJob {
+            epoch: self.routing.epoch,
+            generation: self.routing.next_generation,
+            key,
+            squares: self.doc.squares.clone(),
+            lines: self.doc.lines.clone(),
+        };
+        self.routing.next_generation += 1;
+        if worker.send(job).is_ok() {
+            self.routing.in_flight = true;
+        }
     }
 
     /// Show the dynamically generated SVG image, below the two top button
@@ -441,6 +661,14 @@ impl ImageView {
     /// selected color, and `update_line` gives each new line (and its
     /// preview) the selected color.
     pub fn show_svg(&mut self, ui: &mut egui::Ui, img: egui::Rect, tool_frame: ToolFrame<'_>) {
+        // The async routing pump (see `pump_routing`): adopt the finished
+        // worker results — a fresh routing re-rasterizes this very frame
+        // (the pump runs before `reraster_if_needed`) — and request a
+        // routing of the current geometry when the adopted routes are
+        // stale. Never blocks: the routing runs on its own thread, so
+        // the UI keeps rendering and reacting while it works.
+        self.pump_routing();
+
         // The two top button rows (row 1, top right: Minimize / Fullscreen /
         // Close; row 2: Save / Load / Add / Line / Color / Select / Delete)
         // span
@@ -814,6 +1042,24 @@ impl ImageView {
         (&self.doc, self.render.tex_size)
     }
 
+    /// The adopted routes for the save path (`FileIo::save`): `Some`
+    /// only when the cached routing matches the **current** geometry
+    /// (the steady state — the worker caught up after the last edit), so
+    /// the saved file's polylines ride the worker's result with **zero
+    /// routing work** on the save; `None` when the routes are stale or
+    /// absent — the save then builds its own routing (the synchronous
+    /// fallback, the pre-async behavior).
+    pub(crate) fn save_routes(&self) -> Option<Vec<RoutedLine>> {
+        let key = crate::routing::route_key(&self.doc.squares, &self.doc.lines);
+        if self.routes.key.as_ref() != Some(&key) {
+            return None;
+        }
+        // A matching key implies an identical line set (the key carries
+        // the (id, from, to) pairs) — the alignment is the identity; the
+        // same helper keeps the save and the screen reads consistent.
+        Some(self.adopted_routes())
+    }
+
     /// Apply a loaded image (for the `FileIo` class, `FileIo::load`):
     /// replace the current squares and lines with `squares` and `lines`
     /// (ids already reassigned `1..n` in document order by the parser)
@@ -851,6 +1097,16 @@ impl ImageView {
         // the clipboard is kept — id-independent data (see above).
         self.interaction.pasting = false;
         self.interaction.paste_ghost = None;
+        // The async routing: the ids changed under any in-flight job's
+        // feet — bump the epoch (the pre-load job's result is discarded
+        // when it arrives instead of being adopted — the fresh ids
+        // 1..n could otherwise collide with the old ones) and drop the
+        // adopted routes (they describe the pre-load document): the
+        // loaded picture draws the dashed fallback until the next pump
+        // requests — and the worker delivers — its first routing.
+        self.routing.epoch += 1;
+        self.routes.key = None;
+        self.routes.routed = Vec::new();
         self.render.content_dirty = true;
     }
 }

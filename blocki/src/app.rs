@@ -8,6 +8,11 @@
 //! The shell owns no app state of its own (eframe needs one concrete
 //! root type). It only *routes* between the classes:
 //!
+//! - the async routing worker — `ImageView::ensure_routing_worker`
+//!   spawns the dedicated routing thread on the first frame (with the
+//!   egui context for its repaint wake-up — see
+//!   [`crate::routing::worker`]); every frame's routing pump runs inside
+//!   `ImageView::show_svg`, so the UI never blocks on the router;
 //! - Save/Load clicks (`Buttons::save_load_buttons` → [`IoAction`]) are
 //!   routed to the `FileIo` class's `save` / `load`;
 //! - the per-frame tool input ([`crate::image_view::ToolFrame`]) is
@@ -78,6 +83,13 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The async routing worker (see `crate::routing::worker`): the
+        // first frame spawns it with the egui context (the worker needs
+        // the context clone for its repaint wake-up); from then on the
+        // whole-document routing runs on its own thread and the UI never
+        // blocks on it — `ImageView::show_svg` pumps it per frame.
+        self.image.ensure_routing_worker(ctx);
+
         // The Save/Load status texts depend on the file I/O's feedback
         // entries + the current time; compute them before the panel
         // closure (which borrows `self` mutably for `show_svg` /

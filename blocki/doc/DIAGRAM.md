@@ -47,6 +47,14 @@ classDiagram
         -routed: Vec~routing_RoutedLine~
         -components: routing_ComponentRouteCache
     }
+    class image_view_RoutingState {
+        -worker: Option~routing_RoutingWorker~
+        -epoch: u64
+        -next_generation: u64
+        -in_flight: bool
+        -repaint: Option~egui::Context~
+        +new() Self
+    }
     class image_view_InteractionState {
         -panning: bool
         -drag_state: Option~DragState~
@@ -66,8 +74,12 @@ classDiagram
         -render: image_view_RenderState
         -interaction: image_view_InteractionState
         -routes: image_view_RouteCache
+        -routing: image_view_RoutingState
         +from_seed(seed: u64) Self
         +routed_lines() Vec~routing_RoutedLine~
+        +adopted_routes() Vec~routing_RoutedLine~
+        +ensure_routing_worker(ctx: Context) void
+        +pump_routing() void
         +show_svg(ui: Ui, img: Rect, tool_frame: image_view_ToolFrame~'_~) void
         +fit_view(img: Rect) f32
         +reraster_if_needed(ui: Ui, raster: Vec2, img_rect: Rect) void
@@ -78,6 +90,7 @@ classDiagram
         +reset_view_on_double_click(canvas: Response, aspect: f32, tool: Tool) void
         +update_pan(ui: Ui, img_rect: Rect) void
         +save_inputs() Vec2)
+        +save_routes() Option~Vec<RoutedLine>~
         +apply_load(squares: Vec~Rectangle~, lines: Vec~Line~, view: Rect) void
     }
     class routing_ComboKey {
@@ -101,6 +114,27 @@ classDiagram
         -rects: Vec~(u32, Pt, Pt)~
         -routed: Vec~(u32, Vec<Pt>)~
         -exempt: Vec~u32~
+    }
+    class routing_RoutingJob {
+        -epoch: u64
+        -generation: u64
+        -key: routing_RouteKey
+        -squares: Vec~Rectangle~
+        -lines: Vec~Line~
+    }
+    class routing_RoutingResult {
+        -epoch: u64
+        -generation: u64
+        -key: routing_RouteKey
+        -routed: Vec~routing_RoutedLine~
+    }
+    class routing_RoutingWorker {
+        -tx_jobs: Sender~routing_RoutingJob~
+        -rx_results: Receiver~routing_RoutingResult~
+        +spawn(repaint: Option~egui::Context~) Self
+        +send(job: routing_RoutingJob) Result~(), mpsc::SendError<RoutingJob>~
+        +poll() RoutingPoll
+        +recv() routing_RoutingResult
     }
     class routing_Port {
         -edge: usize
@@ -296,7 +330,7 @@ classDiagram
         -aids: ScreenAids
         -routed: Option~&'a [RoutedLine]~
         +screen(aids: ScreenAids, lines: &'a [Line], routed: Option~&'a [RoutedLine]~) Self
-        +save(lines: &'a [Line]) Self
+        +save(lines: &'a [Line], routed: Option~&'a [RoutedLine]~) Self
     }
     class Feedback {
         +time: f64
@@ -494,6 +528,7 @@ classDiagram
     image_view_RouteCache --> routing_RouteKey
     image_view_RouteCache --> routing_RoutedLine
     image_view_RouteCache --> routing_ComponentRouteCache
+    image_view_RoutingState --> routing_RoutingWorker
     image_view_InteractionState --> DragState
     image_view_InteractionState --> Selection
     image_view_InteractionState --> MarqueeDrag
@@ -504,7 +539,17 @@ classDiagram
     image_view_ImageView --> image_view_RenderState
     image_view_ImageView --> image_view_InteractionState
     image_view_ImageView --> image_view_RouteCache
+    image_view_ImageView --> image_view_RoutingState
     image_view_ImageView ..> routing_RoutedLine
+    image_view_ImageView ..> routing_RoutedLine
+    routing_RoutingJob --> routing_RouteKey
+    routing_RoutingJob --> Rectangle
+    routing_RoutingJob --> Line
+    routing_RoutingResult --> routing_RouteKey
+    routing_RoutingResult --> routing_RoutedLine
+    routing_RoutingWorker --> routing_RoutingJob
+    routing_RoutingWorker --> routing_RoutingResult
+    routing_RoutingWorker ..> routing_RoutingResult
     routing_SlotPort --> routing_Port
     routing_PortLayout --> routing_LinePorts
     routing_RouteBest --> routing_RoutedLine

@@ -380,3 +380,254 @@ fn the_route_cache_drag_steps_never_drift_from_a_fresh_route_all() {
         "back at the baseline geometry, the routes must be the baseline's"
     );
 }
+
+// — The async routing bridge (`pump_routing` + the worker thread) —
+//
+// These tests attach a real `RoutingWorker` to the `ImageView` (spawned
+// **without** an egui context — the worker's plumbing needs none, the
+// repaint signal is an `Option`; the repo's no-`Context` convention
+// stays). The worker thread needs real time, so the tests pump in a
+// bounded spin (`pump_until`) instead of blocking; the scenes are tiny
+// (the routing settles in well under a millisecond). The synchronous
+// path (no worker — every other test in this file and the tools tests)
+// is untouched and stays the deterministic baseline.
+
+/// Spin (bounded) until the async routing settles: pump the worker,
+/// sleeping briefly between polls, until `settled` holds.
+fn pump_until(image: &mut ImageView, settled: impl Fn(&ImageView) -> bool) {
+    for _ in 0..20_000 {
+        image.pump_routing();
+        if settled(image) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(100));
+    }
+    panic!("the async routing did not settle in time");
+}
+
+/// The pump adopts the worker's result: the routes arrive with their
+/// key, they are bit-identical to the synchronous routing of the same
+/// scene (the anti-drift guard extended to the async path), the adoption
+/// marks the content dirty (the re-raster this very frame), and the
+/// steady state requests nothing more (a matching key sends no new job).
+#[test]
+fn the_async_pump_adopts_the_worker_result() {
+    let mut image = image();
+    image.doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(60.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.squares.push(Rectangle {
+        id: 2,
+        center: egui::pos2(100.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.add_line(1, 2, egui::Color32::from_rgb(214, 214, 214));
+    image.routing.worker = Some(RoutingWorker::spawn(None));
+
+    let mut cache = ComponentRouteCache::new();
+    let expected =
+        crate::routing::route_all_cached(&image.doc.squares, &image.doc.lines, &mut cache);
+
+    pump_until(&mut image, |image| image.routes.key.is_some());
+
+    assert_eq!(
+        image.routes.key,
+        Some(crate::routing::route_key(
+            &image.doc.squares,
+            &image.doc.lines
+        )),
+        "the adopted result carries the current geometry's key"
+    );
+    assert_eq!(
+        image.routed_lines(),
+        expected,
+        "the adopted routes are the worker's routing (bit-identical to the synchronous one)"
+    );
+    assert!(
+        image.render.content_dirty,
+        "the adoption must mark the content dirty (the re-raster)"
+    );
+    // The steady state: the key matches — the pump sends no new job.
+    let generation = image.routing.next_generation;
+    image.pump_routing();
+    assert_eq!(
+        image.routing.next_generation, generation,
+        "a matching key must not request a new job"
+    );
+}
+
+/// A line added while the picture is settled draws the rule-11 dashed
+/// fallback (`RoutedLine::unroutable` — the id-aligned read) until the
+/// worker's next result covers it; the existing line keeps its (still
+/// valid) route in the meantime.
+#[test]
+fn a_line_added_mid_flight_draws_the_fallback_until_its_route_arrives() {
+    let mut image = image();
+    image.doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(60.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.squares.push(Rectangle {
+        id: 2,
+        center: egui::pos2(100.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.add_line(1, 2, egui::Color32::from_rgb(214, 214, 214));
+    image.routing.worker = Some(RoutingWorker::spawn(None));
+    pump_until(&mut image, |image| image.routes.key.is_some());
+
+    // The new line: unroutable (the fallback) before the next routing…
+    image.doc.add_line(1, 2, egui::Color32::from_rgb(214, 214, 214));
+    let routed = image.routed_lines();
+    assert_eq!(routed.len(), 2);
+    assert!(
+        routed[0].path.is_some(),
+        "the existing line keeps its route while the re-route is in flight"
+    );
+    assert!(
+        routed[1].path.is_none(),
+        "the new line must draw the dashed fallback until its route arrives"
+    );
+
+    // …and routed once the worker's next result arrives.
+    pump_until(&mut image, |image| {
+        image.routes.key
+            == Some(crate::routing::route_key(&image.doc.squares, &image.doc.lines))
+    });
+    let routed = image.routed_lines();
+    assert!(
+        routed[1].path.is_some(),
+        "the new line is routed once its result arrives"
+    );
+}
+
+/// A load while a job is in flight: the epoch bump discards the
+/// pre-load job's result (the fresh ids 1..n could otherwise collide
+/// with the old ones) and the adopted routes become the loaded scene's.
+#[test]
+fn apply_load_discards_the_stale_result_of_a_pre_load_job() {
+    let mut image = image();
+    // Scene A: the two rects and the line…
+    image.doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(60.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.squares.push(Rectangle {
+        id: 2,
+        center: egui::pos2(100.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.add_line(1, 2, egui::Color32::from_rgb(214, 214, 214));
+    image.routing.worker = Some(RoutingWorker::spawn(None));
+    // …a job in flight for it:
+    image.pump_routing();
+    assert!(image.routing.in_flight);
+    // The document is replaced while that job runs (scene B — a
+    // different geometry): the epoch bumps and the adopted routes drop.
+    let squares_b = vec![
+        Rectangle {
+            id: 1,
+            center: egui::pos2(30.0, 30.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        },
+        Rectangle {
+            id: 2,
+            center: egui::pos2(130.0, 130.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(125, 185, 255),
+        },
+    ];
+    let lines_b = vec![Line {
+        id: 1,
+        from: 1,
+        to: 2,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    }];
+    image.apply_load(
+        squares_b,
+        lines_b,
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0)),
+    );
+    assert!(
+        image.routes.key.is_none(),
+        "the load must drop the adopted routes (they describe the pre-load document)"
+    );
+    // The pre-load result is discarded when it arrives (however fast the
+    // worker was); the loaded document's routing follows and is adopted.
+    pump_until(&mut image, |image| {
+        image.routes.key
+            == Some(crate::routing::route_key(&image.doc.squares, &image.doc.lines))
+    });
+    let mut cache = ComponentRouteCache::new();
+    let expected_b =
+        crate::routing::route_all_cached(&image.doc.squares, &image.doc.lines, &mut cache);
+    assert_eq!(
+        image.routed_lines(),
+        expected_b,
+        "the adopted routes must be the loaded scene's — not the pre-load job's"
+    );
+}
+
+/// The save path's reuse gate: `save_routes` hands the adopted routing
+/// to `FileIo::save` only when it matches the **current** geometry (the
+/// steady state — the worker caught up after the last edit): `Some` then
+/// (zero routing work on the save), `None` when the routes are stale or
+/// absent (the save builds its own routing — the synchronous fallback).
+/// Tested on the synchronous path — the gate is the same key check the
+/// async path uses (the routes' origin never matters, only the key).
+#[test]
+fn save_routes_reuse_the_adopted_routing_only_when_the_key_matches() {
+    let mut image = image();
+    image.doc.squares.push(Rectangle {
+        id: 1,
+        center: egui::pos2(60.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.squares.push(Rectangle {
+        id: 2,
+        center: egui::pos2(100.0, 60.0),
+        size: egui::vec2(20.0, 20.0),
+        color: egui::Color32::from_rgb(255, 122, 89),
+    });
+    image.doc.add_line(1, 2, egui::Color32::from_rgb(214, 214, 214));
+
+    // Nothing routed yet: the key is absent — the save falls back.
+    assert!(
+        image.save_routes().is_none(),
+        "no adopted routing yet — the save must build its own"
+    );
+
+    // Route once (the sync path fills the cache)…
+    let routed = image.routed_lines();
+    // …now the key matches: the save reuses the adopted routes.
+    assert_eq!(
+        image.save_routes().as_deref(),
+        Some(routed.as_slice()),
+        "a matching key reuses the adopted routing"
+    );
+
+    // A quantized-geometry change makes the adopted routes stale: the
+    // save falls back again until the (re-)routing catches up.
+    image.doc.squares[0].center = egui::pos2(61.0, 60.0);
+    assert!(
+        image.save_routes().is_none(),
+        "stale routes — the save must build its own"
+    );
+    image.routed_lines();
+    assert!(
+        image.save_routes().is_some(),
+        "the re-routed cache matches again"
+    );
+}

@@ -61,6 +61,14 @@ throughout the code and docs.
   placed squares, the Add ghost preview and the saved-file metadata (a
   hovered square keeps its own fill — the shared hover highlight is drawn
   on top of it).
+- **R3** — **The UI never blocks on routing:** the whole-document routing
+  runs on its own dedicated worker thread — the UI keeps rendering and
+  reacting while a re-route is in flight (the picture keeps the last
+  finished routes — stale-then-snap — and a line whose route is not
+  available yet draws the rule-11 dashed fallback until it arrives). The
+  routing itself (rules 1–16) is unchanged by this: a pure function of
+  the quantized geometry, bit-identical wherever it runs — the thread
+  changes *where* the routing runs, never *what* it computes.
 
 ## Tool model
 
