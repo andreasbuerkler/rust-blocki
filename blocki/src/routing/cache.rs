@@ -72,7 +72,8 @@ pub(crate) fn route_key(squares: &[Rectangle], lines: &[Line]) -> RouteKey {
 /// the **learned order** the run converged on.
 ///
 /// The cached path and the plain [`super::route_all`] path share **one
-/// implementation** ([`super::route_all_impl`]): the driver looks each
+/// implementation** (the private `route_all_impl` driver): the driver
+/// looks each
 /// component's inputs up here and reuses the entry when all three are
 /// bit-identical — `route_component_with_report` is a pure function of its inputs,
 /// so the reuse is exact and the whole result stays bit-identical to a

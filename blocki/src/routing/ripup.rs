@@ -100,9 +100,8 @@ pub(crate) struct RipupReport {
     pub(crate) choices: Vec<PortChoice>,
     /// The routing order the loop converged on (line ids) — the
     /// component cache carries it next to the routes (its entry stores
-    /// it as metadata), so the production driver
-    /// ([`super::pipeline::route_all_impl`]) reads it; the unit tests
-    /// read it directly too.
+    /// it as metadata), so the production driver (`pipeline::route_all_impl`)
+    /// reads it; the unit tests read it directly too.
     pub(crate) order: Vec<u32>,
     /// The undo-and-swap events of the whole run. Read by the unit tests
     /// only — the production consumer takes the routes alone.
@@ -498,7 +497,8 @@ fn canonicalize_pinned(
 /// pass returns its picture, choice vector and canonical flag to its
 /// caller, which feeds the acceptance ([`super::consider`]) (the runner
 /// itself no longer considers), and each completion is one counted
-/// forward pass ([`super::stats::note_pass`]). Returns the (possibly
+/// forward pass (the test-only `stats` counter `note_pass`). Returns
+/// the (possibly
 /// swapped) order, the completed pass's routes **in the input order of
 /// the lines**, its choice vector and whether that vector's spacing
 /// holds rule 12 (the canonicalization phase's cycle detection and

@@ -304,7 +304,8 @@ Coding gotchas learned the hard way:
   representable jog scale follows it). Neither the grid nor the cost
   function rules self-crossing paths out — **rule 16 is the only
   guard**, and it must be enforced everywhere a path is produced or
-  judged: the A\* hop test (`hop_simple`), the `path_valid` backstop
+  judged: the A\* hop test (`hop_simple_walk` + `hop_stubs_clear`), the
+  `path_valid` backstop
   (`path_self_clear`) and the test gates (`assert_well_formed`, the
   sweeps).
 

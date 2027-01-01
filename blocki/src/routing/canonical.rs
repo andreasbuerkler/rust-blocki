@@ -14,11 +14,11 @@ use crate::model::{Line, Rectangle};
 /// Quantize every square's center and size onto the grid precision the
 /// file format stores: the geometry a load rebuilds from the saved file.
 /// Computed exactly the way the metadata writer and reader round-trip it
-/// — the writer emits [`round2`](crate::file_io::round2) of
+/// — the writer emits [`round2`] of
 /// `r.rect().min.x`/`r.rect().width()` (f64 arithmetic, 2 decimals), the
 /// reader rebuilds `center = x̂ + ŵ/2` (f32 arithmetic) from those values
-/// ([`parse_rectangles`](crate::file_io::parse_rectangles)) — so the
-/// quantized scene is **bit-identical** to the loaded one.
+/// (the reader's `parse_rectangles`) — so the quantized scene is
+/// **bit-identical** to the loaded one.
 ///
 /// The router quantizes its input this way ([`super::route_all`]), so the
 /// display always routes the scene the save file describes: a drag's
@@ -62,6 +62,16 @@ pub(crate) const NO_RECT_KEY: RectKey = (f32::MAX, f32::MAX, f32::MAX, f32::MAX)
 
 pub(crate) fn rect_geom_key(r: &Rectangle) -> RectKey {
     (r.center.y, r.center.x, r.size.y, r.size.x)
+}
+
+/// The [`RectKey`] of the rectangle `id` in `squares` — [`NO_RECT_KEY`]
+/// when no rectangle carries the id (the linear-find read the order-key
+/// builders share).
+pub(crate) fn rect_geom_of(squares: &[Rectangle], id: u32) -> RectKey {
+    squares
+        .iter()
+        .find(|r| r.id == id)
+        .map_or(NO_RECT_KEY, rect_geom_key)
 }
 
 pub(crate) fn key_cmp(a: &RectKey, b: &RectKey) -> std::cmp::Ordering {

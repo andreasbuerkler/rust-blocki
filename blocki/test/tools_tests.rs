@@ -31,11 +31,8 @@
 //! `apply_load` hygiene (paste mode cancelled, clipboard kept).
 
 use super::*;
+use crate::image_view::tests::image;
 use crate::model::Edges;
-
-fn image() -> ImageView {
-    ImageView::from_seed(0x9E37_79B9_7F4A_7C15_u64)
-}
 
 /// The Delete tool's line-removal hit test (`ImageView::hit_line`): the
 /// first placed line whose on-screen segment lies within `LINE_HIT_PX`

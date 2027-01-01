@@ -67,7 +67,8 @@ impl Rectangle {
 /// deleting an endpoint rectangle moves or removes the line (the route
 /// is derived from the geometry, never stored). The line is drawn
 /// inside the SVG (below the rectangles) in
-/// its own color ([`color`]), is never an egui widget, and is saved with
+/// its own color ([`Self::color`]), is never an egui widget, and is
+/// saved with
 /// the document (the `<metadata>` JSON carries the two endpoint ids and
 /// the color, see `file_io::svg_metadata`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

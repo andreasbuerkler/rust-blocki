@@ -17,7 +17,7 @@ use eframe::egui;
 
 use super::RoutedLine;
 use super::canonical::{NO_RECT_KEY, RectKey, key_cmp, rect_geom_key};
-use super::consts::{EPS, LINE_CLEARANCE, STUB};
+use super::consts::{EPS, LINE_CLEARANCE};
 use super::geometry::seg_seg_distance;
 use super::obstacles::Obstacles;
 use super::ports::LinePorts;
@@ -28,7 +28,7 @@ use crate::model::{Line, Rectangle};
 /// How many of the failed line's edge-pair combos the blocker scan reads:
 /// the front of the router's own trial order ([`combo_trial_keys`]'s
 /// sort — the facing pair first among equal lower bounds, then by the
-/// tips' L1 distance + the two stubs, [`STUB`] each, then the combo
+/// tips' L1 distance + the two stubs, [`super::STUB`] each, then the combo
 /// index). The corridors of the combos deeper in the order are skipped —
 /// the rip-up step re-pins the *front* of the trial order first, so the
 /// analysis mirrors it.

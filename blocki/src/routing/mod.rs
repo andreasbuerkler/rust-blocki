@@ -237,7 +237,7 @@ use eframe::egui;
 // quantization helper through this module's scope, as they did when the
 // routing lived in one file.
 use crate::file_io::round2;
-use crate::model::{Line, Rectangle};
+use crate::model::Rectangle;
 
 // The module's face: the public API the rest of the crate consumes
 // (`route_all`, `RoutedLine`) plus the items the unit tests (and the doc
@@ -249,34 +249,32 @@ use crate::model::{Line, Rectangle};
 pub(crate) use astar::rule15_terminus_verdict;
 pub(crate) use cache::{ComponentRouteCache, RouteKey, route_key};
 pub(crate) use canonical::{
-    NO_RECT_KEY, RectKey, canonical_orientations, key_cmp, line_key_cmp, quantize_squares,
-    rect_geom_key,
+    NO_RECT_KEY, RectKey, canonical_orientations, key_cmp, quantize_squares, rect_geom_key,
 };
 pub(crate) use centering::{center_bends, is_centered};
-pub(crate) use conflict::{BLOCKER_PROBE_CAP, TOP_COMBOS, departing_partners, unroutable_blockers};
+pub(crate) use conflict::{BLOCKER_PROBE_CAP, departing_partners, unroutable_blockers};
 pub(crate) use consts::{
     ASTAR_BEND_SCALE, ASTAR_SPLIT_WEIGHT, BEND_VIOLATION_WEIGHT, EPS, LINE_CLEARANCE,
     MIN_BEND_DIST, RECT_CLEARANCE, STUB,
 };
 pub(crate) use geometry::{
-    DIRS, cross, dir_of, hop_simple, l1, on_segment, path_length, path_self_clear,
-    point_near_rect, point_near_rect_edge, seg_near_rect, seg_seg_distance, segs_cross,
-    unit_axis,
+    DIRS, l1, on_segment, path_length, path_self_clear, point_near_rect,
+    point_near_rect_edge, seg_near_rect, seg_seg_distance, segs_cross,
 };
 pub(crate) use grid::{Grid, Key};
-pub(crate) use obstacles::{Obstacles, clearance_to, seg_poly_clear};
-pub(crate) use ports::{LinePorts, Port, PortChoice, PortLayout, edge_normal, fraction_along};
+pub(crate) use obstacles::{Obstacles, clearance_to};
+pub(crate) use ports::{PortChoice, PortLayout, edge_normal};
 pub(crate) use pipeline::{
-    RouteBest, consider, find_center, line_components, route_all, route_all_cached,
+    consider, find_center, line_components, route_all, route_all_cached,
     route_component_with_report,
 };
 pub(crate) use repair::{REPAIR_BUDGET, REPAIR_BUDGET_DEP_PASS, repair_pass};
 pub(crate) use ripup::{
-    MAX_CANON_ROUNDS, MAX_CONVERGENCE_ROUNDS, RIPUPS_PER_LINE, RipupReport, ripup_cap,
+    MAX_CANON_ROUNDS, MAX_CONVERGENCE_ROUNDS, RipupReport, ripup_cap,
     route_component_ripup_with_report,
 };
 pub(crate) use route::{
-    facing_pair, merge_collinear, path_valid, route_combo, route_combos, route_line,
+    merge_collinear, path_valid, route_combo, route_combos, route_line,
 };
 pub(crate) use rule15::{
     NO_EXIT, EdgePort, Rule15Bend, Rule15FrameBend, after_offset_of, exit_of, exit_port_spacings,

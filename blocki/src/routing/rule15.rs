@@ -9,7 +9,7 @@ use eframe::egui;
 
 use super::RoutedLine;
 use super::consts::EPS;
-use super::geometry::l1;
+use super::geometry::{l1, path_length};
 use super::obstacles::Obstacles;
 use crate::model::Rectangle;
 
@@ -186,7 +186,7 @@ pub(crate) fn rule15_bends_of(poly: &[egui::Pos2], squares: &[Rectangle]) -> Vec
         exit_of(poly[poly.len() - 1], squares).unwrap_or(NO_EXIT),
     ];
     let ports = [poly[0], poly[poly.len() - 1]];
-    let len = poly.windows(2).map(|w| l1(w[0], w[1])).sum::<f32>();
+    let len = path_length(poly);
     let mut along = 0.0;
     let mut out: Vec<Rule15Bend> = Vec::new();
     for w in poly.windows(3) {
@@ -338,6 +338,35 @@ fn rule15_frame_of(b: &Rule15Bend, exit_at: usize) -> Rule15FrameBend {
     }
 }
 
+/// The port coordinates on the shared exit `ka` of a coupled pair:
+/// `Some((ca, cb))` when both lines have a port on `ka` and the two
+/// ports are **neighbours** on that edge (the neighbouring scope —
+/// [`neighbours_on`]); `None` when either port is missing or the pair
+/// is not neighbouring there (the pair is read nowhere on this frame).
+fn shared_exit_port_coords(
+    ka: (u32, usize),
+    q: &Rule15Bend,
+    b: &Rule15Bend,
+    edge_ports: &[EdgePort],
+) -> Option<(f32, f32)> {
+    let (Some(pa), Some(pb)) = (
+        port_on_exit(ka, &q.exits, &q.ports),
+        port_on_exit(ka, &b.exits, &b.ports),
+    ) else {
+        return None;
+    };
+    let (ca, cb) = (port_coord_on(ka.1, pa), port_coord_on(ka.1, pb));
+    let routed = edge_ports
+        .iter()
+        .find(|(k, _)| *k == ka)
+        .map(|(_, v)| v.as_slice())
+        .unwrap_or_default();
+    if !neighbours_on(ca, cb, routed) {
+        return None; // not a neighboring pair on this edge
+    }
+    Some((ca, cb))
+}
+
 /// The rule-15 reading of one bend pair: `Some(spacings)` when the two
 /// bends' lines are **neighbouring** members of a shared
 /// `(rectangle, edge)` bundle — `spacings` are the pair's port spacings
@@ -390,21 +419,9 @@ fn rule15_pair_spacings(
             if b.exits[j] != ka {
                 continue;
             }
-            let (Some(pa), Some(pb)) = (
-                port_on_exit(ka, &q.exits, &q.ports),
-                port_on_exit(ka, &b.exits, &b.ports),
-            ) else {
+            let Some((ca, cb)) = shared_exit_port_coords(ka, q, b, edge_ports) else {
                 continue;
             };
-            let (ca, cb) = (port_coord_on(ka.1, pa), port_coord_on(ka.1, pb));
-            let routed = edge_ports
-                .iter()
-                .find(|(k, _)| *k == ka)
-                .map(|(_, v)| v.as_slice())
-                .unwrap_or_default();
-            if !neighbours_on(ca, cb, routed) {
-                continue; // not a neighboring pair on this edge
-            }
             let s = (ca - cb).abs();
             if !spacings.iter().any(|&x| (x - s).abs() < EPS) {
                 spacings.push(s);
@@ -592,19 +609,7 @@ pub(crate) fn rule15_pair_verdict(
         // The frame out of `ka`: only where the pair's ports are
         // neighbours (the neighbouring scope — [`rule15_pair_spacings`]
         // verified at least one such frame exists).
-        let (Some(pa), Some(pb)) = (
-            port_on_exit(ka, &q.exits, &q.ports),
-            port_on_exit(ka, &b.exits, &b.ports),
-        ) else {
-            continue;
-        };
-        let (ca, cb) = (port_coord_on(ka.1, pa), port_coord_on(ka.1, pb));
-        let routed = edge_ports
-            .iter()
-            .find(|(k, _)| *k == ka)
-            .map(|(_, v)| v.as_slice())
-            .unwrap_or_default();
-        if !neighbours_on(ca, cb, routed) {
+        if shared_exit_port_coords(ka, q, b, edge_ports).is_none() {
             continue;
         }
         let (qa, ba) = (rule15_frame_of(q, i), rule15_frame_of(b, j));

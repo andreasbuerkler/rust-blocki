@@ -5854,7 +5854,7 @@ fn the_dense_scene_drag_timing() {
         x[6] as f32 / x[5].max(1) as f32
     );
     println!(
-        "  seg_clear {} / point_clear {} / rule15 {} / hop_simple {}",
+        "  seg_clear {} / point_clear {} / rule15 {} / hop_test {}",
         x[7], x[8], x[9], x[10]
     );
     let mut best = f32::MAX;

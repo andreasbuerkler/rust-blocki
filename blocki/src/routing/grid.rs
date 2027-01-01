@@ -70,7 +70,8 @@ pub(crate) struct Grid {
     /// node `id` in direction `d` all stay inside the grid **and** land
     /// on passable nodes (k = 0 when the first step is out of bounds or
     /// not passable). Exactly the `k` the A\* ray scan computes per
-    /// expansion ([`super::astar_search`]): the scan breaks at the first
+    /// expansion (the A\* search's own ray scan): the scan breaks at
+    /// the first
     /// out-of-bounds or `!passable` node, and the origin node's own
     /// passability is not part of it (the scan never tests it either) —
     /// so the table's `k` is the scan's `k`. Computed once per grid with

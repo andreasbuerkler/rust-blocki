@@ -11,7 +11,8 @@ use eframe::egui;
 use super::{RipupReport, RoutedLine};
 use super::cache::{ComponentEntry, ComponentRouteCache};
 use super::canonical::{
-    NO_RECT_KEY, RectKey, canonical_orientations, key_cmp, line_key_cmp, quantize_squares, rect_geom_key,
+    NO_RECT_KEY, RectKey, canonical_orientations, key_cmp, line_key_cmp, quantize_squares,
+    rect_geom_key, rect_geom_of,
 };
 use super::consts::EPS;
 use super::geometry::path_length;
@@ -296,12 +297,7 @@ pub(crate) fn line_components(squares: &[Rectangle], lines: &[Line]) -> Vec<Vec<
         (Some(p), Some(q)) => (p.x - q.x).powi(2) + (p.y - q.y).powi(2),
         _ => f32::MAX,
     };
-    let rect_key = |id: u32| -> RectKey {
-        squares
-            .iter()
-            .find(|r| r.id == id)
-            .map_or(NO_RECT_KEY, rect_geom_key)
-    };
+    let rect_key = |id: u32| rect_geom_of(squares, id);
     let line_gk = |l: &Line| (rect_key(l.from), rect_key(l.to));
     let key_of = |comp: &Vec<usize>| -> (f32, (RectKey, RectKey), u32) {
         let ls: Vec<&Line> = comp.iter().map(|&i| &lines[i]).collect();

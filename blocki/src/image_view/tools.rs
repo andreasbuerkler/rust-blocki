@@ -642,7 +642,8 @@ impl ImageView {
 
     /// The **group delete** of `update_delete`: the press target (a
     /// square or a placed line) is **in the selection**, so the whole
-    /// selection goes — [`Document::remove_group`] removes the selected
+    /// selection goes — [`crate::document::Document::remove_group`]
+    /// removes the selected
     /// rects, every line attached to any of them, and the selected line
     /// ids — and the selection itself is cleared (it is gone, so nothing
     /// may stay selected) along with the hover and line hints (their
@@ -802,7 +803,8 @@ impl ImageView {
     /// `color_tool.color`, owned by the `Buttons` class); **when the
     /// target is in the group selection, the whole selection is
     /// recolored instead** (every selected rect and every selected
-    /// line — [`Document::set_selection_color`], the selection
+    /// line — [`crate::document::Document::set_selection_color`],
+    /// the selection
     /// staying); a click in space that hits neither (or over the open
     /// dropdown) does nothing.
     ///

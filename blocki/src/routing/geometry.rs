@@ -1,7 +1,8 @@
 //! The geometry helpers: the point/segment primitives and the obstacle
 //! tests they feed — the rectangle clearances read as Euclidean distances
 //! (rules 6/14), the segment-distance and crossing tests (rule 5), and the
-//! rule-16 simplicity reads (`path_self_clear`, `hop_simple`).
+//! rule-16 simplicity reads (`path_self_clear`, the A\* hop test's
+//! `hop_simple_walk` + `hop_stubs_clear` halves).
 //! The canonical pipeline description lives in [`super`]'s header.
 
 use eframe::egui;
@@ -219,7 +220,7 @@ pub(crate) fn path_self_clear(path: &[egui::Pos2]) -> bool {
     true
 }
 
-/// The walk-segment half of [`hop_simple`]: the hop must not cross or
+/// The walk-segment half of the A\* hop test: the hop must not cross or
 /// touch the walk so far (`walk_segs`, in walk order — the expanding
 /// state's cached segments), the walk's **last** segment excluded (it
 /// ends at the hop's start point `p` — the adjacency exemption
@@ -243,7 +244,7 @@ pub(crate) fn hop_simple_walk(
     true
 }
 
-/// The stub half of [`hop_simple`]: the hop must not cross or touch
+/// The stub half of the A\* hop test: the hop must not cross or touch
 /// either stub (`stub_a_seg` the port→tip start stub, `stub_b_seg` the
 /// tip→port goal stub). The adjacency exemptions mirror
 /// [`path_self_clear`]: the **first** hop starts at the first stub's tip
@@ -269,41 +270,6 @@ pub(crate) fn hop_stubs_clear(
         return false;
     }
     true
-}
-
-/// The search-side rule-16 test of one candidate hop `p`→`q` (the A\*
-/// hop placement): the hop must not cross or touch the walk so far
-/// (`walk_segs`, in walk order — the expanding state's cached segments)
-/// or either stub (`stub_a_seg` the port→tip start stub,
-/// `stub_b_seg` the tip→port goal stub). The adjacency exemptions
-/// mirror [`path_self_clear`]: the walk's **last** segment ends at the
-/// hop's start point `p` (the hop continues it — skipped); the **first**
-/// hop starts at the first stub's tip (skipping the start stub — it can
-/// touch only there: the retrace direction is ruled out by the U-turn
-/// skip and the outward continuation shares only the tip); the hop
-/// **into the goal** ends at the last stub's tip (skipping the goal
-/// stub — the arrival connection; a hop that would overlap it comes
-/// from the port side, arrives in the ruled-out arrival direction, and
-/// its escapes touch the stub and die here). Everything else is the
-/// [`seg_touches`] read: a crossing **or a touch** (the distance-0
-/// T-touch) rules the hop out.
-///
-/// Kept as the reference composition of the two halves; the A\* hop test
-/// runs them through its walk-bbox prefilter ([`hop_simple_walk`] is
-/// skipped for a provably clear prefix, [`hop_stubs_clear`] always
-/// runs), so this entry point has no caller left in the crate.
-#[allow(dead_code)]
-pub(crate) fn hop_simple(
-    walk_segs: &[(egui::Pos2, egui::Pos2)],
-    stub_a_seg: [egui::Pos2; 2],
-    stub_b_seg: [egui::Pos2; 2],
-    p: egui::Pos2,
-    q: egui::Pos2,
-    first: bool,
-    into_goal: bool,
-) -> bool {
-    hop_simple_walk(walk_segs, p, q)
-        && hop_stubs_clear(p, q, stub_a_seg, stub_b_seg, first, into_goal)
 }
 
 /// The conservative separating test of two axis-aligned boxes

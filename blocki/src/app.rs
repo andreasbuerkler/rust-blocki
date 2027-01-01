@@ -239,7 +239,7 @@ impl eframe::App for App {
     }
 }
 
-/// The per-frame copy/paste/cancel key state for [`App::update`] —
+/// The per-frame copy/paste/cancel key state for [`eframe::App::update`] —
 /// `(copy, paste, escape)` — as a pure function of the frame's input, so
 /// the detection logic is unit-testable (`test/app_tests.rs`) without an
 /// eframe `Frame`.

@@ -46,8 +46,8 @@ pub(crate) mod time {
         /// The rule-15 verdict calls inside A\* (bend placement +
         /// terminus).
         Rule15,
-        /// The [`hop_simple`](super::geometry::hop_simple) calls inside
-        /// A\* (rule 16).
+        /// The A\* hop simplicity test calls (rule 16 — the inline
+        /// `hop_simple_walk` + `hop_stubs_clear` composition).
         HopSimple,
         /// [`route_line`](super::route::route_line) total (nests the
         /// buckets above).
@@ -175,7 +175,7 @@ pub(crate) mod stats {
         static POINTCLEARS: Cell<u64> = const { Cell::new(0) };
         /// The rule-15 verdict calls inside A\*.
         static RULE15S: Cell<u64> = const { Cell::new(0) };
-        /// The `hop_simple` calls inside A\*.
+        /// The A\* hop simplicity test calls.
         static HOPS: Cell<u64> = const { Cell::new(0) };
     }
 
@@ -239,7 +239,7 @@ pub(crate) mod stats {
     }
 
     /// Note one `seg_clear` / `point_clear` / rule-15 verdict /
-    /// `hop_simple` call (the fine-grained A\* breakdown).
+    /// hop-test call (the fine-grained A\* breakdown).
     pub(crate) fn note_seg_clear() {
         SEGCLEARS.with(|c| c.set(c.get() + 1));
     }

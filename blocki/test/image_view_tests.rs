@@ -24,7 +24,9 @@
 
 use super::*;
 
-fn image() -> ImageView {
+/// The seeded `ImageView` the tools tests share (declared `pub(crate)`
+/// for `tools_tests.rs` — the `sample_rectangle` pattern in `model`).
+pub(crate) fn image() -> ImageView {
     ImageView::from_seed(0x9E37_79B9_7F4A_7C15_u64)
 }
 

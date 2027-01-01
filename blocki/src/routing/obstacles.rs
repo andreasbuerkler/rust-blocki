@@ -52,15 +52,15 @@ pub(crate) struct Obstacles<'a> {
     /// only grows), the candidate line's own port is checked against it.
     pub(crate) edge_ports: Vec<EdgePort>,
     /// The routed polylines flattened into their segments, each with
-    /// its AABB — the [`seg_clear`] pre-filter (see there).
+    /// its AABB — the [`Obstacles::seg_clear`] pre-filter (see there).
     segs: Vec<RoutedSeg>,
-    /// The uniform-grid bucket index over [`segs`] (built once in
-    /// [`new`]): a `cols`×`rows` grid of cells of size
+    /// The uniform-grid bucket index over [`Self::segs`] (built once in
+    /// [`Obstacles::new`]): a `cols`×`rows` grid of cells of size
     /// [`LINE_CLEARANCE`] tiling the segment AABBs' extent inflated by
     /// one cell, the origin `(ox, oy)` the inflated min corner;
     /// `buckets[cy * cols + cx]` holds the indices of the segments
-    /// whose AABBs overlap cell `(cx, cy)`. [`for_each_nearby`]
-    /// queries it — the index only **narrows the scan**, the
+    /// whose AABBs overlap cell `(cx, cy)`. The `for_each_nearby`
+    /// query — the index only **narrows the scan**, the
     /// per-segment tests are unchanged (the safety argument lives
     /// there). Degenerate: `cols * rows == 1` (an extent too large for
     /// the cap, or a single segment) makes the index scan-all; empty
@@ -222,8 +222,8 @@ impl<'a> Obstacles<'a> {
     /// `exempt` ([`Obstacles::bundle_mates`]), which keep [`clearance_to`]
     /// instead (rule 5 waived, rule 4's no-crossing/no-touching binding).
     ///
-    /// The routed-segment scan runs **flat** over [`segs`] rather than
-    /// through the uniform-grid index [`point_clear`] queries: measured
+    /// The routed-segment scan runs **flat** over [`Self::segs`] rather than
+    /// through the uniform-grid index [`Self::point_clear`] queries: measured
     /// on the dense 13-line scene, the grid's per-query overhead plus
     /// the long-ray fallbacks (a fifth of the hop tests span enough
     /// cells to scan everything anyway) cost more than the flat
@@ -312,7 +312,7 @@ impl<'a> Obstacles<'a> {
     /// Calls `f` with the indices of the segments registered in the
     /// cells overlapping the query box `(x0, y0)–(x1, y1)`, stopping
     /// early when `f` returns `false` (the `all`-style short-circuit
-    /// the [`seg_clear`]/[`point_clear`] scans had). The caller must
+    /// the [`Self::seg_clear`]/[`Self::point_clear`] scans had). The caller must
     /// pass the query box **inflated by `LINE_CLEARANCE + 2 * EPS`**
     /// on both axes (both call sites do).
     ///

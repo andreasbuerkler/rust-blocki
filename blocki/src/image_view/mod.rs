@@ -873,6 +873,8 @@ pub(crate) fn image_rect(width: f32, height: f32) -> egui::Rect {
     )
 }
 
+// `pub(crate)` so `tools`' tests can reuse the `image()` fixture
+// defined in the test file (the `sample_rectangle` pattern in `model`).
 #[cfg(test)]
 #[path = "../../test/image_view_tests.rs"]
-mod tests;
+pub(crate) mod tests;

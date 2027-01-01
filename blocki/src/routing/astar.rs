@@ -354,7 +354,7 @@ fn astar_search(
         // list is built **once per expansion** and every candidate hop
         // below reads it — no walk is reconstructed per hop. The last
         // entry ends at `p`, the hop's start point: the adjacency
-        // exemption of [`hop_simple`] skips it.
+        // exemption of the hop test skips it.
         {
             let mut chain: Vec<egui::Pos2> = Vec::new();
             let mut cur = st;
@@ -560,7 +560,7 @@ fn astar_search(
                     // ([`box_separated`], no epsilon) proves no tested
                     // segment can touch the hop — the loop is skipped;
                     // otherwise it runs exactly as before. The result is
-                    // [`hop_simple`]'s: the prefix box is the union of
+                    // the plain hop test's: the prefix box is the union of
                     // every loop-tested segment's box, and a segment
                     // touching the hop implies its box overlaps the hop's
                     // box.
@@ -579,11 +579,7 @@ fn astar_search(
                 // unless it goes straight on; a hop into the goal bends
                 // at the goal's tip unless it merges with the last
                 // stub (packed into the cost — see [`ASTAR_BEND_SCALE`]).
-                let bends = if g[st] == 0.0 {
-                    usize::from(d2 != no_first ^ 1)
-                } else {
-                    usize::from(d2 != d)
-                };
+                let bends = usize::from(bends_here);
                 let tip = if nid == goal {
                     usize::from(d2 != no_last ^ 1)
                 } else {

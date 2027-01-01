@@ -10,7 +10,7 @@
 
 use eframe::egui;
 
-use super::canonical::{NO_RECT_KEY, RectKey, line_key_cmp, rect_geom_key};
+use super::canonical::{RectKey, line_key_cmp, rect_geom_of};
 use super::pipeline::{RouteBest, base_order_of, consider};
 use super::ports::{PortChoice, PortLayout};
 use super::ripup::{RipupCtx, run_passes};
@@ -127,12 +127,7 @@ pub(crate) fn repair_pass(
     // pair's slice to ~budget/(P+1) ≈ 7, below the rank of its dep-free
     // re-pinning (the sweep's families B/C stayed dep this way; C's sits
     // past rank 64 and needs the full space).
-    let rect_gk = |id: u32| -> RectKey {
-        squares
-            .iter()
-            .find(|r| r.id == id)
-            .map_or(NO_RECT_KEY, rect_geom_key)
-    };
+    let rect_gk = |id: u32| rect_geom_of(squares, id);
     let line_gk = |l: &Line| (rect_gk(l.from), rect_gk(l.to));
     let mut pairs: Vec<RepairPair> = Vec::new();
     if !dep_only {
