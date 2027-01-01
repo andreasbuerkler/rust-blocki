@@ -125,9 +125,12 @@ and the current class layout is in [DIAGRAM.md](DIAGRAM.md).
     rectangle, a dashed
     preview of the line the click would commit: the candidate is routed
     through the same deterministic orthogonal router as the placed lines
-    (`routing`), so the preview shows the exact route the line will have
-    once placed (it counts itself as a line, so the ports it reserves
-    are shown); a click on it commits
+    (`routing`), **once against the placed picture** (the placed lines'
+    routes as frozen obstacles — `routing::route_preview`), so the
+    preview shows the route the line takes in the surrounding geometry
+    (it counts itself as a line, so the ports it reserves are shown);
+    committing re-runs the full pipeline, so on dense scenes the exact
+    corridor may shift a little; a click on it commits
     the line (its endpoints are the
     two rectangles themselves — moving either one later re-routes the
     line); clicking the pending rectangle

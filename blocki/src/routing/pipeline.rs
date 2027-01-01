@@ -16,9 +16,10 @@ use super::canonical::{
 };
 use super::consts::EPS;
 use super::geometry::path_length;
+use super::obstacles::Obstacles;
 use super::ports::{PortChoice, PortLayout};
-use super::route::clear_combo_memo;
-use super::rule15::rule15_departures_of;
+use super::route::{clear_combo_memo, route_line};
+use super::rule15::{Rule15Bend, rule15_bends_of, rule15_departures_of};
 use crate::model::{Line, Rectangle};
 
 /// Route every line of the document: the deterministic entry point the
@@ -215,6 +216,78 @@ fn route_all_impl(
     out.into_iter()
         .map(|r| r.expect("every line is routed by its component"))
         .collect()
+}
+
+/// The Line tool's live preview route: the candidate line
+/// `(from_id, to_id)` routed **once** against the placed picture — every
+/// rectangle and the placed lines' routes as frozen obstacles — instead
+/// of the whole pipeline.
+///
+/// The preview is deliberately an **approximation** of the committed
+/// routing: placing the line re-runs the full [`route_all`] pipeline (the
+/// rip-up dynamics may move the placed lines around it), but the preview
+/// re-rasterizes on every preview change and a full re-route per hover
+/// change cost seconds on dense documents — so the candidate sees
+/// exactly its committed geometry (the canonical orientation, rule 10,
+/// and the port slots of a layout over the placed lines **plus** the
+/// candidate — the committed run's layout includes every line), against
+/// the placed routes with their rule-15 bend tables, and stops there.
+/// An unroutable placed line is no obstacle (rule 11); none of the
+/// placed routes is a frozen carryover (the candidate connects two
+/// rectangles of one component — its placed neighbours are that
+/// component's own lines, hugging their clearance exactly as in the
+/// committed run).
+///
+/// Returns the candidate's routed polyline, or `None` when it is
+/// unroutable against the placed picture **or** an endpoint rectangle is
+/// missing (the callers draw the dashed fallback — and skip it when a
+/// rectangle is missing, as everywhere else).
+pub(crate) fn route_preview(
+    squares: &[Rectangle],
+    placed: &[Line],
+    placed_routes: &[RoutedLine],
+    from_id: u32,
+    to_id: u32,
+) -> Option<Vec<egui::Pos2>> {
+    // The candidate: `u32::MAX` as the id (line ids count up from 1, so
+    // its slot can never collide with a placed line's in the sort
+    // order), the color never read (rule 10).
+    let candidate = Line {
+        id: u32::MAX,
+        from: from_id,
+        to: to_id,
+        color: egui::Color32::TRANSPARENT,
+    };
+    // The committed geometry: the canonical orientation (rule 10) and
+    // the port slots among **every** line of the document — the placed
+    // lines plus the candidate (the committed layout sees all of them;
+    // the placed lines are already canonical, the re-orientation is the
+    // idempotent no-op that keeps this one code path).
+    let mut all: Vec<Line> = placed.to_vec();
+    all.push(candidate);
+    let all = canonical_orientations(squares, &all);
+    let candidate = all.last().copied()?;
+    let layout = PortLayout::new(squares, &all);
+    // A missing endpoint rectangle leaves the line without ports — the
+    // committed run skips it, the preview returns `None` (the callers
+    // skip the preview then).
+    let ports = layout.ports_of(candidate.id)?;
+    // The obstacle set: every rectangle, the placed routes (an
+    // unroutable placed line is no obstacle — rule 11) with the
+    // rule-15 bends of their paths, none frozen (see the function docs).
+    let routed_obs: Vec<(u32, Vec<egui::Pos2>)> = placed_routes
+        .iter()
+        .filter_map(|r| r.path.as_ref().map(|p| (r.id, p.clone())))
+        .collect();
+    let mut bends: Vec<Rule15Bend> = Vec::new();
+    for (_, poly) in &routed_obs {
+        bends.extend(rule15_bends_of(poly, squares));
+    }
+    let obs = Obstacles::new(squares, &routed_obs, &bends, 0);
+    // The one route: `route_line`'s own keeping-first contract (the
+    // phase-1/phase-2 cascade over the 16 combos) against the frozen
+    // picture.
+    route_line(&candidate, ports, &obs, None, &[]).map(|(path, _, _)| path)
 }
 
 /// The line-connected components of the scene: the rects a chain of

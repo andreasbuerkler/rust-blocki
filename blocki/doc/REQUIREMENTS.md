@@ -79,8 +79,11 @@ throughout the code and docs.
 - **T4** — **Line:** two clicks → a line between the two rectangles,
   routed by the deterministic orthogonal router (`routing`) so that every
   route satisfies the [routing rules](#routing-rules) (rule 1–16). The
-  new line gets the **Color** tool's selected color (the preview shows the
-  candidate's actual route); cancel by re-click or empty space; add-only —
+  new line gets the **Color** tool's selected color (the preview shows
+  the candidate's route against the placed picture — the frozen-obstacle
+  approximation, `routing::route_preview`; committing re-runs the full
+  pipeline, so on dense scenes the exact corridor may shift a little);
+  cancel by re-click or empty space; add-only —
   removing a line is the Delete tool's job; deleting a rectangle removes
   its lines; several lines between the same pair are allowed. The route
   is always derived from the geometry at render time — never stored.

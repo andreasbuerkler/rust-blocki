@@ -93,6 +93,15 @@ classDiagram
         -rects: Vec~(u32, Pt, Pt)~
         -routed: Vec~(u32, Vec<Pt>)~
     }
+    class routing_GridKey {
+        -pa_point: Pt
+        -pa_tip: Pt
+        -pb_point: Pt
+        -pb_tip: Pt
+        -rects: Vec~(u32, Pt, Pt)~
+        -routed: Vec~(u32, Vec<Pt>)~
+        -exempt: Vec~u32~
+    }
     class routing_Port {
         -edge: usize
         -point: Pos2

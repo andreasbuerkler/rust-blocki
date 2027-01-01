@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use eframe::egui;
 
@@ -88,6 +89,12 @@ pub(crate) fn route_line(
     super::stats::note_line();
     #[cfg(test)]
     let _timer = super::time::Timer::new(super::time::Bucket::RouteLine);
+    // The per-line grid memo (see [`GridKey`]): cleared at the start of
+    // every `route_line`, so its entries never outlive the line whose
+    // phases share them (the memory stays bounded by one line's combo
+    // count — the clearing is the bound, not a correctness requirement:
+    // the key is exact).
+    GRID_MEMO.with(|m| m.borrow_mut().clear());
     // Rule 15 outranks rule 7/13: the bundle-keeping route wins even
     // when it is longer or bend-heavier — "the equal parallel spacing
     // is never relaxed to shorten a route"; a departure survives only
@@ -416,6 +423,86 @@ pub(crate) fn clear_combo_memo() {
     COMBO_MEMO.with(|m| m.borrow_mut().clear());
 }
 
+/// The per-`route_line` grid memo key: **exactly** the inputs of one
+/// [`Grid::new`] build — the combo's two ports (point + tip, as [`Pt`]
+/// bit patterns, the grid's required coordinates) and the obstacle
+/// geometry the grid reads (the rects, the routed polylines), plus the
+/// same-bundle mates the per-node passability exempts. The derived
+/// tables (`obs.bends`, `obs.edge_ports`) and `obs.frozen` are implied
+/// by `routed` + `rects` exactly as in [`ComboKey`]'s argument — the
+/// grid is a pure function of this key, so a hit returns the bit-
+/// identical grid the build would compute.
+///
+/// The memo it feeds removes the duplicate grid builds the keeping-first
+/// dynamics repeat: [`route_line`]'s phase 2 re-searches the combos
+/// phase 1 already searched (their grids — tips + obstacle geometry,
+/// nothing else — are identical; only the phase flag differs, and the
+/// combo memo keys on that flag), which on the dense scene rebuilt
+/// every phase-1 grid a second time.
+#[derive(PartialEq, Eq, Hash, Clone)]
+struct GridKey {
+    pa_point: Pt,
+    pa_tip: Pt,
+    pb_point: Pt,
+    pb_tip: Pt,
+    rects: Vec<(u32, Pt, Pt)>,
+    routed: Vec<(u32, Vec<Pt>)>,
+    exempt: Vec<u32>,
+}
+
+/// Build the memo key of one [`Grid::new`] build (see [`GridKey`]).
+fn grid_key(pa: &Port, pb: &Port, obs: &Obstacles<'_>, exempt: &[u32]) -> GridKey {
+    let pt = |p: (f32, f32)| (p.0.to_bits(), p.1.to_bits());
+    GridKey {
+        pa_point: pt((pa.point.x, pa.point.y)),
+        pa_tip: pt((pa.tip.x, pa.tip.y)),
+        pb_point: pt((pb.point.x, pb.point.y)),
+        pb_tip: pt((pb.tip.x, pb.tip.y)),
+        rects: obs
+            .rects
+            .iter()
+            .map(|r| (r.id, pt((r.center.x, r.center.y)), pt((r.size.x, r.size.y))))
+            .collect(),
+        routed: obs
+            .routed
+            .iter()
+            .map(|(id, poly)| (*id, poly.iter().map(|p| pt((p.x, p.y))).collect()))
+            .collect(),
+        exempt: exempt.to_vec(),
+    }
+}
+
+// The per-line grid memo (see [`GridKey`]): cleared at the start of
+// every [`route_line`], so the grids it holds are the ones the line's
+// two keeping-first phases share and nothing else. `Rc` — a hit clones
+// the handle (the grid itself is immutable behind it), a miss stores
+// the built grid without a copy.
+thread_local! {
+    static GRID_MEMO: RefCell<HashMap<GridKey, Rc<Grid>>> = RefCell::new(HashMap::new());
+}
+
+/// The grid for one [`Grid::new`] build, from the per-line memo: a hit
+/// returns the previously built grid (bit-identical — the key is exact),
+/// a miss builds, stores and returns the new one.
+fn grid_memoized(
+    pa: &Port,
+    pb: &Port,
+    obs: &Obstacles<'_>,
+    exempt: &[u32],
+) -> Rc<Grid> {
+    let key = grid_key(pa, pb, obs, exempt);
+    if let Some(hit) = GRID_MEMO.with(|m| m.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let grid = Rc::new(Grid::new([(pa.tip, pa.point), (pb.tip, pb.point)], obs, exempt));
+    // The stored handle points at the same grid — the clone only bumps
+    // the reference count (the grid itself is never copied).
+    GRID_MEMO.with(|m| {
+        m.borrow_mut().insert(key, grid.clone());
+    });
+    grid
+}
+
 /// Route one edge-pair combo: the stubs + the A\* grid path between the
 /// stub tips, validated (axis alignment, clearances, rule 14, rule 15,
 /// rule 16) —
@@ -494,7 +581,11 @@ fn route_combo_work(
         return None;
     }
     let q_ports = [pa.point, pb.point];
-    let grid = Grid::new([(pa.tip, pa.point), (pb.tip, pb.point)], obs, &mates);
+    // The grid from the per-line memo (see [`grid_memoized`]): the
+    // keeping-first phases' duplicate builds resolve to one build — the
+    // grid's contents are a pure function of the memo key, so a hit is
+    // bit-identical to a rebuild.
+    let grid = grid_memoized(&pa, &pb, obs, &mates);
     let start = grid.node_at(pa.tip)?;
     let goal = grid.node_at(pb.tip)?;
     // The stub directions: the first grid hop must not spike back along

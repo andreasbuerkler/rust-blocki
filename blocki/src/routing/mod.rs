@@ -266,7 +266,7 @@ pub(crate) use obstacles::{Obstacles, clearance_to};
 pub(crate) use ports::{PortChoice, PortLayout, edge_normal};
 pub(crate) use pipeline::{
     consider, find_center, line_components, route_all, route_all_cached,
-    route_component_with_report,
+    route_component_with_report, route_preview,
 };
 pub(crate) use repair::{REPAIR_BUDGET, REPAIR_BUDGET_DEP_PASS, repair_pass};
 pub(crate) use ripup::{

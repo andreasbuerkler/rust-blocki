@@ -223,12 +223,13 @@ pub(crate) struct ScreenAids {
     /// pending-endpoint highlight, `FILL_PENDING`).
     pub(crate) pending: Option<u32>,
     /// The Line tool's live preview: the two square ids the dashed
-    /// preview connects (the candidate's routed points, resolved
-    /// against the squares at render time — or the dashed
-    /// center-to-center fallback when unroutable) and the color the
-    /// committed line will get (the **Color** tool's selected color —
-    /// drawn at 50% opacity so the preview shows the line's actual
-    /// color).
+    /// preview connects (the candidate's routed points, resolved at
+    /// render time by routing it **once** against the placed picture —
+    /// the preview approximation, see `routing::route_preview` — or
+    /// the dashed center-to-center fallback when unroutable) and the
+    /// color the committed line will get (the **Color** tool's selected
+    /// color — drawn at 50% opacity so the preview shows the line's
+    /// actual color).
     pub(crate) preview_line: Option<(u32, u32, egui::Color32)>,
     /// The current group selection (the selected rectangle and line
     /// ids, from the marquee or a paste) — each selected square gets
@@ -601,48 +602,35 @@ pub(crate) fn build_svg(
         svg.push_str(&ghost_rect(&sq, true));
     }
     // The Line tool's preview (see `ScreenAids::preview_line`): the
-    // candidate routed through the same router against the placed lines
-    // and squares (the route it will have once placed), on top, at 50%
-    // opacity — an unroutable candidate previews as the dashed fallback,
-    // a missing endpoint rectangle skips it.
+    // candidate routed **once** against the placed picture — the placed
+    // lines' routes as frozen obstacles (the preview approximation,
+    // see `routing::route_preview`), on top, at 50% opacity — an
+    // unroutable candidate previews as the dashed fallback, a missing
+    // endpoint rectangle skips it.
     if let Some((from_id, to_id, color)) = aids.preview_line {
-        // `u32::MAX` as the id: line ids count up from 1
-        // (`AddState::next_line_id`), so the candidate cannot collide
-        // with a placed line's id in the sort order.
-        let mut lines_with = lines.to_vec();
-        lines_with.push(Line {
-            id: u32::MAX,
-            from: from_id,
-            to: to_id,
-            color,
-        });
-        // The candidate is the last input line — `route_all` returns one
-        // result per input line, in order.
-        if let Some(candidate) = routing::route_all(squares, &lines_with).pop() {
-            let color = hex_color(color);
-            match &candidate.path {
-                Some(points) => {
-                    svg.push_str(&format!(
-                        r##"<polyline points="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
-                        points_attr(points),
-                        color,
-                        PREVIEW_OPACITY,
-                        LINE_WIDTH
+        let color = hex_color(color);
+        match routing::route_preview(squares, lines, routed, from_id, to_id) {
+            Some(points) => {
+                svg.push_str(&format!(
+                    r##"<polyline points="{}" fill="none" stroke="{}" stroke-opacity="{:.2}" stroke-width="{:.1}" stroke-dasharray="4 3"/>"##,
+                    points_attr(&points),
+                    color,
+                    PREVIEW_OPACITY,
+                    LINE_WIDTH
+                ));
+            }
+            None => {
+                if let (Some(from), Some(to)) = (
+                    squares.iter().find(|s| s.id == from_id),
+                    squares.iter().find(|s| s.id == to_id),
+                ) {
+                    svg.push_str(&unroutable_line(
+                        from,
+                        to,
+                        &color,
+                        LINE_WIDTH,
+                        Some(PREVIEW_OPACITY),
                     ));
-                }
-                None => {
-                    if let (Some(from), Some(to)) = (
-                        squares.iter().find(|s| s.id == from_id),
-                        squares.iter().find(|s| s.id == to_id),
-                    ) {
-                        svg.push_str(&unroutable_line(
-                            from,
-                            to,
-                            &color,
-                            LINE_WIDTH,
-                            Some(PREVIEW_OPACITY),
-                        ));
-                    }
                 }
             }
         }
