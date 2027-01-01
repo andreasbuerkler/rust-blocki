@@ -3,7 +3,8 @@
 //! components ([`line_components`]) and runs the rip-up pipeline (the
 //! undo-and-swap free phase, the canonicalization rounds and the
 //! dep-removal repair tail — [`super::ripup`]) with the acceptance
-//! ([`consider`]) **per component** ([`route_component`]).
+//! ([`consider`]) **per component** ([`route_component_with_report`]).
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use eframe::egui;
 
@@ -14,10 +15,9 @@ use super::canonical::{
 };
 use super::consts::EPS;
 use super::geometry::path_length;
-use super::obstacles::Obstacles;
 use super::ports::{PortChoice, PortLayout};
-use super::route::{clear_combo_memo, route_line};
-use super::rule15::{Rule15Bend, rule15_bends_of, rule15_departures_of};
+use super::route::clear_combo_memo;
+use super::rule15::rule15_departures_of;
 use crate::model::{Line, Rectangle};
 
 /// Route every line of the document: the deterministic entry point the
@@ -26,7 +26,7 @@ use crate::model::{Line, Rectangle};
 ///
 /// The lines are routed **per line-connected component** (the rects a
 /// chain of lines links — [`line_components`]): each component runs the
-/// whole pipeline below alone ([`route_component`]), with every
+/// whole pipeline below alone ([`route_component_with_report`]), with every
 /// rectangle of the scene and the final routes of the components routed
 /// before it (the shortest connection first — the frozen-obstacle order
 /// mirrors the global shortest-first semantics) in its obstacle set.
@@ -48,7 +48,7 @@ use crate::model::{Line, Rectangle};
 /// (the consumers skip it — there is no center to draw the fallback to);
 /// an unroutable line is not an obstacle for the others.
 ///
-/// Per component, [`route_component`] delegates to the rip-up pipeline
+/// Per component, [`route_component_with_report`] delegates to the rip-up pipeline
 /// ([`super::ripup`]): a **free phase** routes the lines one by one in
 /// the canonical geometry order, resolving every conflict (an unroutable
 /// line or a rule-15 departure) with the **undo-and-swap** — the blocker
@@ -84,7 +84,7 @@ pub(crate) fn route_all(squares: &[Rectangle], lines: &[Line]) -> Vec<RoutedLine
 /// components routed before it — are bit-identical to a cached entry
 /// reuses its routes with **zero router work**; every other component
 /// runs exactly as in [`route_all`]. The result is bit-identical either
-/// way: `route_component` is a pure function of its inputs, and the
+/// way: `route_component_with_report` is a pure function of its inputs, and the
 /// cached and the plain paths share **one implementation**
 /// ([`route_all_impl`] — the component split, the frozen-obstacle
 /// semantics and the ordering logic exist only there). The cache is
@@ -135,7 +135,7 @@ fn route_all_impl(
     // Locality: the lines split into their line-connected components —
     // the rects a chain of lines links ([`line_components`]) — and each
     // component runs the whole pipeline below **alone**
-    // ([`route_component`]): its own passes, convergence rounds, repair
+    // ([`route_component_with_report`]): its own passes, convergence rounds, repair
     // budget and acceptance. The components share nothing but the
     // obstacle set — every rectangle of the scene binds its clearance
     // zone for every route (rules 1 and 2), and each component routes
@@ -167,7 +167,7 @@ fn route_all_impl(
         // The cache lookup: the component's effective inputs — the full
         // quantized scene rects, the component's own lines and the
         // frozen routes of the components routed before it —
-        // bit-identical to a cached entry's? [`route_component`] is a
+        // bit-identical to a cached entry's? [`route_component_with_report`] is a
         // pure function of them, so the cached routes are exact (the
         // whole result stays bit-identical to a fresh [`route_all`]) and
         // the component costs zero router work. A miss (any input
@@ -221,7 +221,7 @@ fn route_all_impl(
 /// (existing) endpoint rects. Returns the line **indices** (into the
 /// input `lines`) per component, ascending within a component, the
 /// components ordered by their **routing key** — the same geometry-first
-/// discriminator the line order of [`route_pass`] uses, read per
+/// discriminator the base line order ([`base_order_of`]) uses, read per
 /// component: the smallest center-to-center distance of the component's
 /// lines first (the component holding the globally shortest connection
 /// routes first — the frozen-obstacle order mirrors the global
@@ -325,9 +325,9 @@ pub(crate) fn line_components(squares: &[Rectangle], lines: &[Line]) -> Vec<Vec<
 }
 
 /// The routing pipeline for one line-connected component (the body of
-/// [`route_all`] below the component split): a thin delegation to the
-/// rip-up-and-reroute loop ([`super::route_component_ripup`], via
-/// [`route_component_with_report`]) — the
+/// [`route_all`] below the component split) with the rip-up report
+/// ([`RipupReport`]): a thin delegation to the rip-up-and-reroute loop
+/// ([`super::route_component_ripup_with_report`]) — the
 /// component's lines run through the rip-up conflict loop, the
 /// canonicalization phase and the dep-removal repair tail **alone**,
 /// with **every** rectangle of the scene and the `frozen` routes (the
@@ -336,29 +336,14 @@ pub(crate) fn line_components(squares: &[Rectangle], lines: &[Line]) -> Vec<Vec<
 /// clearance zones and their routes keep detouring each other without
 /// sharing any search state (the rip-up budget, the candidate boards and
 /// the acceptance are component-local). Returns the results **in the
-/// input order** of `lines`. Read by the unit tests only — the driver
-/// ([`route_all_impl`]) calls [`route_component_with_report`] directly
-/// for every fresh component, so the routes-only wrapper carries the
-/// allow below.
-#[allow(dead_code)]
-pub(crate) fn route_component(
-    squares: &[Rectangle],
-    lines: &[Line],
-    frozen: &[(u32, Vec<egui::Pos2>)],
-) -> Vec<RoutedLine> {
-    route_component_with_report(squares, lines, frozen).routes
-}
-
-/// [`route_component`] with the rip-up report ([`RipupReport`]): the
-/// same pure function of the inputs, returning the routes **and** the
-/// bookkeeping the per-component cache stores — the **learned order**
-/// the free phase converged on (the cache carries it next to the
-/// routes, so a warm hit is provably the same routing a cold run would
-/// do). The driver ([`route_all_impl`]) calls this for every fresh
-/// component — the cached path records the learned order into the
-/// entry; [`route_component`] is the routes-only thin wrapper on top
-/// (the tests' read). The driver's only report read is `order`; the
-/// report's other fields are the tests' (see [`RipupReport`]).
+/// input order** of `lines` **and** the bookkeeping the per-component
+/// cache stores — the **learned order** the free phase converged on
+/// (the cache carries it next to the routes, so a warm hit is provably
+/// the same routing a cold run would do). The driver ([`route_all_impl`])
+/// calls this for every fresh component — the cached path records the
+/// learned order into the entry; the driver's only report read is
+/// `order`, the report's other fields are the tests' (see
+/// [`RipupReport`]).
 pub(crate) fn route_component_with_report(
     squares: &[Rectangle],
     lines: &[Line],
@@ -367,10 +352,11 @@ pub(crate) fn route_component_with_report(
     super::ripup::route_component_ripup_with_report(squares, lines, frozen)
 }
 
-/// The base routing order shared by [`route_pass`] and the rip-up
-/// loop's free phase ([`super::ripup`]'s `base_order`): lines without
-/// ports (a missing endpoint rectangle — the same contract both filter
-/// on) stay out; the rest are ordered shortest center-to-center
+/// The base routing order shared by every forward pass — the rip-up
+/// loop's free phase ([`super::ripup`]) and the repair's pinned candidate
+/// passes ([`super::repair_pass`]) alike: lines without
+/// ports (a missing endpoint rectangle — the filter the order applies)
+/// stay out; the rest are ordered shortest center-to-center
 /// distance first, then the lines' endpoint-rect geometry keys (the
 /// pure-geometry discriminator — a relabeling of the line ids ties only
 /// true twins, rule 10), then the line id (the deterministic priority
@@ -454,7 +440,7 @@ pub(crate) struct RouteBest {
 ///    behind the canonical ones (a non-canonical result's departures
 ///    never rank — it is already the last resort) and is read on the
 ///    true count ([`super::rule15_departures_of`]), which the dep-aware repair
-///    trigger of [`route_component`] uses even for a non-canonical best.
+///    trigger of [`route_component_with_report`] uses even for a non-canonical best.
 /// 4. **Among the rest, the total length** — the deterministic last
 ///    resort (within the [`super::EPS`] tie band).
 ///
@@ -466,7 +452,7 @@ pub(crate) struct RouteBest {
 /// output picture — its departures are none of its business (the
 /// candidates it seeds are re-ranked by the acceptance above). When a
 /// departure **stands** after that pass and the best is fully routed,
-/// [`route_component`] re-runs the repair from the best's **own**
+/// [`route_component_with_report`] re-runs the repair from the best's **own**
 /// choices — the dep picture's configuration (see the second pass there:
 /// the length-ranked base can wall off every dep-free re-pinning).
 pub(crate) fn consider(
@@ -534,104 +520,6 @@ fn rank_of(canonical: bool, unroutable: u32, splits: usize) -> (u8, u32, usize) 
         u8::from(!canonical),
         if canonical { unroutable } else { 0 },
         if canonical { splits } else { 0 },
-    )
-}
-
-/// One full routing pass over the document with the given port layout
-/// and optional edge pins: the lines routed shortest-direct-distance
-/// first, each against the rectangles and the already-routed lines as
-/// obstacles. `frozen` seeds the obstacle set with the final routes of
-/// the line-disconnected components routed before this pass's component
-/// in [`route_all`] — they bind their clearance like routed lines (the
-/// detour semantics) without being re-routed here. With `pins` (the
-/// repair's re-pinning assignment — [`super::repair_pass`] re-routes a
-/// candidate pinned to its pairs' new edge pairs),
-/// every pinned line must connect through the given edge pair — the
-/// edges the pin names — or it comes back unroutable.
-/// `banned` lists the (line, rectangle, edge) triples no exit may use
-/// (a triple forbids **that line** from exiting through the rectangle's
-/// edge, the edge stays open to the others — the per-line exclusion of
-/// the knocked-out lines' tried edges the pinned convergence rounds
-/// apply; [`super::ripup`] threads it through [`super::route_line`]
-/// directly, the repair passes none).
-/// Returns the results **in the input order** of `lines`, plus one
-/// [`super::PortChoice`] per routable line (the port edges the route landed
-/// on).
-pub(crate) fn route_pass(
-    layout: &PortLayout,
-    squares: &[Rectangle],
-    lines: &[Line],
-    pins: Option<&[PortChoice]>,
-    banned: &[(u32, u32, usize)],
-    frozen: &[(u32, Vec<egui::Pos2>)],
-) -> (Vec<RoutedLine>, Vec<PortChoice>) {
-    #[cfg(test)]
-    super::stats::note_pass();
-    // The routing order (the one shared with the rip-up free phase —
-    // [`base_order_of`]): shortest center-to-center distance first, then
-    // the lines' endpoint-rect geometry (the pure-geometry discriminator
-    // — a relabeling of the line ids ties only true twins, rule 10),
-    // then the line id (the deterministic priority the user confirmed).
-    let order = base_order_of(layout, squares, lines);
-    // The frozen routes (the final routes of the components routed
-    // before this one in [`route_all`]) seed the obstacle set: they bind
-    // their clearance like any routed line (the crossing-line detours),
-    // without being re-routed here. Their bends never join the rule-15
-    // table — a bundle is a pair of lines sharing a (rectangle, edge),
-    // and the frozen routes share no rectangle with this component's
-    // lines (the components are line-disconnected), so no bundle pairs
-    // with them exist.
-    let mut routed_obs: Vec<(u32, Vec<egui::Pos2>)> = frozen.to_vec();
-    // The rule-15 bend table: every routed line's bends, appended as the
-    // lines route (the table the A* bend checks read).
-    let mut rule15_table: Vec<Rule15Bend> = Vec::new();
-    let mut results: Vec<RoutedLine> = Vec::with_capacity(order.len());
-    let mut choices: Vec<PortChoice> = Vec::new();
-    for id in order {
-        let line = lines
-            .iter()
-            .find(|l| l.id == id)
-            .expect("the base order is built from the lines");
-        // Safety: [`base_order_of`] filters the lines without ports.
-        let ports = layout.ports_of(id).expect("filtered there");
-        let obs = Obstacles::new(squares, &routed_obs, &rule15_table, frozen.len());
-        // The cycle-breaking pin: the edge pair the line must connect
-        // through (None in the ordinary passes).
-        let pin = pins.and_then(|ps| {
-            ps.iter()
-                .find(|c| c.line_id == line.id)
-                .map(|c| (c.from_edge, c.to_edge))
-        });
-        let routed = route_line(line, ports, &obs, pin, banned);
-        if let Some((path, from_edge, to_edge)) = routed {
-            choices.push(PortChoice {
-                line_id: line.id,
-                from_edge,
-                to_edge,
-            });
-            rule15_table.extend(rule15_bends_of(&path, squares));
-            routed_obs.push((line.id, path.clone()));
-            results.push(RoutedLine {
-                id: line.id,
-                path: Some(path),
-            });
-        } else {
-            results.push(RoutedLine::unroutable(line.id));
-        }
-    }
-    // Return in the input order of `lines`.
-    (
-        lines
-            .iter()
-            .map(|l| {
-                results
-                    .iter()
-                    .find(|r| r.id == l.id)
-                    .cloned()
-                    .unwrap_or_else(|| RoutedLine::unroutable(l.id))
-            })
-            .collect(),
-        choices,
     )
 }
 

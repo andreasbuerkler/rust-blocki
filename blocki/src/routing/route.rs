@@ -4,6 +4,7 @@
 //! ([`route_combos`]), one combo at a time ([`route_combo`]) — plus the
 //! path assembly and the hard-rule validation of the finished route
 //! ([`path_valid`]).
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -261,23 +262,6 @@ pub(crate) fn route_combos(
         .map(|(_, merged, ae, be)| (merged.clone(), *ae, *be))
 }
 
-/// Route one edge-pair combo: the stubs + the A\* grid path between the
-/// stub tips, validated (axis alignment, clearances, rule 14, rule 15,
-/// rule 16) —
-/// or `None` when the combo is infeasible (a blocked stub, a blocked
-/// tip, an unreachable goal, or a validation failure).
-///
-/// Rule 15 is a hard constraint of the search itself, read per bend on
-/// its own at the bend's placement ([`super::astar`]) and for the goal-tip bend
-/// at the terminus ([`super::rule15_terminus_verdict`]): the combo's route is
-/// its shortest rule-15-feasible one, or the combo is infeasible. In the
-/// keeping phase (`no_splits`) "feasible" tightens to **0-split** — a
-/// hop or a goal-tip bend that would leave a bundle rules the combo's
-/// route out (the departure is then mandatory for this combo only when
-/// the keeping phase fails as a whole). The finished merged path is
-/// re-checked with [`super::path_rule15_ok`] — the backstop for the degenerate
-/// routes the placement checks never ran on (the start == goal early
-/// return).
 /// Test-only: the input fingerprint of one [`route_combo`] call — a
 /// FNV-1a fold over everything the result is a function of (the line's
 /// endpoint ids, the combo's two ports, the obstacle geometry — rects,
@@ -414,6 +398,9 @@ fn combo_key(
 // every `route_all_impl` run, so a run never accumulates across
 // scenes/drags (correctness does not depend on the clearing — the key
 // is exact — but the memory stays bounded by one run's combo count).
+// The memo only removes the identical-input re-searches the
+// rip-up/canonicalization dynamics repeat — measured ~30% of the dense
+// scene's combo searches.
 thread_local! {
     /// The memo: one entry per distinct [`route_combo`] input seen this
     /// run — the combo's result (the merged path, or `None` for an
@@ -429,6 +416,23 @@ pub(crate) fn clear_combo_memo() {
     COMBO_MEMO.with(|m| m.borrow_mut().clear());
 }
 
+/// Route one edge-pair combo: the stubs + the A\* grid path between the
+/// stub tips, validated (axis alignment, clearances, rule 14, rule 15,
+/// rule 16) —
+/// or `None` when the combo is infeasible (a blocked stub, a blocked
+/// tip, an unreachable goal, or a validation failure).
+///
+/// Rule 15 is a hard constraint of the search itself, read per bend on
+/// its own at the bend's placement ([`super::astar`]) and for the goal-tip bend
+/// at the terminus ([`super::rule15_terminus_verdict`]): the combo's route is
+/// its shortest rule-15-feasible one, or the combo is infeasible. In the
+/// keeping phase (`no_splits`) "feasible" tightens to **0-split** — a
+/// hop or a goal-tip bend that would leave a bundle rules the combo's
+/// route out (the departure is then mandatory for this combo only when
+/// the keeping phase fails as a whole). The finished merged path is
+/// re-checked with [`super::path_rule15_ok`] — the backstop for the degenerate
+/// routes the placement checks never ran on (the start == goal early
+/// return).
 pub(crate) fn route_combo(
     line: &Line,
     ports: &LinePorts,

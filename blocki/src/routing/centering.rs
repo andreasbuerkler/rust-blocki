@@ -3,6 +3,7 @@
 //! bend or a segment midpoint — never growing the route, keeping every
 //! segment at least [`super::MIN_BEND_DIST`] long and never sliding into a
 //! bundle departure the route did not have (rule 15 wins over rule 8).
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use eframe::egui;
 

@@ -4,6 +4,7 @@
 //! tie-breaks compare — a relabeling of the ids ties only true twins, and
 //! every line is canonicalized to one orientation before routing
 //! ([`canonical_orientations`]).
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use eframe::egui;
 

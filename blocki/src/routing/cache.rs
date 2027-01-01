@@ -1,29 +1,10 @@
 //! The route cache's state: the [`RouteKey`] the [`super::route_all`]
-//! result is cached under (the **quantized geometry only** — rule 10:
-//! the routing never reads the colors, and the quantization absorbs a
-//! drag's sub-precision f32 accumulation) and — since the per-component
-//! reuse — the [`ComponentRouteCache`] the routing driver fills: one
-//! entry per line-connected component, its **effective inputs** (the
-//! quantized scene rects, the component's own lines, the frozen routes
-//! of the components routed before it) plus the routes they produced.
-//! The cached path and the plain [`super::route_all`] path share **one
-//! implementation** ([`super::route_all_impl`]): the driver looks each
-//! component's inputs up here and reuses the entry when all three are
-//! bit-identical — `route_component` is a pure function of its inputs,
-//! so the reuse is exact and the result stays bit-identical to a fresh
-//! [`super::route_all`].
-//!
-//! The entry also carries the **learned order** the rip-up free phase
-//! converged on ([`super::RipupReport::order`]) — metadata, never a
-//! reuse input: a hit returns the cached routes untouched, and the
-//! stored order is the same one a cold run over the same inputs
-//! learns. The reuse is therefore **exact memoization** — bit-identical
-//! effective inputs give bit-identical routes *and* the same learned
-//! order — and deliberately **not** a learning accelerator across
-//! changed inputs: nearest-neighbor order seeding is **not** done (rule
-//! 10: the routes must stay a pure function of the geometry — a
-//! history-dependent seed would make identical geometries route
-//! differently and break the drag anti-drift guard).
+//! result is cached under and the [`ComponentRouteCache`] the routing
+//! driver fills — one entry per line-connected component (its effective
+//! inputs, the routes they produced, the learned order). The canonical
+//! description of the cacheable driver lives in [`super`]'s header; the
+//! type docs below carry the exactness argument, the reuse condition
+//! and the pool-rebuilt-per-run property.
 
 use eframe::egui;
 
@@ -87,13 +68,13 @@ pub(crate) fn route_key(squares: &[Rectangle], lines: &[Line]) -> RouteKey {
 /// **effective inputs** (the quantized scene rects — every rect of the
 /// scene binds its clearance zone for every route — the component's own
 /// lines, and the frozen routes of the components routed before it)
-/// plus the routes [`super::route_component`] produced for them and
+/// plus the routes [`super::route_component_with_report`] produced for them and
 /// the **learned order** the run converged on.
 ///
 /// The cached path and the plain [`super::route_all`] path share **one
 /// implementation** ([`super::route_all_impl`]): the driver looks each
 /// component's inputs up here and reuses the entry when all three are
-/// bit-identical — `route_component` is a pure function of its inputs,
+/// bit-identical — `route_component_with_report` is a pure function of its inputs,
 /// so the reuse is exact and the whole result stays bit-identical to a
 /// fresh [`super::route_all`] (the anti-drift guard: the drag test in
 /// `image_view_tests.rs` compares the incrementally cached result
@@ -121,7 +102,7 @@ pub(crate) fn route_key(squares: &[Rectangle], lines: &[Line]) -> RouteKey {
 /// far away can in principle renumber another component's nodes and
 /// flip its tie-breaks — "this component is unaffected by that rect" is
 /// not provable without re-running it. A component is reused only when
-/// `route_component` would be handed bit-identical inputs.
+/// `route_component_with_report` would be handed bit-identical inputs.
 #[derive(Default)]
 pub(crate) struct ComponentRouteCache {
     /// The entries of the last run, in the routing order (the routing
@@ -148,13 +129,13 @@ pub(super) struct ComponentEntry {
     /// `the_picture_is_invariant_under_colors`).
     rects: Vec<(u32, egui::Pos2, egui::Vec2)>,
     /// The component's own lines (canonical orientation — what
-    /// `route_component` reads): (id, from, to) per line, in the
+    /// `route_component_with_report` reads): (id, from, to) per line, in the
     /// component's order. The colors are never read (rule 10).
     lines: Vec<(u32, u32, u32)>,
     /// The frozen routes of the components routed before it (the
     /// crossing-line detour obstacles).
     frozen: Vec<(u32, Vec<egui::Pos2>)>,
-    /// The routes `route_component` produced (in the input order of
+    /// The routes `route_component_with_report` produced (in the input order of
     /// `lines`) — the driver scatters them back to the global input
     /// order and extends the frozen obstacles from them.
     pub(super) routes: Vec<RoutedLine>,
@@ -172,7 +153,7 @@ pub(super) struct ComponentEntry {
 }
 
 impl ComponentEntry {
-    /// The entry for `route_component`'s run over `lines` (the
+    /// The entry for `route_component_with_report`'s run over `lines` (the
     /// component's lines, canonical orientation) against the `rects`
     /// (the quantized scene) and `frozen`, with the routes the run
     /// produced and its **learned order** (the [`super::RipupReport`]
@@ -194,9 +175,9 @@ impl ComponentEntry {
         }
     }
 
-    /// Whether re-running `route_component` on the current inputs would
+    /// Whether re-running `route_component_with_report` on the current inputs would
     /// give the cached routes: all three effective inputs are
-    /// bit-identical to the entry's — `route_component` is a pure
+    /// bit-identical to the entry's — `route_component_with_report` is a pure
     /// function of them, so the reuse is exact. The rects and the lines
     /// compare as the geometry the routing reads (id/center/size and
     /// id/from/to — the colors are never read, rule 10); the frozen

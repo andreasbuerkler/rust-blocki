@@ -2,6 +2,7 @@
 //! [`super::RECT_CLEARANCE`] Euclidean distance and the already-routed
 //! polylines at [`super::LINE_CLEARANCE`], with the rule-15 bend table and
 //! the edge-ports table precomputed once per construction.
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use eframe::egui;
 
@@ -106,7 +107,7 @@ impl<'a> Obstacles<'a> {
     /// struct docs). `frozen` is the number of leading `routed` entries
     /// that are frozen carryover routes (see the field docs) — they bind
     /// their clearance like any routed line, but they stay out of the
-    /// grid's hug coordinates; [`super::route_pass`] passes the component's
+    /// grid's hug coordinates; [`super::ripup`] passes the component's
     /// frozen count, the unit tests pass 0.
     pub(crate) fn new(
         rects: &'a [Rectangle],

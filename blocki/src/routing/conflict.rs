@@ -7,6 +7,7 @@
 //! order. Nothing here changes a route: the module is the candidate list
 //! the rip-up step reads (wired into the production pipeline — the rip-up
 //! loop consumes every item below).
+//! The canonical pipeline description lives in [`super`]'s header.
 
 // Every item is wired into the production pipeline: the rip-up loop
 // ([`super::ripup`]) reads the candidate lists and the probe cap, so the

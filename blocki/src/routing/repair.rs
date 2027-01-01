@@ -2,14 +2,18 @@
 //! ([`repair_pass`]): re-pins pairs of lines in the best fully-routed
 //! configuration — the pairs sharing a `(rectangle, edge)` group, then the
 //! pairs carrying a rule-15 departure — and re-routes each candidate pinned
-//! to its own edges, within the per-pair-sliced budget ([`REPAIR_BUDGET`],
+//! to its own edges through the unified forward-pass runner ([`run_passes`]
+//! at a **zero** swap budget — the conflict handling inert, one plain pass
+//! per candidate), within the per-pair-sliced budget ([`REPAIR_BUDGET`],
 //! [`REPAIR_BUDGET_DEP_PASS`]).
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use eframe::egui;
 
 use super::canonical::{NO_RECT_KEY, RectKey, line_key_cmp, rect_geom_key};
-use super::pipeline::{RouteBest, consider, route_pass};
+use super::pipeline::{RouteBest, base_order_of, consider};
 use super::ports::{PortChoice, PortLayout};
+use super::ripup::{RipupCtx, run_passes};
 use super::route::{combo_trial_keys, facing_pair};
 use super::rule15::rule15_departing_line_pairs;
 use super::spacing::{respread_uneven_edges, rule12_holds};
@@ -72,7 +76,7 @@ pub(crate) const REPAIR_BUDGET_DEP_PASS: usize = 256;
 /// 15 spacing knocks a line out, and the ban-and-free rounds cannot
 /// undo the greedy choice). The repair re-pins **pairs of lines** in the
 /// base configuration (the best fully-routed candidate's choices —
-/// complete: they cover every line; [`super::route_component`] may run the
+/// complete: they cover every line; [`super::route_component_with_report`] may run the
 /// repair a second time from the accepted best's **own** choices when a
 /// departure stands after the first pass — the dep picture's
 /// configuration, see there) — first the pairs **sharing a
@@ -82,7 +86,11 @@ pub(crate) const REPAIR_BUDGET_DEP_PASS: usize = 256;
 /// departure couples lines that may share no edge in the base — the
 /// endpoint enumeration alone cannot re-pin them away) — to every
 /// alternative edge pair, and re-routes each candidate pinned to its own
-/// edges on a freshly re-spaced board. The first candidate that routes
+/// edges on a freshly re-spaced board — through the rip-up runner's
+/// [`run_passes`] at a **zero** swap budget with every line pinned to
+/// the candidate (the conflict handling inert: a pinned line's conflict
+/// reads blocker-less, a zero budget never swaps — exactly one plain
+/// forward pass per candidate, the shape the old greedy pass had). The first candidate that routes
 /// **every** line on canonical ports goes to the acceptance (which then
 /// ranks one above any imperfect best). The pairs are tried
 /// most-shared-group first (ties by the line ids), the dep pairs after
@@ -110,7 +118,7 @@ pub(crate) fn repair_pass(
     // **geometry**: the two lines' endpoint-rect keys, sorted within the
     // pair (symmetric under a line-id relabeling — rule 10), then the
     // line ids (the last resort among true twins). The dep-standing
-    // second pass of [`route_component`] runs with `dep_only` — the
+    // second pass of [`route_component_with_report`] runs with `dep_only` — the
     // endpoint-sharing enumeration is skipped so the departing pairs (the
     // direct lever of a standing departure) are the only pairs, dividing
     // the **dep-pass budget** ([`REPAIR_BUDGET_DEP_PASS`] — the full
@@ -292,8 +300,37 @@ pub(crate) fn repair_pass(
                 .collect();
             let mut layout = PortLayout::new(squares, lines);
             respread_uneven_edges(&mut layout, squares, lines, &assignment);
-            let (routed, rchoices) =
-                route_pass(&layout, squares, lines, Some(&assignment), &[], frozen);
+            // The candidate runs through the **unified forward-pass
+            // runner** ([`run_passes`]) at a **zero** swap budget with
+            // every line pinned to the candidate's assignment: the
+            // conflict handling is inert — a pinned line's conflict
+            // reads blocker-less (no probe) and the swap branch is
+            // gated on the budget — so the run is exactly one plain
+            // forward pass over the base order: one `route_line` per
+            // line against the accumulated obstacles, one counted pass
+            // (the shape the old greedy pass loop had).
+            let order = base_order_of(&layout, squares, lines);
+            let mut ctx = RipupCtx {
+                squares,
+                lines,
+                frozen,
+                budget: 0,
+                swaps: 0,
+                best: None,
+                routed_best: None,
+                swapped_pairs: Vec::new(),
+            };
+            let (run_order, routed, pass_choices, _canonical) =
+                run_passes(&layout, &mut ctx, &order, Some(&assignment), &[]);
+            // The runner assembles the choices in the **input** order of
+            // the lines; the candidate vector the acceptance (and the
+            // report) has always received is in **routing** order —
+            // restore it (a zero budget never swaps, so `run_order` is
+            // `order` itself).
+            let rchoices: Vec<PortChoice> = run_order
+                .iter()
+                .filter_map(|id| pass_choices.iter().find(|c| c.line_id == *id).copied())
+                .collect();
             if routed.iter().all(|r| r.path.is_some())
                 && rule12_holds(&layout, squares, lines, &rchoices)
             {

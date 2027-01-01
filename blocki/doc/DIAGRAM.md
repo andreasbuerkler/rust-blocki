@@ -80,6 +80,19 @@ classDiagram
         +save_inputs() Vec2)
         +apply_load(squares: Vec~Rectangle~, lines: Vec~Line~, view: Rect) void
     }
+    class routing_ComboKey {
+        -from: u32
+        -to: u32
+        -ae: u32
+        -be: u32
+        -no_splits: bool
+        -pa_point: Pt
+        -pa_tip: Pt
+        -pb_point: Pt
+        -pb_tip: Pt
+        -rects: Vec~(u32, Pt, Pt)~
+        -routed: Vec~(u32, Vec<Pt>)~
+    }
     class routing_Port {
         -edge: usize
         -point: Pos2
@@ -111,6 +124,15 @@ classDiagram
         -parent: Vec~u32~
         -closed: Vec~bool~
         -walks: Vec~Vec<(egui::Pos2, egui::Pos2)>~
+        -wbbox: Vec~[f32; 4]~
+    }
+    class time_routing_Timer {
+        -bucket: Bucket
+        -start: Instant
+        +new(bucket: Bucket) Self
+    }
+    class time_routing_Drop {
+        +drop() void
     }
     class routing_Rule15Bend {
         -point: Pos2
@@ -157,6 +179,16 @@ classDiagram
         -path: Vec~egui::Pos2~
         -choice: routing_PortChoice
     }
+    class routing_RipupCtx~'a~ {
+        -squares: &'a [Rectangle]
+        -lines: &'a [Line]
+        -frozen: &'a [(u32, Vec~egui::Pos2~
+        -budget: usize
+        -swaps: usize
+        -best: Option~routing_RouteBest~
+        -routed_best: Option~routing_RouteBest~
+        -swapped_pairs: Vec~(u32, u32)~
+    }
     class routing_Key {
     }
     class routing_Eq {
@@ -171,9 +203,11 @@ classDiagram
         -xs: Vec~f32~
         -ys: Vec~f32~
         -passable: Vec~bool~
+        -run: Vec~u32~
         +new(tips: Pos2); 2], obs: &Obstacles~'_~, exempt: &[u32]) Self
         +node_at(p: Pos2) Option~usize~
         +point_of(id: usize) Pos2
+        +run_at(id: usize, d: usize) u32
     }
     class routing_RoutedLine {
         -id: u32
@@ -196,11 +230,17 @@ classDiagram
         -bends: &'a [Rule15Bend]
         -edge_ports: Vec~EdgePort~
         -segs: Vec~routing_RoutedSeg~
+        -cols: usize
+        -rows: usize
+        -ox: f32
+        -oy: f32
+        -buckets: Vec~Vec<u32>~
         -frozen: usize
         +new(rects: &'a [Rectangle], routed: &'a [(u32, Vec~egui::Pos2~, bends: &'a [Rule15Bend], frozen: usize) Self
         +bundle_mates(exits: &[(u32, usize); 2]) Vec~u32~
         +seg_clear(p: Pos2, q: Pos2, exempt: &[u32]) bool
         +point_clear(p: Pos2, exempt: &[u32]) bool
+        +for_each_nearby(x0: f32, y0: f32, x1: f32, y1: f32, f: impl FnMut(u32) -> bool) bool
         +stub_clear(port: &Port, exit_rect: u32, exempt: &[u32]) bool
         +rect(id: u32) Option~&Rectangle~
     }
@@ -463,6 +503,8 @@ classDiagram
     routing_RipupReport --> routing_RoutedLine
     routing_RipupReport --> routing_PortChoice
     routing_Entry --> routing_PortChoice
+    routing_RipupCtx --> routing_RouteBest
+    routing_RipupCtx --> routing_RouteBest
     routing_Obstacles --> routing_RoutedSeg
     routing_ComponentRouteCache --> routing_ComponentEntry
     routing_ComponentEntry --> routing_RoutedLine

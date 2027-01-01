@@ -2,6 +2,7 @@
 //! its endpoint rectangles, spaced evenly along each shared edge
 //! ([`PortLayout`]) — plus the per-pass port bookkeeping types
 //! ([`PortChoice`], [`fraction_along`]).
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use eframe::egui;
 

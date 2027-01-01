@@ -3949,7 +3949,7 @@ fn sort_dep_scenes(v: &mut [(f32, f32)]) {
 /// tests walling off the corner quadrants (v0.3.19's Euclidean-distance
 /// clearance removed it); families A/B's dep-free pictures sit behind a
 /// re-pinning of the departing pair that only the dep picture's **own**
-/// choices reach (the dep-standing second pass of [`route_component`]);
+/// choices reach (the dep-standing second pass of [`route_component_with_report`]);
 /// family C's sits past rank 64 in the departing pair's candidate order —
 /// beyond the slice a shared budget leaves — and needs the dep-pass budget's
 /// full per-pair space ([`REPAIR_BUDGET_DEP_PASS`]). The empty set is the
@@ -4017,7 +4017,7 @@ fn the_rect3_placement_sweep_is_rule15_clean_and_departure_free() {
 /// **dep-free**: no dep at all on this grid. The families' dep was a search
 /// artifact, never a property of the geometry: the family-A scenes (the last
 /// dep-free blockers on this grid, (−13,−19)/(−13,−18)) are dep-free under
-/// the dep-standing second pass of [`route_component`], and the family-D
+/// the dep-standing second pass of [`route_component_with_report`], and the family-D
 /// scenes ((16,−20)/(16,−19)) have been dep-free since v0.3.19 — the
 /// Euclidean-distance clearance opened the rectangle corner quadrants and
 /// the twins 1/8 keep their bundle on the routes the inflated-box tests had
@@ -4061,7 +4061,7 @@ fn the_rect3_placement_sweep_sample_is_rule15_clean_and_departure_free() {
     // artifact all along, never a property of the geometry. The family-A
     // points (−13,−19)/(−13,−18) — the last dep blockers on this grid —
     // are dep-free under the dep-standing second pass of
-    // [`route_component`]: the departing pairs re-pinned from the dep
+    // [`route_component_with_report`]: the departing pairs re-pinned from the dep
     // picture's own choices, dividing the whole budget, reach the legal
     // dep-free picture the greedy dynamics never found. The family-D
     // points (16,−20)/(16,−19) became dep-free in v0.3.19: the
@@ -4299,7 +4299,7 @@ fn the_component_cache_reuses_an_untouched_component() {
     // rects — unchanged, the change is line-level — its own lines, and
     // its frozen routes, empty: it routes first) are bit-identical to
     // the cached entry, so its routes are reused with zero router work.
-    // The reuse is exact: `route_component` is a pure function of its
+    // The reuse is exact: `route_component_with_report` is a pure function of its
     // inputs, so the whole result stays bit-identical to a fresh
     // `route_all` (the drag test in `image_view_tests.rs` pins that per
     // frame).
@@ -4738,7 +4738,7 @@ fn the_departure_helper_lists_a_departing_lines_coupled_partners() {
 // ---------------------------------------------------------------------------
 
 /// The rip-up loop over a scene: the caller's job first (the same one
-/// [`route_all_impl`] does for [`route_component`] — the canonical line
+/// [`route_all_impl`] does for [`route_component_with_report`] — the canonical line
 /// orientations), then the loop itself.
 fn ripup_run(squares: &[Rectangle], lines: &[Line]) -> RipupReport {
     let cl = canonical_orientations(squares, lines);
@@ -4751,7 +4751,7 @@ fn ripup_dashed(routed: &[RoutedLine]) -> Vec<u32> {
 }
 
 /// The key test of the loop: a scene the plain greedy base order walls
-/// a line in — [`route_pass`] in the base order dashes line 6, every
+/// a line in — the plain pass in the base order dashes line 6, every
 /// combo of it sealed by the routes before it — and the undo-and-swap
 /// rip-up rescues **completely**: every line routed, the learned order
 /// different from the base order `[1, 2, 5, 6, 3, 4]` (the walled line
@@ -4777,9 +4777,7 @@ fn the_ripup_loop_rescues_a_walled_in_line() {
         line(6, 3, 2),
     ];
     // The plain pass in the base order walls line 6 in:
-    let cl = canonical_orientations(&squares, &lines);
-    let layout = PortLayout::new(&squares, &cl);
-    let (routed, _) = route_pass(&layout, &squares, &cl, None, &[], &[]);
+    let routed = plain_pass(&squares, &lines);
     assert_eq!(ripup_dashed(&routed), vec![6], "the plain pass must dash line 6");
     // The rip-up loop rescues it — every line routed:
     let rep = ripup_run(&squares, &lines);
@@ -4973,7 +4971,7 @@ fn the_ripup_loop_routes_the_current_disk_scene() {
     let (squares, lines) = current_squares_svg_scene();
     let cl = canonical_orientations(&squares, &lines);
     stats::reset();
-    let routed = route_component_ripup(&squares, &cl, &[]);
+    let routed = route_component_ripup_with_report(&squares, &cl, &[]).routes;
     let (passes, line_routes, astars) = stats::get();
     eprintln!(
         "the_ripup_loop_routes_the_current_disk_scene stats: passes={passes} lines={line_routes} astars={astars}"
@@ -5023,9 +5021,7 @@ fn the_ripup_loop_removes_a_rule15_departure_by_swap() {
         line(5, 2, 3),
         line(6, 3, 2),
     ];
-    let cl = canonical_orientations(&squares, &lines);
-    let layout = PortLayout::new(&squares, &cl);
-    let (routed, _) = route_pass(&layout, &squares, &cl, None, &[], &[]);
+    let routed = plain_pass(&squares, &lines);
     assert!(
         routed.iter().all(|r| r.path.is_some()),
         "the plain pass routes every line"
@@ -5496,7 +5492,7 @@ fn the_ripup_loop_is_no_worse_than_the_old_pipeline_on_dashed_and_dep() {
 // sample through BOTH the production `route_all` entry point (which now
 // runs the rip-up pipeline through the `route_all_impl` component loop)
 // and the direct rip-up driver (the same component loop with
-// `route_component_ripup` in place of `route_component`, the frozen
+// `route_component_ripup_with_report` in place of `route_component_with_report`, the frozen
 // semantics identical) — with the per-scene status table PRINTED. Both
 // sides are asserted: the production entry point's cleanliness (the
 // sample test's bar, re-pinned here) and the direct rip-up side fully
@@ -5506,8 +5502,8 @@ fn the_ripup_loop_is_no_worse_than_the_old_pipeline_on_dashed_and_dep() {
 // ---------------------------------------------------------------------------
 
 /// The component loop of `route_all_impl` with the component runner
-/// parameterized: `ripup` selects [`route_component_ripup`] over
-/// [`route_component`]. Identical frozen semantics (the components in the
+/// parameterized: `ripup` selects [`route_component_ripup_with_report`] over
+/// [`route_component_with_report`]. Identical frozen semantics (the components in the
 /// routing-key order, the previous components' routable routes frozen as
 /// line obstacles for the ones after), only the per-component dynamics
 /// differ. Returns the scene result (input line order) plus — for the
@@ -5532,7 +5528,7 @@ fn census_route_all(
             stats.push((rep.swaps, rep.canon_rounds, rep.pinned_rounds, rep.repairs));
             rep.routes
         } else {
-            route_component(squares, &comp_lines, &frozen)
+            route_component_with_report(squares, &comp_lines, &frozen).routes
         };
         for (pos, &gi) in comp.iter().enumerate() {
             out[gi] = Some(routes[pos].clone());
@@ -5641,6 +5637,153 @@ fn the_sweep_sample_census_under_ripup() {
         "the rip-up pipeline is no longer fully clean on the sample grid \
          (the 4e canonicalization fixes regressed):\n{}",
         rip_bad.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The mechanism census (ignored by default — the routing-simplification
+// refactor's decision harness):
+//
+//   env -u RUSTUP_TOOLCHAIN cargo test -- --ignored --nocapture census
+//
+// Every named fixture scene through the production component loop
+// ([`census_route_all`] with `ripup = true` — quantize, canonicalize,
+// `line_components`, [`route_component_ripup_with_report`] per component),
+// one printed row per scene: the RipupReport counters (summed over the
+// components), the final picture's status — canonical / dep-free /
+// fully-routed, read off the picture the way the invariant tests read it
+// ([`port_spacing_problem`] / [`rule15_departures_of`] / [`ripup_dashed`];
+// the acceptance's own canonical flag is computed inside the run and is
+// not part of the report) — and the work counters (`stats`, reset per
+// scene: route_pass / route_line / astar + combos / combo_repeats /
+// phase2). No bounds are asserted — the census documents which recovery
+// mechanisms fire on which fixture for the refactor decision.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore]
+fn the_mechanism_census_over_the_named_fixtures() {
+    // (name, (squares, lines)) — the named fixtures plus the rect-3
+    // sweep sample's historically hard positions.
+    let mut scenes: Vec<(String, (Vec<Rectangle>, Vec<Line>))> = Vec::new();
+    // squares.svg (the staircase-era placement: the dense 3-rect twin scene).
+    scenes.push(("squares.svg (staircase)".into(), squares_svg_scene()));
+    // The user's squares.svg (six rects, eight lines, two components).
+    scenes.push(("squares.svg (user, 2 comps)".into(), user_squares_svg_scene()));
+    // The current on-disk dense 13-line scene (one component).
+    scenes.push(("disk (current, 13 lines)".into(), current_squares_svg_scene()));
+    // The corner placement.
+    scenes.push(("corner".into(), the_corner_placement_scene()));
+    // The contested-edge fuzz scene (the dense bundle on one edge).
+    let r1 = rect_at(1, 63.0, 103.0, 16.0, 19.0);
+    let r2 = rect_at(2, 132.0, 106.0, 18.0, 16.0);
+    let r3 = rect_at(3, 133.0, 55.0, 19.0, 18.0);
+    scenes.push((
+        "contested edge".into(),
+        (
+            vec![r1, r2, r3],
+            vec![
+                line(1, 3, 1),
+                line(2, 3, 2),
+                line(3, 2, 3),
+                line(4, 1, 2),
+                line(5, 1, 3),
+                line(6, 1, 2),
+            ],
+        ),
+    ));
+    // The error-class fixture: rect 3 at the sweep position (-20,-20) of
+    // the v0.3.16 base — the same scene the error-class test pins by its
+    // center (-26.365, 53.705) (the reader-style centering of the
+    // 2-decimal edges).
+    let (base_sq, lines) = the_updated_disk_squares_scene();
+    let base = base_sq[2].center;
+    let mut squares = base_sq.clone();
+    squares[2].center = egui::pos2(-26.365, 53.705);
+    scenes.push(("error-class (sweep -20,-20)".into(), (squares, lines.clone())));
+    // The rect-3 sweep sample (the same builder pattern as the sample
+    // test's grid): the historically hard positions — the (-13) column
+    // (the pre-fix dashed line 4), the family-A points, the user's own
+    // placement (0,0) and the family-D points.
+    for &(dx, dy) in &[
+        (-13.0, -20.0),
+        (-13.0, -19.0),
+        (-13.0, -18.0),
+        (0.0, 0.0),
+        (16.0, -20.0),
+        (16.0, -19.0),
+    ] {
+        let mut squares = base_sq.clone();
+        squares[2].center = egui::pos2(base.x + dx, base.y + dy);
+        scenes.push((format!("sweep ({dx},{dy})"), (squares, lines.clone())));
+    }
+
+    println!(
+        "{:<28} {:>5} {:>5} {:>6} {:>5} | {:>7} {:>6} {:>4} | {:>4} {:>4} {:>5} | {:>6} {:>4} {:>6}",
+        "scene",
+        "swaps",
+        "canon",
+        "pinned",
+        "reps",
+        "canon?",
+        "dep-f?",
+        "full?",
+        "pass",
+        "line",
+        "astar",
+        "combos",
+        "memo",
+        "phase2",
+    );
+    let mut repair_scenes = 0usize;
+    let mut canon_scenes = 0usize;
+    let mut pinned_scenes = 0usize;
+    let mut tot_combos = 0u64;
+    let mut tot_repeats = 0u64;
+    for (name, (squares, lines)) in &scenes {
+        stats::reset();
+        let (routed, comps) = census_route_all(squares, lines, true);
+        let (passes, line_routes, astars) = stats::get();
+        let x = stats::get_extra();
+        let swaps: usize = comps.iter().map(|c| c.0).sum();
+        let canon_rounds: usize = comps.iter().map(|c| c.1).sum();
+        let pinned_rounds: usize = comps.iter().map(|c| c.2).sum();
+        let repairs: usize = comps.iter().map(|c| c.3).sum();
+        let canonical = port_spacing_problem(&routed, lines, squares).is_none();
+        let dep = rule15_departures_of(&routed, squares);
+        let dashed = ripup_dashed(&routed);
+        println!(
+            "{name:<28} {swaps:>5} {canon_rounds:>5} {pinned_rounds:>6} {repairs:>5} \
+             | {:>7} {:>6} {:>4} | {passes:>4} {line_routes:>4} {astars:>5} \
+             | {:>6} {:>4} {:>6}",
+            canonical,
+            dep == 0,
+            dashed.is_empty(),
+            x[0],
+            x[1],
+            x[4],
+        );
+        if !dashed.is_empty() {
+            println!("    dashed: {dashed:?}");
+        }
+        if repairs > 0 {
+            repair_scenes += 1;
+        }
+        if canon_rounds > 0 {
+            canon_scenes += 1;
+        }
+        if pinned_rounds > 0 {
+            pinned_scenes += 1;
+        }
+        tot_combos += x[0];
+        tot_repeats += x[1];
+    }
+    println!(
+        "summary: {} scenes — repairs>0 on {repair_scenes}, canon_rounds>0 on \
+         {canon_scenes}, pinned_rounds>0 on {pinned_scenes}; combo-memo hit \
+         rate {tot_repeats}/{tot_combos} = {:.1}%",
+        scenes.len(),
+        tot_repeats as f32 * 100.0 / tot_combos.max(1) as f32,
     );
 }
 

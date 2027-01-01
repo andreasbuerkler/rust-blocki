@@ -2,6 +2,7 @@
 //! tests they feed — the rectangle clearances read as Euclidean distances
 //! (rules 6/14), the segment-distance and crossing tests (rule 5), and the
 //! rule-16 simplicity reads (`path_self_clear`, `hop_simple`).
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use eframe::egui;
 

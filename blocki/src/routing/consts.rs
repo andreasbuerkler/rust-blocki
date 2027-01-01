@@ -2,6 +2,7 @@
 //! length, the comparison tolerance and the A\* cost scales (the bend /
 //! bundle-split / rule-3-violation tiers — the cascade order length ≫ bends ≫
 //! splits ≫ violations).
+//! The canonical pipeline description lives in [`super`]'s header.
 
 /// The minimum clearance a routed line keeps to every **other line**
 /// (rule 5, SVG units): a path may not come closer than this to any

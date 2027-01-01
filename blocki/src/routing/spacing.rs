@@ -2,6 +2,7 @@
 //! are evenly spaced on it — [`respread_uneven_edges`] moves the unevenly
 //! spaced groups to the canonical `(rank + 1) / (n + 1)` fractions and
 //! [`rule12_holds`] checks the pass's output against them.
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use super::consts::EPS;
 use super::ports::{Port, PortChoice, PortLayout, fraction_along};

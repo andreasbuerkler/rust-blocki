@@ -301,7 +301,7 @@ fn the_route_cache_drag_steps_never_drift_from_a_fresh_route_all() {
     // grid-crossing moves (the driver re-runs). At EVERY step the
     // incrementally cached result — `routed_lines`, the single consumer
     // entry point — must be bit-identical to a fresh `route_all` on the
-    // same geometry: the reuse is exact because `route_component` is a
+    // same geometry: the reuse is exact because `route_component_with_report` is a
     // pure function of its effective inputs, and the cached and the
     // plain paths share one implementation (`route_all_impl`).
     let mut image = image();

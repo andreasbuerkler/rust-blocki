@@ -2,6 +2,7 @@
 //! coordinates the routed path may bend on (the rectangle edges inflated by
 //! the clearance, the stub tips, the routed lines' coordinates, the
 //! rule-15 pinned coordinates) and the per-node passability.
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use eframe::egui;
 

@@ -3,6 +3,7 @@
 //! the pair verdicts read in, the verdicts themselves
 //! ([`rule15_pair_verdict`] / [`rule15_bend_verdict`]), the departure counts
 //! and the coupling table the acceptance and the repair read.
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use eframe::egui;
 
@@ -655,40 +656,73 @@ pub(crate) fn rule15_bend_verdict(
     (feasible, splits)
 }
 
-/// The rule-15 **departure count** of a whole routed picture: the number
-/// of coupled bend pairs ([`rule15_pair_verdict`]) the strengthened rule
-/// reads as **outcome 2** — a facing beyond the pair's widest bundle
-/// spacing in some coupling frame, the lines have *departed* from their
-/// bundle — **or** as illegal (the hard band rule: a facing compressed
-/// below one spacing): the conservative signal, so a picture the
-/// strengthened rule rejects never reads as dep-free (the sweep's
-/// departure metric; the per-bend read of [`rule15_bend_verdict`] counted
-/// the same pairs against the bend's own line). The acceptance's splits
-/// key and the repair's dep-aware trigger read it: fewer departures rank
-/// above more among the equal canonical, fully-routed pictures, and a
-/// settled best with any departure left sends the repair looking for the
-/// keeping arrangement.
-pub(crate) fn rule15_departures_of(routed: &[RoutedLine], squares: &[Rectangle]) -> usize {
+/// The rule-15 **departure scan** of a whole routed picture: one build of
+/// the coupling table ([`rule15_coupling_table`]) and one pass over every
+/// coupled bend pair ([`rule15_pair_verdict`]) accumulating both
+/// picture-level readings — the count half ([`rule15_departures_of`]) and
+/// the pair half ([`rule15_departing_line_pairs`]):
+///
+/// - the **departure count** — the number of coupled bend pairs the
+///   strengthened rule reads as **outcome 2** — a facing beyond the pair's
+///   widest bundle spacing in some coupling frame, the lines have
+///   *departed* from their bundle — **or** as illegal (the hard band rule:
+///   a facing compressed below one spacing): the conservative signal, so a
+///   picture the strengthened rule rejects never reads as dep-free (the
+///   sweep's departure metric; the per-bend read of [`rule15_bend_verdict`]
+///   counted the same pairs against the bend's own line);
+/// - the **departing line pairs** — for every departing bend pair, the two
+///   lines whose bends depart — sorted within the pair, deduplicated (a
+///   pair with several departing bends appears once), and deterministic
+///   (sorted by (ia, ib)). A line's bends departing against **itself** are
+///   dropped: the repair re-pins pairs of **distinct** lines (its candidate
+///   machinery re-pins two lines' edge pairs), and a same-line departure is
+///   the line's own geometry, not a re-pinning target — hence the count
+///   includes the same-line departures and the pair list excludes them.
+///
+/// The acceptance's splits key and the repair's dep-aware trigger read the
+/// count: fewer departures rank above more among the equal canonical,
+/// fully-routed pictures, and a settled best with any departure left sends
+/// the repair looking for the keeping arrangement. The repair's
+/// reachability extension reads the pairs ([`super::repair_pass`]): a
+/// departure couples lines that may share **no** (rectangle, edge) in the
+/// base, so the endpoint-sharing enumeration alone cannot re-pin them away.
+fn rule15_departure_scan(routed: &[RoutedLine], squares: &[Rectangle]) -> (usize, Vec<(u32, u32)>) {
     let (all, edge_ports) = rule15_coupling_table(routed, squares);
     let mut count = 0usize;
-    for (i, (_, q)) in all.iter().enumerate() {
-        for (_, b) in all.iter().skip(i + 1) {
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    for (i, (ia, q)) in all.iter().enumerate() {
+        for (ib, b) in all.iter().skip(i + 1) {
             let Some((ok, sp)) = rule15_pair_verdict(q, b, &edge_ports) else {
                 continue; // exempt pair — never departs
             };
             if !ok || sp > 0 {
-                count += 1; // outcome 2 (or the hard band rule): counted
+                // outcome 2 (or the hard band rule): counted
+                count += 1;
+                if ia != ib {
+                    // distinct-line pair, normalized and deduplicated
+                    let pair = ((*ia).min(*ib), (*ia).max(*ib));
+                    if !pairs.contains(&pair) {
+                        pairs.push(pair);
+                    }
+                }
             }
         }
     }
-    count
+    pairs.sort();
+    (count, pairs)
+}
+
+/// The rule-15 **departure count** of a whole routed picture: the count
+/// half of [`rule15_departure_scan`] (the departing line pairs the repair
+/// reads come from the same scan's other half).
+pub(crate) fn rule15_departures_of(routed: &[RoutedLine], squares: &[Rectangle]) -> usize {
+    rule15_departure_scan(routed, squares).0
 }
 
 /// The rule-15 **coupling table** of a routed picture: every bend of every
 /// routed line with its line's id, plus the routed lines' ports per
 /// (rectangle, edge) — the neighbouring scope (the same table
-/// [`super::Obstacles`] builds). [`rule15_departures_of`] and
-/// [`rule15_departing_line_pairs`] read the same table.
+/// [`super::Obstacles`] builds). [`rule15_departure_scan`] reads it.
 fn rule15_coupling_table(
     routed: &[RoutedLine],
     squares: &[Rectangle],
@@ -706,35 +740,14 @@ fn rule15_coupling_table(
     (all, edge_ports)
 }
 
-/// The **line pairs** carrying a rule-15 departure in `routed`: for every
-/// departing bend pair ([`rule15_departures_of`]'s count), the two lines
-/// whose bends depart — sorted within the pair, deduplicated (a pair with
-/// several departing bends appears once), and deterministic (sorted by
-/// (ia, ib)). A line's bends departing against **itself** are dropped:
-/// the repair re-pins pairs of **distinct** lines (its candidate machinery
-/// re-pins two lines' edge pairs), and a same-line departure is the
-/// line's own geometry, not a re-pinning target. The repair's reachability
-/// extension reads it ([`super::repair_pass`]): a departure couples lines that
-/// may share **no** (rectangle, edge) in the base, so the endpoint-sharing
-/// enumeration alone cannot re-pin them away.
+/// The **line pairs** carrying a rule-15 departure in `routed`: the pair
+/// half of [`rule15_departure_scan`] — for every departing bend pair, the
+/// two lines whose bends depart, same-line departures dropped, sorted and
+/// deduplicated (the departure count the acceptance reads comes from the
+/// same scan's other half). The repair's reachability extension reads it
+/// ([`super::repair_pass`]).
 pub(crate) fn rule15_departing_line_pairs(routed: &[RoutedLine], squares: &[Rectangle]) -> Vec<(u32, u32)> {
-    let (all, edge_ports) = rule15_coupling_table(routed, squares);
-    let mut pairs: Vec<(u32, u32)> = Vec::new();
-    for (i, (ia, q)) in all.iter().enumerate() {
-        for (ib, b) in all.iter().skip(i + 1) {
-            let Some((ok, sp)) = rule15_pair_verdict(q, b, &edge_ports) else {
-                continue; // exempt pair — never departs
-            };
-            if (!ok || sp > 0) && ia != ib {
-                let pair = ((*ia).min(*ib), (*ia).max(*ib));
-                if !pairs.contains(&pair) {
-                    pairs.push(pair);
-                }
-            }
-        }
-    }
-    pairs.sort();
-    pairs
+    rule15_departure_scan(routed, squares).1
 }
 
 /// Rule 15: may the bend `q` stand against the routed lines' bend table

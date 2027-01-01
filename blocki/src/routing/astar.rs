@@ -6,6 +6,7 @@
 //! bundle splits under it and the soft rule-3 violations under that; rule 15
 //! is a hard constraint read per bend at its placement and for the goal-tip
 //! bend at the terminus ([`rule15_terminus_verdict`]).
+//! The canonical pipeline description lives in [`super`]'s header.
 
 use std::cell::RefCell;
 
@@ -114,20 +115,6 @@ pub(crate) fn rule15_terminus_verdict(
     rule15_bend_verdict(&tip, obs.bends, &obs.edge_ports)
 }
 
-/// Rule 15 at the **terminus**: may the goal-tip bend stand (the
-/// feasibility half of [`rule15_terminus_verdict`])? A no-tip-bend
-/// arrival (the last stub's direction) is trivially feasible.
-fn rule15_terminus_ok(
-    goal: egui::Pos2,
-    d: usize,
-    no_last: usize,
-    q_exits: &[(u32, usize); 2],
-    q_ports: &[egui::Pos2; 2],
-    obs: &Obstacles<'_>,
-) -> bool {
-    rule15_terminus_verdict(goal, d, no_last, q_exits, q_ports, obs).0
-}
-
 /// A\* from `start` to `goal` over `grid`, obstacles `obs`: the shortest
 /// (L1) feasible path as the list of node points, or `None` when the
 /// goal is unreachable.
@@ -177,14 +164,14 @@ fn rule15_terminus_ok(
 /// rules the hop direction out entirely (the edge-pair combo then finds
 /// no route and the line moves on to the next combo). The goal pop
 /// checks the one bend the hops never placed — the **goal-tip bend**
-/// ([`rule15_terminus_ok`]) — and [`super::route_combo`] re-checks the
+/// ([`rule15_terminus_verdict`]) — and [`super::route_combo`] re-checks the
 /// finished merged path with [`super::path_rule15_ok`] as a backstop (it
 /// catches the degenerate routes the placement checks never ran on,
 /// the start == goal early return).
 ///
 /// Residual: the goal-tip bend is placed at the goal pop, so its split
 /// count is **not** in the cost — its feasibility is checked there
-/// ([`rule15_terminus_ok`]) and its splits are compared by the
+/// ([`rule15_terminus_verdict`]) and its splits are compared by the
 /// cross-combo fewest-split cascade of [`super::route_line`] (the within-combo
 /// criterion cannot see a bend the search has not walked to yet). This
 /// residual applies to the **weighted** phase (`no_splits == false`)
@@ -343,7 +330,7 @@ fn astar_search(
                     rule15_terminus_verdict(grid.point_of(id), d, no_last, q_exits, q_ports, obs);
                 ok && splits == 0
             } else {
-                rule15_terminus_ok(grid.point_of(id), d, no_last, q_exits, q_ports, obs)
+                rule15_terminus_verdict(grid.point_of(id), d, no_last, q_exits, q_ports, obs).0
             };
             if terminus_ok {
                 // Reconstruct: walk the parent states back to the start.
