@@ -589,13 +589,14 @@ a button.
   margins: row 1 (y 10–38, top right) is the three 28 px window controls
   with fixed 7 px gaps, and row 2 (y 48–76) is the seven 28×28 icon
   buttons, left-aligned with equal gaps computed from the current
-  window width (shrinking to 44 px
+  window width (also reserving the 160 px hover-readout strip on the
+  right of the row — see the label below; shrinking to 17.33 px
   at the 480 px minimum width — the formula's 3 px safety clamp is
   unreachable below it); at the default 508 px it is row 1: Minimize
   400–428, Fullscreen 435–463, Close 470–498 (7 px gaps), and row 2:
-  Save 10–38, Load 86.67–114.67, Add 163.33–191.33, Line 240–268,
-  Color 316.67–344.67, Select 393.33–421.33, Delete 470–498
-  (48.67 px gaps). The rows sit *above* the image
+  Save 10–38, Load 60–88, Add 110–138, Line 160–188, Color 210–238,
+  Select 260–288, Delete 310–338 (22 px gaps), the hover label's strip
+  338–498. The rows sit *above* the image
   (the image starts
   10 px below them); a click on a button can never fall through to a window
   drag or a resize, because `window_action_at` returns no window action over
@@ -622,6 +623,24 @@ a button.
   measured in the label font — and is truncated with an ellipsis
   (`truncate_to_width`), so it can never collide with the controls at
   narrow widths.
+- **Hover readout (row 2, right of the Delete button):** a live text
+  field showing the cursor's position in the image and what it is over
+  (`hover_label`): `"rect=1 x=10 y=65"` while the cursor is over
+  rectangle 1, `"line=2 x=10 y=65"` over line 2 (the square wins over
+  the line — the same precedence the tools' hover hints use), `"x=10
+  y=65"` over empty image space; nothing while the cursor is off the
+  image (or over the open Color dropdown). The coordinates are the
+  cursor's **SVG-units** position (the canvas coordinate system, the
+  file format's 2-decimal precision with trailing zeros trimmed —
+  `hover_label_text`), recomputed every frame whatever the active tool
+  (`ImageView::update_hover_readout` — the tools' own hints stay
+  tool-owned). Drawn as plain painter text — the same idiom as the
+  Save/Load status labels (12 px, gray 230, no layout space) —
+  **right-aligned**: the text's right edge sits on the right margin, in
+  the 160 px strip (`HOVER_LABEL_WIDTH`) `button_rows` reserves on the
+  right of row 2, truncated with an ellipsis so it never reaches past
+  the 6 px gap right of Delete (the buttons never wiggle while the text
+  changes). Never part of the SVG, never saved.
 - **Squares (SVG-only):** `struct Rectangle { id, center, size, color }` in
   SVG units (the canvas is `0..160`; the visible view can extend beyond
   it — zoom/pan — and squares may live anywhere in the visible image);
@@ -838,11 +857,13 @@ a button.
   *Buttons* above): row 1 (y 10–38, top right) is Minimize x 400–428
   (28×28), Fullscreen x 435–463 (28×28), Close x 470–498 (28×28) with
   fixed 7 px gaps; row 2 (y 48–76, left-aligned) has all seven buttons
-  the same 28×28 icon size — Save x 10–38, Load x 86.67–114.67,
-  Add x 163.33–191.33, Line x 240–268, Color x 316.67–344.67,
-  Select x 393.33–421.33, Delete x 470–498 — with 48.67 px gaps
-  at the default 508 px width (44 px at the 480 px minimum width), in
-  the strip above
+  the same 28×28 icon size — Save x 10–38, Load x 60–88,
+  Add x 110–138, Line x 160–188, Color x 210–238,
+  Select x 260–288, Delete x 310–338 — with 22 px gaps
+  at the default 508 px width (17.33 px at the 480 px minimum width),
+  plus the 160 px hover-readout strip (x 338–498) the row reserves on
+  the right (`HOVER_LABEL_WIDTH` — `hover_label` draws the cursor's
+  readout in it), in the strip above
   the image
   (the image starts at y 86).
 - **Sizing & position:** `image_rect(width, height)` — 10 px margin on
@@ -881,7 +902,7 @@ a button.
   `main()` sets
   `with_min_inner_size([480.0, 160.0])` so the window manager clamps
   native resizes (and any future manual resize) to a size where the
-  button rows still fit (row 2's gap is 44 px at the 480 px minimum —
+  button rows still fit (row 2's gap is 17.33 px at the 480 px minimum —
   the formula's 3 px safety clamp is unreachable below it) and the
   image keeps 66 px.
   The image rect and button rows are width/height-adaptive

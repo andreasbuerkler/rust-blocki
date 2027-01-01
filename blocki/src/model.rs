@@ -166,6 +166,44 @@ impl RectangleHint {
     }
 }
 
+/// What a [`HoverInfo`] points at: a rectangle or a placed line — the
+/// kind decides the readout label's prefix (`rect=` / `line=`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HoverKind {
+    /// A rectangle (the id as in [`Rectangle::id`]).
+    Rect,
+    /// A placed line (the id as in [`Line::id`]).
+    Line,
+}
+
+/// The element a [`HoverInfo`] points at: its kind and its id (the id
+/// as in [`Rectangle::id`] / [`Line::id`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct HoverElement {
+    /// The element's kind.
+    pub(crate) kind: HoverKind,
+    /// The element's id.
+    pub(crate) id: u32,
+}
+
+/// The hover readout: the cursor's position in **SVG units** and the
+/// element under it (the frontmost square, else the line within
+/// [`LINE_HIT_PX`] of it — the same precedence the tools' hover hints
+/// use; `None` over empty image space — the readout then shows the bare
+/// coordinates). Recomputed every frame by the `image_view` module
+/// (whatever the active tool), drawn by the shell as plain text right
+/// of the Delete button (`buttons::hover_label`, the strip
+/// `button_rows` reserves for it) — never part of the SVG, never
+/// saved.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct HoverInfo {
+    /// The element under the cursor (`None` over empty image space —
+    /// the readout label then shows only the coordinates).
+    pub(crate) element: Option<HoverElement>,
+    /// The cursor's SVG-units position.
+    pub(crate) pos: egui::Pos2,
+}
+
 /// The current group selection: the ids of the selected rectangles and
 /// lines — the target of the group actions (move, delete, recolor,
 /// copy) of the Select, Delete and Color tools. Built from a

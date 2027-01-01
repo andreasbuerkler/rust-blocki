@@ -127,10 +127,12 @@ fn window_action_at_maps_buttons_bands_image_and_empty_space() {
     );
 
     // Empty row-2 gap (between Save and Load, above the image): the only
-    // place a left press still moves the whole window. (62, 62) sits in
-    // that 38–86.67 gap at the default width.
+    // place a left press still moves the whole window. The midpoint of
+    // the Save–Load gap (38–60 at the default width — derived from the
+    // layout, so the width-adaptive gap stays in the test).
+    let gap_x = (rows.save.max.x + rows.load.min.x) / 2.0;
     assert_eq!(
-        window_action_at(panel, egui::pos2(62.0, 62.0), img, &buttons),
+        window_action_at(panel, egui::pos2(gap_x, 62.0), img, &buttons),
         Some(WindowAction::StartDrag)
     );
 }

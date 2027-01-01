@@ -6,6 +6,10 @@
 //! Delete tool buttons),
 //! the row-1 center file-name label (`file_name_label` — the loaded or
 //! last-saved file's name, "not saved" in a fresh session),
+//! the row-2 hover readout label (`hover_label` — the cursor's SVG
+//! coordinates + the hovered rect/line id, in the
+//! [`HOVER_LABEL_WIDTH`] strip `button_rows` reserves right of the
+//! Delete button),
 //! the button tooltips (`Tooltips` — collected over the buttons, drawn
 //! last, gated on the geometric pointer test so they survive the
 //! phantom hold),
@@ -21,12 +25,13 @@ use std::borrow::Cow;
 
 use eframe::egui;
 
+use crate::file_io::round2;
 use crate::icons::{
     add_icon, color_icon, delete_icon, line_icon, load_icon, save_icon, select_icon,
 };
 use crate::input::PointerFrame;
 use crate::layout::{MARGIN, ROW_1_BOTTOM, ROW_2_BOTTOM, ROW_2_TOP, ROW_HEIGHT, ROW_TOP};
-use crate::model::{COLOR_CHOICES, DEFAULT_COLOR, Tool};
+use crate::model::{COLOR_CHOICES, DEFAULT_COLOR, HoverElement, HoverInfo, HoverKind, Tool};
 
 /// Corner radius for the pill buttons ([`round_button`]): a value large
 /// enough that both short ends become full semicircles at any button size.
@@ -39,6 +44,18 @@ pub(crate) const ROW_1_BUTTONS: usize = 3;
 /// Number of buttons in row 2 (the icon buttons): Save / Load / Add /
 /// Line / Color / Select / Delete.
 pub(crate) const ROW_2_BUTTONS: usize = 7;
+
+/// The width (px) of the strip `button_rows` reserves on the right of
+/// row 2 for the hover readout label (`hover_label` — the cursor's SVG
+/// coordinates + the hovered rect/line id, drawn right of the Delete
+/// button): the row-2 gap budget subtracts it, so Delete ends exactly
+/// `HOVER_LABEL_WIDTH` before the right margin and the label — plain
+/// painter text, right-aligned on the right margin and truncated with
+/// an ellipsis to the strip (the `truncate_to_width` idiom, so it never
+/// reaches past the 6 px gap right of Delete) — always fits. Fixed
+/// width (not the text's measured width) so the buttons never wiggle
+/// while the pointer moves.
+pub(crate) const HOVER_LABEL_WIDTH: f32 = 160.0_f32;
 
 /// The Color button's 9-swatch dropdown geometry (`color_menu`): 22 px
 /// swatches, 6 px gaps, all 9 `COLOR_CHOICES` in one row, 8 px padding
@@ -54,15 +71,17 @@ pub(crate) const MENU_PAD: f32 = 8.0_f32;
 ///   flush with the right margin);
 /// - **row 2** (y 48–76) — Save / Load / Add / Line / Color / Select /
 ///   Delete (all 28×28 icon buttons), left-aligned from the left margin
-///   with equal gaps — the gap is computed from the width and shrinks
-///   to 44 px at the minimum window width (`WIN_MIN_WIDTH`; the
-///   `MIN_GAP` 3 px clamp is a safety net below that).
+///   with equal gaps — the gap is computed from the width (also
+///   reserving the [`HOVER_LABEL_WIDTH`] hover-readout strip on the
+///   right of the row) and shrinks to 17.33 px at the minimum window
+///   width (`WIN_MIN_WIDTH`; the `MIN_GAP` 3 px clamp is a safety net
+///   below that).
 ///
 /// At the default 508 px width this is Minimize 400–428, Fullscreen
 /// 435–463, Close 470–498 (row 1, 7 px gaps) and Save 10–38,
-/// Load 86.67–114.67, Add 163.33–191.33, Line 240–268,
-/// Color 316.67–344.67, Select 393.33–421.33, Delete 470–498 (row 2,
-/// 48.67 px gaps).
+/// Load 60–88, Add 110–138, Line 160–188, Color 210–238, Select
+/// 260–288, Delete 310–338 (row 2, 22 px gaps), the hover readout
+/// label's strip 338–498.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ButtonRects {
     /// The "Save" button (row 2, leftmost).
@@ -110,7 +129,8 @@ impl ButtonRects {
 /// Compute the [`ButtonRects`] for a window of the given width (see
 /// [`ButtonRects`] for the row layout): row 1 (the window controls) with
 /// fixed gaps, row 2 (the seven icon buttons) with the width-adaptive
-/// gap.
+/// gap — which also reserves the [`HOVER_LABEL_WIDTH`] strip on the
+/// right of the row for the hover readout label (see `hover_label`).
 pub(crate) fn button_rows(width: f32) -> ButtonRects {
     const ICON: f32 = 28.0_f32;
     const GAP_1: f32 = 7.0_f32;
@@ -124,9 +144,15 @@ pub(crate) fn button_rows(width: f32) -> ButtonRects {
     // Row 2 (y 48–76): the icon buttons (`ROW_2_BUTTONS`), left-aligned
     // from the left margin with equal width-adaptive gaps — the gap
     // derives from the count, so adding a button only needs the count
-    // bumped. `row2_x` indexes them from the left: 0 = Save,
+    // bumped. The [`HOVER_LABEL_WIDTH`] strip on the right (the hover
+    // readout label's home — Delete no longer ends flush with the right
+    // margin, it ends one strip-width before it) comes off the same
+    // budget. `row2_x` indexes them from the left: 0 = Save,
     // `ROW_2_BUTTONS - 1` = the rightmost.
-    let gap = ((width - 2.0_f32 * MARGIN - ROW_2_BUTTONS as f32 * ICON)
+    let gap = ((width
+        - 2.0_f32 * MARGIN
+        - ROW_2_BUTTONS as f32 * ICON
+        - HOVER_LABEL_WIDTH)
         / (ROW_2_BUTTONS - 1) as f32)
         .max(MIN_GAP);
     let row2_x = |i: usize| MARGIN + i as f32 * (ICON + gap);
@@ -228,6 +254,81 @@ fn status_label(ui: &egui::Ui, rect: egui::Rect, status: Option<&str>) {
             egui::Color32::from_gray(230),
         );
     }
+}
+
+/// The hover readout text ([`hover_label`] / [`HOVER_LABEL_WIDTH`]):
+/// the element under the cursor and the cursor's SVG-units position —
+/// `"rect=1 x=10 y=65"` / `"line=2 x=10 y=65"` / `"x=10 y=65"` (no
+/// element, plain coordinates). The coordinates carry the file format's
+/// 2-decimal precision ([`round2`]) with trailing zeros trimmed, so
+/// whole numbers read as `10` and `13.28` stays.
+///
+/// Pure, so it is unit-tested directly.
+pub(crate) fn hover_label_text(info: &HoverInfo) -> String {
+    let prefix = match info.element {
+        Some(HoverElement {
+            kind: HoverKind::Rect,
+            id,
+        }) => format!("rect={id} "),
+        Some(HoverElement {
+            kind: HoverKind::Line,
+            id,
+        }) => format!("line={id} "),
+        // Empty image space — no element, just the coordinates.
+        None => String::new(),
+    };
+    format!(
+        "{prefix}x={} y={}",
+        fmt_coord(info.pos.x),
+        fmt_coord(info.pos.y)
+    )
+}
+
+/// One coordinate of [`hover_label_text`]: rounded to 2 decimals (the
+/// file format's precision, [`round2`]), then the trailing zeros and the
+/// decimal point trimmed — `10.00` reads `10`, `13.50` reads `13.5`,
+/// `-0.00` normalizes to `0`. (`{:.2}` always carries the decimal
+/// point, so the zero-trim can never eat the integer part.)
+fn fmt_coord(v: f32) -> String {
+    let s = format!("{:.2}", round2(v as f64));
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-" || trimmed == "-0" {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// The hover readout label (row 2, right of the Delete button): the
+/// cursor's SVG-units coordinates and the hovered rect/line id
+/// ([`hover_label_text`]) as plain painter text (the `status_label`
+/// idiom — no layout space), vertically centered on the button, 12 px in
+/// the label gray, **right-aligned** — the text's right edge sits on the
+/// right margin (`width - MARGIN`) — and truncated with an ellipsis to
+/// the [`HOVER_LABEL_WIDTH`] strip `button_rows` reserves for it (the
+/// budget is derived from the rects, so the truncated text never reaches
+/// past the 6 px gap right of Delete). `None` — the pointer off the
+/// image (see `image_view`'s `hover_readout`) — draws nothing.
+pub(crate) fn hover_label(
+    ui: &egui::Ui,
+    delete: egui::Rect,
+    width: f32,
+    info: Option<&HoverInfo>,
+) {
+    let Some(info) = info else {
+        return;
+    };
+    const GAP: f32 = 6.0_f32;
+    let text = hover_label_text(info);
+    let budget = (width - MARGIN - delete.max.x - GAP).max(0.0_f32);
+    let text = truncate_to_width(ui, &text, budget);
+    ui.painter().text(
+        egui::pos2(width - MARGIN, delete.center().y),
+        egui::Align2::RIGHT_CENTER,
+        &text,
+        egui::FontId::proportional(12.0_f32),
+        egui::Color32::from_gray(230),
+    );
 }
 
 /// The maximum width (px) of the row-1 file-name label at a given window

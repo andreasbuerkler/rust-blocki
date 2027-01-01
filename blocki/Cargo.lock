@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "blocki"
-version = "0.3.39"
+version = "0.3.40"
 dependencies = [
  "eframe",
  "egui_extras",

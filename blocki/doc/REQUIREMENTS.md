@@ -41,6 +41,20 @@ throughout the code and docs.
   controls). `"not saved"` before any successful save or load (the last
   successful save or load wins). The full path is the hover tooltip over
   the label.
+- **B5** — **Row-2 hover-readout label:** right of the Delete button, a
+  live text field showing the cursor's position over the image and what
+  it is over — `"rect=<id> x=… y=…"` / `"line=<id> x=… y=…"` / `"x=…
+  y=…"` (the cursor's SVG-units position, the file format's 2-decimal
+  precision with trailing zeros trimmed); nothing while the cursor is
+  off the image. The square wins over the line (the hover hints'
+  precedence); a pointer over the open Color dropdown counts as off the
+  image. The label is **right-aligned** within a fixed 160 px strip
+  (`HOVER_LABEL_WIDTH`) the row reserves on the right of row 2 (Delete
+  ends one strip-width before the right margin; the text's right edge
+  sits on the right margin, truncated with an ellipsis so it never
+  reaches past the 6 px gap right of Delete), so the buttons never move
+  while the text changes. Recomputed every frame, whatever the active
+  tool; never part of the SVG, never saved.
 
 ## Image area
 

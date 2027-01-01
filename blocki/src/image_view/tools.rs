@@ -30,9 +30,10 @@ use eframe::egui;
 use super::{ColorTool, ImageView};
 use crate::input::{GrabRelease, PointerFrame};
 use crate::model::{
-    DragState, LINE_HIT_PX, MarqueeDrag, Rectangle, RectangleHint, Selection, Tool,
-    anchor_and_dir, frontmost_hit, is_marquee_click, marquee_press_is_empty,
-    point_segment_distance, resize_square, screen_to_svg, select_in_rect, svg_to_screen,
+    DragState, HoverElement, HoverInfo, HoverKind, LINE_HIT_PX, Line, MarqueeDrag, Rectangle,
+    RectangleHint, Selection, Tool, anchor_and_dir, frontmost_hit, is_marquee_click,
+    marquee_press_is_empty, point_segment_distance, resize_square, screen_to_svg,
+    select_in_rect, svg_to_screen,
 };
 use crate::routing::RoutedLine;
 use crate::svg::line_points;
@@ -533,6 +534,33 @@ impl ImageView {
             self.render.content_dirty = true;
         }
         (hit, routed)
+    }
+
+    /// One frame of the **hover readout** — the state behind the text
+    /// the shell draws right of the Delete button
+    /// ([`crate::buttons::hover_label`]): the element under the cursor
+    /// and the cursor's SVG position ([`hover_readout_at`]), recomputed
+    /// every frame whatever the active tool (the tools' own hints stay
+    /// tool-owned — this readout is the tool-independent one). Stored
+    /// for the shell to draw — never part of the SVG, never saved, and
+    /// no re-raster (it draws no screen aid).
+    pub fn update_hover_readout(
+        &mut self,
+        ui: &mut egui::Ui,
+        img_rect: egui::Rect,
+        menu: Option<egui::Rect>,
+    ) {
+        let frame = PointerFrame::snapshot(ui);
+        let routed = self.routed_lines();
+        self.hover_readout = hover_readout_at(
+            self.doc.view,
+            &self.doc.squares,
+            &self.doc.lines,
+            &routed,
+            frame.pos,
+            img_rect,
+            menu,
+        );
     }
 
     /// Interact with the image with the **left** mouse button while the
@@ -1174,7 +1202,8 @@ impl ImageView {
     /// Color-tool line hit test: squares are hit-tested first (the
     /// `frontmost_hit` in `update_delete` / `update_color`), so this
     /// only sees clicks in empty image space — over a line, or off it
-    /// (a miss acts on nothing).
+    /// (a miss acts on nothing). The hover readout
+    /// ([`hover_readout_at`]) shares the same test via [`line_hit_at`].
     fn hit_line(
         &self,
         pos: egui::Pos2,
@@ -1185,22 +1214,14 @@ impl ImageView {
         // `routed_lines` — one routing per document geometry, not one
         // per frame): every line below is then a lookup, not a
         // re-route.
-        self.doc
-            .lines
-            .iter()
-            .zip(routed.iter())
-            .find_map(|(line, routed)| {
-                // The line's drawn geometry (the routed polyline — or the
-                // fallback segment for an unroutable line; a missing
-                // endpoint rectangle skips the line — see `line_points`).
-                let points = line_points(line, routed, &self.doc.squares)?;
-                let hit = points.windows(2).any(|w| {
-                    let a = svg_to_screen(self.doc.view, img_rect, w[0]);
-                    let b = svg_to_screen(self.doc.view, img_rect, w[1]);
-                    point_segment_distance(pos, a, b) <= LINE_HIT_PX
-                });
-                hit.then_some(line.id)
-            })
+        line_hit_at(
+            self.doc.view,
+            img_rect,
+            pos,
+            &self.doc.lines,
+            &self.doc.squares,
+            routed,
+        )
     }
 
     /// The SVG-units points of the placed line `id` — the geometry
@@ -1242,6 +1263,76 @@ impl ImageView {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
     }
+}
+
+/// The first placed line whose on-screen geometry lies within
+/// `LINE_HIT_PX` of `pos` — or `None`: the pure line hit test the
+/// [`ImageView::hit_line`] method and the hover readout
+/// ([`hover_readout_at`]) share. The on-screen geometry is the line's
+/// routed polyline ([`line_points`] — or the center-to-center fallback
+/// segment for an unroutable line), mapped to screen points at the
+/// current view and tested segment by segment (`point_segment_distance`);
+/// a line whose endpoint rectangle is missing is skipped.
+fn line_hit_at(
+    view: egui::Rect,
+    img_rect: egui::Rect,
+    pos: egui::Pos2,
+    lines: &[Line],
+    squares: &[Rectangle],
+    routed: &[RoutedLine],
+) -> Option<u32> {
+    lines
+        .iter()
+        .zip(routed.iter())
+        .find_map(|(line, routed)| {
+            let points = line_points(line, routed, squares)?;
+            let hit = points.windows(2).any(|w| {
+                let a = svg_to_screen(view, img_rect, w[0]);
+                let b = svg_to_screen(view, img_rect, w[1]);
+                point_segment_distance(pos, a, b) <= LINE_HIT_PX
+            });
+            hit.then_some(line.id)
+        })
+}
+
+/// The hover readout at a pointer position (the text the shell draws
+/// right of the Delete button — [`crate::buttons::hover_label`]): the
+/// cursor's SVG-units position and the element under it — the frontmost
+/// square, else the line within `LINE_HIT_PX` of it ([`line_hit_at`]) —
+/// or `element: None` over empty image space (the readout then shows
+/// the bare coordinates). `None` — nothing to read at all — only when
+/// the pointer is off the image or over the open Color dropdown
+/// (`menu` — the swatch claims win there, the same exclusion the tools'
+/// hit tests make). The square wins over the line — the same precedence
+/// the tools' hover hints use ([`Self::hover_hints`] of the `ImageView`
+/// impl above): the frontmost square under the cursor ([`frontmost_hit`],
+/// which only hits inside `img_rect`), else the placed line.
+///
+/// Pure over its inputs, so the unit tests drive it directly (the
+/// per-frame wrapper is `ImageView::update_hover_readout`).
+fn hover_readout_at(
+    view: egui::Rect,
+    squares: &[Rectangle],
+    lines: &[Line],
+    routed: &[RoutedLine],
+    pos: Option<egui::Pos2>,
+    img_rect: egui::Rect,
+    menu: Option<egui::Rect>,
+) -> Option<HoverInfo> {
+    let pos = pos.filter(|p| img_rect.contains(*p) && !menu.is_some_and(|r| r.contains(*p)))?;
+    let svg = screen_to_svg(view, img_rect, pos);
+    let element = frontmost_hit(view, squares, pos, img_rect)
+        .map(|hint| HoverElement {
+            kind: HoverKind::Rect,
+            id: hint.id,
+        })
+        .or_else(|| {
+            line_hit_at(view, img_rect, pos, lines, squares, routed).map(|id| HoverElement {
+                kind: HoverKind::Line,
+                id,
+            })
+        });
+    Some(HoverInfo { element, pos: svg })
 }
 
 #[cfg(test)]

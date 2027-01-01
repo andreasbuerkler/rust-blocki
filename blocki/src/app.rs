@@ -27,7 +27,7 @@
 
 use eframe::egui;
 
-use crate::buttons::{Buttons, IoAction, Tooltips, button_rows, file_name_label};
+use crate::buttons::{Buttons, IoAction, Tooltips, button_rows, file_name_label, hover_label};
 use crate::feedback::Feedback;
 use crate::file_io::{FileIo, file_format_version_string, file_name_of};
 use crate::image_view::{ColorTool, ImageView, ToolFrame, image_rect};
@@ -229,6 +229,15 @@ impl eframe::App for App {
                 self.window
                     .full_screen_button(ctx, ui, rows.fullscreen, &mut tips);
                 self.window.close_button(ctx, ui, rows.close, &mut tips);
+
+                // The hover readout right of the Delete button (row
+                // 2): the cursor's SVG coordinates + the hovered
+                // rect/line id (`hover_label` — plain painter text in
+                // the strip `button_rows` reserves for it, computed by
+                // `ImageView::show_svg` earlier this frame; `None`
+                // while the pointer is off the image draws nothing).
+                let readout = self.image.hover_readout();
+                hover_label(ui, rows.delete, panel.width(), readout.as_ref());
 
                 // Row-1 center file-name label: the loaded or last-saved
                 // file's name ("not saved" until the first successful save

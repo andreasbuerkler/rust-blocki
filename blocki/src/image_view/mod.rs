@@ -38,7 +38,8 @@ use crate::document::{Clipboard, Document};
 use crate::input::{GrabRelease, PointerFrame};
 use crate::layout::{BOTTOM_MARGIN, IMAGE_TOP, MARGIN};
 use crate::model::{
-    DragState, Line, MarqueeDrag, Rectangle, RectangleHint, Selection, Tool, screen_to_svg,
+    DragState, HoverInfo, Line, MarqueeDrag, Rectangle, RectangleHint, Selection, Tool,
+    screen_to_svg,
 };
 use crate::routing::{
     ComponentRouteCache, RouteKey, RoutedLine, RoutingJob, RoutingPoll, RoutingResult,
@@ -381,6 +382,13 @@ pub struct ImageView {
     render: RenderState,
     /// The live pointer state (pan, drag, hint, preview).
     interaction: InteractionState,
+    /// The hover readout (see [`HoverInfo`]): the element under the
+    /// cursor and its SVG position — recomputed every frame in
+    /// `show_texture` (whatever the active tool), drawn by the shell
+    /// right of the Delete button (`crate::buttons::hover_label`);
+    /// `None` when the pointer is off the image (or while the raster
+    /// failed — the texture-less branch of `show_svg` clears it).
+    hover_readout: Option<HoverInfo>,
     /// The cached routes of the placed lines (see [`RouteCache`]).
     routes: RouteCache,
     /// The async routing bookkeeping (see [`RoutingState`]): the worker
@@ -420,6 +428,7 @@ impl ImageView {
                 pasting: false,
                 paste_ghost: None,
             },
+            hover_readout: None,
             routes: RouteCache {
                 key: None,
                 routed: Vec::new(),
@@ -427,6 +436,15 @@ impl ImageView {
             },
             routing: RoutingState::new(),
         }
+    }
+
+    /// The hover readout (the [`HoverInfo`] field of the same name):
+    /// the element under the cursor and its SVG position — what the
+    /// shell draws right of the Delete button
+    /// (`crate::buttons::hover_label`); `None` when the pointer is off
+    /// the image (the label then draws nothing).
+    pub fn hover_readout(&self) -> Option<HoverInfo> {
+        self.hover_readout
     }
 
     /// The placed lines' routes — the [`crate::routing::route_all`]
@@ -709,6 +727,11 @@ impl ImageView {
             |ui| match texture {
                 Some(texture) => self.show_texture(ui, texture, img, aspect, tool_frame),
                 None => {
+                    // No canvas this frame — `show_texture` never ran,
+                    // so the hover readout would be stale: clear it
+                    // (the label draws nothing until the raster works
+                    // again).
+                    self.hover_readout = None;
                     ui.colored_label(
                         egui::Color32::RED,
                         format!("SVG error: {}", self.render.svg_error.as_deref().unwrap_or_default()),
@@ -881,6 +904,14 @@ impl ImageView {
 
         // Wheel zoom (see `update_zoom`).
         self.update_zoom(ui, &canvas, img_rect, aspect);
+
+        // The hover readout (see `update_hover_readout`): the element
+        // under the cursor and its SVG position — the text the shell
+        // draws right of the Delete button. Runs every frame whatever
+        // the tool **and** the paste mode (both branches below keep it
+        // live — the pointer is just as meaningful while a paste is
+        // armed).
+        self.update_hover_readout(ui, img_rect, color_tool.menu);
 
         // **Paste mode** (Ctrl-V armed — see `InteractionState::pasting`
         // and `update_paste`): while armed, the paste interaction owns

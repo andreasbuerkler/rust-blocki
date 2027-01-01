@@ -56,6 +56,156 @@ fn the_line_hit_test_hits_within_tolerance_and_misses_beyond_it() {
     assert_eq!(image.hit_line(egui::pos2(80.0, 63.5), img_rect, &routed), None);
 }
 
+// ---------------------------------------------------------------------------
+// The hover readout (the text right of the Delete button — `buttons::
+// hover_label`): the pure `hover_readout_at` the per-frame
+// `update_hover_readout` runs
+// ---------------------------------------------------------------------------
+
+/// The readout fixture's scene: the `two_rects_and_a_line` rects (1: x
+/// 50..70, y 50..70; 2: x 90..110, y 50..70) under the default
+/// full-canvas view (SVG units and screen px 1:1), one line (id 1)
+/// whose routed polyline crosses rect 1 and runs through the empty band
+/// to rect 2 — the segment (55, 60)–(95, 60).
+fn readout_fixture() -> (Vec<Rectangle>, Vec<Line>, Vec<RoutedLine>, egui::Rect) {
+    let squares = vec![
+        Rectangle {
+            id: 1,
+            center: egui::pos2(60.0, 60.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        },
+        Rectangle {
+            id: 2,
+            center: egui::pos2(100.0, 60.0),
+            size: egui::vec2(20.0, 20.0),
+            color: egui::Color32::from_rgb(255, 122, 89),
+        },
+    ];
+    let lines = vec![Line {
+        id: 1,
+        from: 1,
+        to: 2,
+        color: egui::Color32::from_rgb(214, 214, 214),
+    }];
+    let routed = vec![RoutedLine {
+        id: 1,
+        path: Some(vec![egui::pos2(55.0, 60.0), egui::pos2(95.0, 60.0)]),
+    }];
+    let img_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    (squares, lines, routed, img_rect)
+}
+
+#[test]
+fn the_hover_readout_reads_the_square_then_the_line_under_the_cursor() {
+    let (squares, lines, routed, img_rect) = readout_fixture();
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    let rect = |id: u32| HoverElement {
+        kind: HoverKind::Rect,
+        id,
+    };
+    let line = |id: u32| HoverElement {
+        kind: HoverKind::Line,
+        id,
+    };
+    // over rect 1 — which the line also crosses — the square wins (the
+    // hover hints' precedence), with the cursor's SVG position:
+    assert_eq!(
+        hover_readout_at(view, &squares, &lines, &routed, Some(egui::pos2(60.0, 60.0)), img_rect, None),
+        Some(HoverInfo {
+            element: Some(rect(1)),
+            pos: egui::pos2(60.0, 60.0),
+        })
+    );
+    // over rect 2 (off the line):
+    assert_eq!(
+        hover_readout_at(view, &squares, &lines, &routed, Some(egui::pos2(100.0, 60.0)), img_rect, None),
+        Some(HoverInfo {
+            element: Some(rect(2)),
+            pos: egui::pos2(100.0, 60.0),
+        })
+    );
+    // in the empty band, on the line:
+    assert_eq!(
+        hover_readout_at(view, &squares, &lines, &routed, Some(egui::pos2(80.0, 60.0)), img_rect, None),
+        Some(HoverInfo {
+            element: Some(line(1)),
+            pos: egui::pos2(80.0, 60.0),
+        })
+    );
+    // empty space, beyond `LINE_HIT_PX` of every line: still a readout
+    // — the bare coordinates, no element (the label then shows just
+    // "x=… y=…"):
+    assert_eq!(
+        hover_readout_at(view, &squares, &lines, &routed, Some(egui::pos2(80.0, 70.0)), img_rect, None),
+        Some(HoverInfo {
+            element: None,
+            pos: egui::pos2(80.0, 70.0),
+        })
+    );
+}
+
+#[test]
+fn the_hover_readout_gates_on_the_image_and_menu_and_maps_the_view() {
+    let (squares, lines, routed, img_rect) = readout_fixture();
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 160.0));
+    // no pointer position at all:
+    assert_eq!(
+        hover_readout_at(view, &squares, &lines, &routed, None, img_rect, None),
+        None
+    );
+    // off the image rect:
+    assert_eq!(
+        hover_readout_at(view, &squares, &lines, &routed, Some(egui::pos2(200.0, 60.0)), img_rect, None),
+        None
+    );
+    // over the open Color dropdown (the swatch claims win there — the
+    // same exclusion the tools' hit tests make): the line point reads
+    // nothing …
+    let menu = egui::Rect::from_min_max(egui::pos2(70.0, 55.0), egui::pos2(100.0, 65.0));
+    assert_eq!(
+        hover_readout_at(view, &squares, &lines, &routed, Some(egui::pos2(80.0, 60.0)), img_rect, Some(menu)),
+        None
+    );
+    // … while a point outside the menu still reads (the square):
+    assert_eq!(
+        hover_readout_at(view, &squares, &lines, &routed, Some(egui::pos2(60.0, 60.0)), img_rect, Some(menu)),
+        Some(HoverInfo {
+            element: Some(HoverElement {
+                kind: HoverKind::Rect,
+                id: 1,
+            }),
+            pos: egui::pos2(60.0, 60.0),
+        })
+    );
+    // The coordinates are the cursor's **SVG** position, not screen px:
+    // a zoomed-in view (20, 20)–(100, 100) at the 160×160 image maps
+    // screen (80, 80) to SVG (60, 60) — inside rect 1's on-screen rect
+    // (60..100) — and screen (120, 80) to SVG (80, 60) — the empty
+    // band, on the line.
+    let zoom = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(80.0, 80.0));
+    assert_eq!(
+        hover_readout_at(zoom, &squares, &lines, &routed, Some(egui::pos2(80.0, 80.0)), img_rect, None),
+        Some(HoverInfo {
+            element: Some(HoverElement {
+                kind: HoverKind::Rect,
+                id: 1,
+            }),
+            pos: egui::pos2(60.0, 60.0),
+        })
+    );
+    assert_eq!(
+        hover_readout_at(zoom, &squares, &lines, &routed, Some(egui::pos2(120.0, 80.0)), img_rect, None),
+        Some(HoverInfo {
+            element: Some(HoverElement {
+                kind: HoverKind::Line,
+                id: 1,
+            }),
+            pos: egui::pos2(80.0, 60.0),
+        })
+    );
+}
+
 #[test]
 fn the_non_select_cleanup_keeps_the_line_tool_aids() {
     // Regression: this cleanup — the `update_square_drag` early return,

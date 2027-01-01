@@ -10,6 +10,7 @@ classDiagram
         +update_add(ui: Ui, img_rect: Rect, tool: Tool, grab: &mut GrabRelease, color: Color32) void
         +clear_line_hint() void
         +hover_hints(frame: &PointerFrame, img_rect: Rect, menu: Option~egui::Rect~) (Option~RectangleHint>, Vec<RoutedLine~
+        +update_hover_readout(ui: Ui, img_rect: Rect, menu: Option~egui::Rect~) void
         +update_delete(ui: Ui, img_rect: Rect, tool: Tool) void
         +delete_selected_group() void
         +drop_from_selection(rect_ids: &[u32], line_ids: &[u32]) void
@@ -73,9 +74,11 @@ classDiagram
         -doc: Document
         -render: image_view_RenderState
         -interaction: image_view_InteractionState
+        -hover_readout: Option~HoverInfo~
         -routes: image_view_RouteCache
         -routing: image_view_RoutingState
         +from_seed(seed: u64) Self
+        +hover_readout() Option~HoverInfo~
         +routed_lines() Vec~routing_RoutedLine~
         +adopted_routes() Vec~routing_RoutedLine~
         +ensure_routing_worker(ctx: Context) void
@@ -367,6 +370,14 @@ classDiagram
         -edges: Edges
         +whole(self) Self
     }
+    class HoverElement {
+        -kind: HoverKind
+        -id: u32
+    }
+    class HoverInfo {
+        -element: Option~HoverElement~
+        -pos: Pos2
+    }
     class Selection {
         +rects: Vec~u32~
         +lines: Vec~u32~
@@ -538,8 +549,10 @@ classDiagram
     image_view_ImageView --> Document
     image_view_ImageView --> image_view_RenderState
     image_view_ImageView --> image_view_InteractionState
+    image_view_ImageView --> HoverInfo
     image_view_ImageView --> image_view_RouteCache
     image_view_ImageView --> image_view_RoutingState
+    image_view_ImageView ..> HoverInfo
     image_view_ImageView ..> routing_RoutedLine
     image_view_ImageView ..> routing_RoutedLine
     routing_RoutingJob --> routing_RouteKey
@@ -567,6 +580,7 @@ classDiagram
     ScreenAids --> Selection
     BuildOptions --> ScreenAids
     RectangleHint --> Edges
+    HoverInfo --> HoverElement
     DragState ..> RectangleHint
     App --> Window
     App --> Buttons
